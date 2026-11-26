@@ -860,7 +860,8 @@ static int format_status(char *buffer, size_t size,
         "\"microphone_null\":%s,"
         "\"beams\":%d,\"fft\":%d,\"hop\":%d,"
         "\"beam_design\":\"superdirective, white-noise gain >= -3 dB\","
-        "\"highpass_hz\":80,\"vad\":\"native-energy-baseline\","
+        "\"highpass_hz\":80,\"highpass_order\":2,"
+        "\"vad\":\"native-energy-baseline\","
         "\"aec\":false,\"beamforming\":true,\"wake_word\":false}}",
         available ? "true" : "false",
         capture_active ? "true" : "false",
@@ -1133,7 +1134,7 @@ static void run_stream_worker(int client_fd, unsigned long id, int channel,
             "\"logical_map\":\"measured\","
             "\"beamforming\":\"fixed_beam_select\","
             "\"beams\":%d,\"latency_samples\":%d,"
-            "\"highpass_hz\":80,\"digital_gain\":%u,"
+            "\"highpass_hz\":80,\"highpass_order\":2,\"digital_gain\":%u,"
             "\"digital_gain_applied\":%s}", mics, LE_BEAM_DEFAULT_BEAMS,
             LE_BEAM_FFT, digital_gain_from_environment(),
             defer_gain ? "false" : "true");
