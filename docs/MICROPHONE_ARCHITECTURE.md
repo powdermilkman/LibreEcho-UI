@@ -140,6 +140,24 @@ dropped-sample frame cannot set it), limits a drop to 12 dB per frame, and
 starts at the configured floor rather than at the first captured frame. A
 stream that starts mid-sentence or after a codec click recovers to the room's
 own level within that window instead of staying desensitised.
+### Lane watch
+
+The stock front end carries a dedicated `MicOcclusionDetector` module and
+reports `AFEDiagMicCompensationMaxGain` and `AFEDiagMicCompensationNumberofMics`
+in its diagnostics: it watches what each microphone actually hears. LibreEcho
+applied the IDME gains once and then trusted all seven lanes forever, so a
+covered or failed microphone quietly biased every mix that included it.
+
+`src/adapter/mic_watch.c` compares each lane with the median of the lanes in
+use over one-second windows and flags a lane that is more than 12 dB down for
+three windows in a row. It needs two good windows to clear, ignores windows
+where the array is below the idle floor, and treats half or more of the set
+being down as a level change rather than a hardware fault. Flagged lanes are
+left out of the `average` mix and the automatic `single` pick, reported as
+`pipeline.occluded_lanes` and in `/api/v1/microphones/beams`, and logged once
+on each transition. The beamformer keeps the microphone set it was designed
+for: the fixed weights and the noise-covariance estimate are geometry, and
+dropping a lane there would need the whole design rebuilt.
 
 ## Mix mode
 
