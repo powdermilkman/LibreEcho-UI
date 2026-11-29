@@ -51,7 +51,9 @@ static int put(const char *body) {
 }
 static void finish(void) {
     struct timespec delay={0,20000000};unsigned i;
-    for(i=0;i<500;i++){voice_pipeline_json(&ctx,&response);if(!voice_pipeline_restart_pending())return;nanosleep(&delay,NULL);}
+    /* The server's once-a-second tick is the only path that starts a rollback,
+       so drive it here as http_server.c does; GETs alone only report. */
+    for(i=0;i<500;i++){api_tick(&ctx);voice_pipeline_json(&ctx,&response);if(!voice_pipeline_restart_pending())return;nanosleep(&delay,NULL);}
     assert(!"bounded transition timed out");
 }
 static void protocol(void) {
