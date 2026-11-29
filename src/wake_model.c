@@ -423,12 +423,34 @@ static int tensor_type_is(const struct fb_view *v, size_t tensor, unsigned type)
            actual == type;
 }
 
+/* Checks that every operator names an entry of operator_codes. FlatBuffers
+ * omit a field equal to its default, so an absent opcode_index means 0. */
+static int check_operators(const struct fb_view *v, size_t operators,
+                           uint32_t operator_count, uint32_t opcode_count,
+                           char *reason, size_t reason_size)
+{
+    uint32_t index;
+
+    for (index = 0; index < operator_count; ++index) {
+        size_t op;
+        uint32_t opcode_index = 0;
+        int present;
+
+        if (fb_vector_table(v, operators, index, &op) < 0)
+            return fail(reason, reason_size, "model operator table is invalid");
+        if (fb_table_u32(v, op, 0, &opcode_index, &present) < 0 ||
+            opcode_index >= opcode_count)
+            return fail(reason, reason_size, "model operator has no opcode");
+    }
+    return 0;
+}
+
 static int check_subgraph(const struct fb_view *v, size_t model, size_t subgraph,
                           char *reason, size_t reason_size)
 {
     size_t tensors = 0, inputs = 0, outputs = 0, operators = 0;
     uint32_t tensor_count = 0, input_count = 0, output_count = 0, operator_count = 0;
-    uint32_t opcode_count = 0, index;
+    uint32_t opcode_count = 0;
     int32_t input_index, output_index, dims[8];
     size_t count, tensor;
 
@@ -460,18 +482,27 @@ static int check_subgraph(const struct fb_view *v, size_t model, size_t subgraph
         dims[0] != 1 || dims[1] != 1)
         return fail(reason, reason_size, "model output is not uint8 [1, 1]");
 
-    for (index = 0; index < operator_count; ++index) {
-        size_t op;
-        uint32_t opcode_index;
-        int present;
+    return check_operators(v, operators, operator_count, opcode_count, reason, reason_size);
+}
 
-        if (fb_vector_table(v, operators, index, &op) < 0)
-            return fail(reason, reason_size, "model operator table is invalid");
-        if (fb_table_u32(v, op, 0, &opcode_index, &present) < 0 || !present ||
-            opcode_index >= opcode_count)
-            return fail(reason, reason_size, "model operator has no opcode");
-    }
-    return 0;
+/* microWakeWord streaming models carry extra subgraphs that CALL_ONCE runs a
+ * single time to initialise their resource variables. Such a subgraph has no
+ * inputs or outputs; the detector only ever invokes subgraph 0. */
+static int check_init_subgraph(const struct fb_view *v, size_t model, size_t subgraph,
+                               char *reason, size_t reason_size)
+{
+    size_t inputs, outputs, operators, opcodes;
+    uint32_t input_count, output_count, operator_count, opcode_count;
+
+    if (fb_vector(v, subgraph, 1, &inputs, &input_count) < 0 ||
+        fb_vector(v, subgraph, 2, &outputs, &output_count) < 0 ||
+        fb_vector(v, subgraph, 3, &operators, &operator_count) < 0 ||
+        input_count || output_count)
+        return fail(reason, reason_size,
+                    "model has a second subgraph that is not an initialiser");
+    if (fb_vector(v, model, 1, &opcodes, &opcode_count) < 0)
+        opcode_count = 0;
+    return check_operators(v, operators, operator_count, opcode_count, reason, reason_size);
 }
 
 /* Checks the Model table's operator_codes vector. */
@@ -519,8 +550,8 @@ static int tflite_check(const unsigned char *data, size_t size, char *reason,
                         size_t reason_size)
 {
     struct fb_view v;
-    uint32_t root, count;
-    size_t subgraphs, subgraph, model;
+    uint32_t root, count, index;
+    size_t subgraphs, subgraph, model, extra;
 
     if (!data || size < 8)
         return fail(reason, reason_size, "model is not a TFLite flatbuffer");
@@ -529,13 +560,21 @@ static int tflite_check(const unsigned char *data, size_t size, char *reason,
     if (fb_u32(&v, 0, &root) < 0 || root == 0 || root >= size)
         return fail(reason, reason_size, "model is not a TFLite flatbuffer");
     model = root;
-    if (fb_vector(&v, model, 2, &subgraphs, &count) <= 0 || count != 1)
-        return fail(reason, reason_size, "model must have exactly one subgraph");
+    if (fb_vector(&v, model, 2, &subgraphs, &count) <= 0 || count == 0)
+        return fail(reason, reason_size, "model has no subgraph");
     if (fb_vector_table(&v, subgraphs, 0, &subgraph) < 0)
         return fail(reason, reason_size, "model subgraph is invalid");
     if (check_operator_codes(&v, model, reason, reason_size) < 0)
         return -1;
-    return check_subgraph(&v, model, subgraph, reason, reason_size);
+    if (check_subgraph(&v, model, subgraph, reason, reason_size) < 0)
+        return -1;
+    for (index = 1; index < count; ++index) {
+        if (fb_vector_table(&v, subgraphs, index, &extra) < 0)
+            return fail(reason, reason_size, "model subgraph is invalid");
+        if (check_init_subgraph(&v, model, extra, reason, reason_size) < 0)
+            return -1;
+    }
+    return 0;
 }
 
 /* ---- manifest ---- */

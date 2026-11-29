@@ -135,7 +135,8 @@ struct model_spec {
     unsigned output_type;     /* TensorType (uint8 = 3) */
     int32_t output_dims[2];
     size_t output_dim_count;
-    int subgraph_count;
+    int subgraph_count; /* copies of the main subgraph */
+    int init_subgraph;  /* appends a CALL_ONCE-style subgraph with no inputs or outputs */
 };
 
 static const struct model_spec good_model = {
@@ -143,7 +144,7 @@ static const struct model_spec good_model = {
     0,
     9, {1, 3, 40}, 3,
     3, {1, 1}, 2,
-    1,
+    1, 0,
 };
 
 static size_t tensor_table(struct fb *b, unsigned type, const int32_t *dims, size_t count)
@@ -193,12 +194,28 @@ static size_t subgraph_table(struct fb *b, const struct model_spec *spec)
     return table;
 }
 
+static size_t init_subgraph_table(struct fb *b)
+{
+    int present[4] = {0, 0, 0, 1}, op_present[1] = {0};
+    size_t table = fb_alloc(b, 4 + 4 * 4);
+    size_t operators = fb_table_vector(b, 1);
+    size_t op = fb_alloc(b, 4 + 4);
+
+    /* Exporters omit opcode_index when it is the default 0, as the real
+     * Okay Nabu model does. */
+    fb_table_end(b, op, 1, op_present);
+    fb_vector_entry(b, operators, 0, op);
+    fb_field_offset(b, table, 3, operators);
+    fb_table_end(b, table, 4, present);
+    return table;
+}
+
 static size_t build_model(unsigned char *out, size_t cap, const struct model_spec *spec)
 {
     struct fb b = {out, 0, cap, 0};
     size_t root, model, codes, code, subgraphs;
     int present_model[8] = {0}, present_code[4] = {0, 0, 0, 1};
-    int i;
+    int i, count;
 
     root = fb_alloc(&b, 4);
     model = fb_alloc(&b, 4 + 4 * 8);
@@ -208,9 +225,12 @@ static size_t build_model(unsigned char *out, size_t cap, const struct model_spe
     fb_table_end(&b, code, 4, present_code);
     fb_vector_entry(&b, codes, 0, code);
     fb_field_offset(&b, model, 1, codes);
-    subgraphs = fb_table_vector(&b, (size_t)(spec->subgraph_count > 0 ? spec->subgraph_count : 1));
-    for (i = 0; i < (spec->subgraph_count > 0 ? spec->subgraph_count : 1); ++i)
+    count = spec->subgraph_count > 0 ? spec->subgraph_count : 1;
+    subgraphs = fb_table_vector(&b, (size_t)(count + (spec->init_subgraph ? 1 : 0)));
+    for (i = 0; i < count; ++i)
         fb_vector_entry(&b, subgraphs, (size_t)i, subgraph_table(&b, spec));
+    if (spec->init_subgraph)
+        fb_vector_entry(&b, subgraphs, (size_t)count, init_subgraph_table(&b));
     fb_field_offset(&b, model, 2, subgraphs);
     present_model[1] = present_model[2] = 1;
     fb_table_end(&b, model, 8, present_model);
@@ -442,7 +462,16 @@ static void check_contract(void)
         length = build_model(bytes, sizeof(bytes), &s);
         write_file(path, bytes, length);
         CHECK(le_wake_model_validate_file(path, "my-word.tflite", reason, sizeof(reason)) < 0);
-        CHECK(strstr(reason, "one subgraph") != NULL);
+        CHECK(strstr(reason, "initialiser") != NULL);
+    }
+    {
+        /* microWakeWord v2 exports, Okay Nabu among them, add a variable
+         * initialiser subgraph; it must not cost the model its upload. */
+        struct model_spec s = good_model;
+        s.init_subgraph = 1;
+        length = build_model(bytes, sizeof(bytes), &s);
+        write_file(path, bytes, length);
+        CHECK(le_wake_model_validate_file(path, "my-word.tflite", reason, sizeof(reason)) == 0);
     }
     {
         struct model_spec s = good_model;
