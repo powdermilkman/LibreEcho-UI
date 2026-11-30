@@ -149,6 +149,34 @@ int main(void)
               "record shorter than its declared length refused");
     }
 
+    /* A merged advertisement + scan response (62 bytes) is encoded whole. */
+    {
+        char line[512];
+        char hex[125];
+        size_t i, written;
+        struct ep_reader r, inner;
+        struct ep_field f, g;
+        int found = 0;
+
+        for (i = 0; i < 62; i++)
+            snprintf(hex + 2 * i, 3, "%02x", (unsigned)(i + 1));
+        snprintf(line, sizeof(line),
+                 "{\"ok\":true,\"data\":{\"last\":5,\"gap\":0,\"dropped\":0,"
+                 "\"records\":\"112233445566" "00" "c4" "3e" "%s\"}}", hex);
+        written = le_ble_proxy_poll_result(&proxy, line, strlen(line),
+                                           out, sizeof(out));
+        check(written > 62, "62-byte merged payload encoded");
+        ep_reader_init(&r, out, written);
+        if (ep_next(&r, &f) > 0 && f.number == 1 && f.wire == 2) {
+            ep_reader_init(&inner, f.data, f.length);
+            while (ep_next(&inner, &g) > 0)
+                if (g.number == 4)
+                    found = g.length == 62 && g.data[0] == 1 && g.data[61] == 62;
+        }
+        check(found, "merged payload bytes preserved in data field");
+        check(proxy.cursor == 5, "cursor advanced past the merged record");
+    }
+
     /* Withdrawal: flags 0 from the owner ends the stream with one stop lease. */
     n = subscribe_body(0, body);
     check(le_ble_proxy_subscribe(&proxy, 1, body, n) == 0,
