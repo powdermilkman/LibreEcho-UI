@@ -1867,12 +1867,27 @@ static int configuration_item(char*out,size_t size,size_t*used,int*first,const c
 /* Export/persist form of the owner equaliser: flat keys like the other audio settings. */
 static int eq_configuration_items(const struct le_audio_state*a,char*out,size_t size,size_t*used,int*first){static const char*const keys[LE_EQ_BANDS]={"eq_bass","eq_low_mid","eq_high_mid","eq_treble"};static const int flat[LE_EQ_BANDS]={0,0,0,0};const int*h=le_eq_valid_halves(a->eq_halves)?a->eq_halves:flat;const char*preset=le_eq_canonical_preset(a->eq_preset[0]?a->eq_preset:"flat",h);char v[16];int i;if(!preset)preset=le_eq_is_flat(h)?"flat":"custom";if(configuration_item(out,size,used,first,"\"eq_preset\": \"%s\"",preset))return -1;for(i=0;i<LE_EQ_BANDS;i++)if(le_eq_format_db(v,sizeof(v),h[i],0)<0||configuration_item(out,size,used,first,"\"%s\": %s",keys[i],v))return -1;return configuration_item(out,size,used,first,"\"boost_db\": %d",le_boost_valid(a->boost_db)?a->boost_db:0);}
 static int configuration_json(struct api_context*c,char*out,size_t size){struct le_audio_state a;struct le_led_state l;struct le_wake_word_state w;struct le_network_state n;const char*unsupported[16];size_t unsupported_count=0,i,used=0;char wake[128],host[128],short_action[80],long_action[80],remote_url[512];int audio_rc,led_rc,wake_rc,network_rc,first=0,nbytes;timezone_sync_from_file(c);audio_rc=le_get_audio_state(c->backend,&a);led_rc=le_get_led_state(c->backend,&l);wake_rc=le_get_wake_word_state(c->backend,&w);network_rc=le_get_network_state(c->backend,&n);if(audio_rc){unsupported[unsupported_count++]="volume";unsupported[unsupported_count++]="microphone_gain";unsupported[unsupported_count++]="microphone_muted";}if(led_rc){unsupported[unsupported_count++]="led_r";unsupported[unsupported_count++]="led_g";unsupported[unsupported_count++]="led_b";unsupported[unsupported_count++]="led_brightness";unsupported[unsupported_count++]="led_visualizer_enabled";}if(wake_rc){unsupported[unsupported_count++]="wake_word";unsupported[unsupported_count++]="wake_sensitivity";}if(network_rc)unsupported[unsupported_count++]="hostname";nbytes=snprintf(out,size,"{\n  \"schema_version\": 1,\n  \"hostname_persisted\": true,\n  \"partial\": %s,\n  \"unsupported\": [",unsupported_count?"true":"false");if(nbytes<0||(size_t)nbytes>=size)return LE_IO;used=(size_t)nbytes;for(i=0;i<unsupported_count;i++){nbytes=snprintf(out+used,size-used,"%s\"%s\"",i?",":"",unsupported[i]);if(nbytes<0||(size_t)nbytes>=size-used)return LE_IO;used+=(size_t)nbytes;}nbytes=snprintf(out+used,size-used,"]");if(nbytes<0||(size_t)nbytes>=size-used)return LE_IO;used+=(size_t)nbytes;if(!audio_rc){char wake[128],host[128],short_action[80],long_action[80];if(configuration_item(out,size,&used,&first,"\"volume\": %d",a.volume)||configuration_item(out,size,&used,&first,"\"microphone_gain\": %d",a.microphone_gain)||configuration_item(out,size,&used,&first,"\"microphone_muted\": %s",a.muted?"true":"false")||configuration_item(out,size,&used,&first,"\"microphone_mix\": \"%s\"",a.microphone_mix[0]?a.microphone_mix:"beamformer")||configuration_item(out,size,&used,&first,"\"microphone_lane\": %d",a.microphone_lane)||eq_configuration_items(&a,out,size,&used,&first))return LE_IO;}if(!led_rc){if(configuration_item(out,size,&used,&first,"\"led_r\": %u",l.current.r)||configuration_item(out,size,&used,&first,"\"led_g\": %u",l.current.g)||configuration_item(out,size,&used,&first,"\"led_b\": %u",l.current.b)||configuration_item(out,size,&used,&first,"\"led_brightness\": %d",l.current.brightness)||configuration_item(out,size,&used,&first,"\"led_visualizer_enabled\": %s",l.visualizer_enabled?"true":"false"))return LE_IO;}if(!wake_rc){strncpy(c->configured_wake_word,w.wake_word,sizeof(c->configured_wake_word)-1);c->configured_wake_word[sizeof(c->configured_wake_word)-1]=0;c->configured_wake_sensitivity=w.sensitivity;c->configured_wake_valid=1;}if(!wake_rc||c->configured_wake_valid){json_escape(wake,sizeof(wake),!wake_rc?w.wake_word:c->configured_wake_word);if(configuration_item(out,size,&used,&first,"\"wake_word\": \"%s\"",wake)||configuration_item(out,size,&used,&first,"\"wake_sensitivity\": %d",!wake_rc?w.sensitivity:c->configured_wake_sensitivity))return LE_IO;}if(!network_rc){json_escape(host,sizeof(host),n.hostname);if(configuration_item(out,size,&used,&first,"\"hostname\": \"%s\"",host))return LE_IO;}json_escape(short_action,sizeof(short_action),c->button_short);json_escape(long_action,sizeof(long_action),c->button_long);json_escape(remote_url,sizeof(remote_url),c->privacy_audio_remote_url);if(configuration_item(out,size,&used,&first,"\"ssh\": %s",c->net_ssh?"true":"false")||configuration_item(out,size,&used,&first,"\"api_lan\": %s",c->net_api_lan?"true":"false")||configuration_item(out,size,&used,&first,"\"discoverable\": %s",c->discoverable?"true":"false")||configuration_item(out,size,&used,&first,"\"nearest_answers\": %s",c->nearest_answers?"true":"false")||configuration_item(out,size,&used,&first,"\"button_short\": \"%s\"",short_action)||configuration_item(out,size,&used,&first,"\"button_tones\": %s",c->button_tones?"true":"false")||configuration_item(out,size,&used,&first,"\"button_action\": \"%s\"",c->button_action)||configuration_item(out,size,&used,&first,"\"button_action_long\": \"%s\"",c->button_action_long)||configuration_item(out,size,&used,&first,"\"button_action_sounds\": \"%s\"",c->button_action_sounds)||configuration_item(out,size,&used,&first,"\"button_action_brightness\": %d",c->button_action_brightness)||configuration_item(out,size,&used,&first,"\"button_mute_brightness\": %d",c->button_mute_brightness)||configuration_item(out,size,&used,&first,"\"button_long\": \"%s\"",long_action)||configuration_item(out,size,&used,&first,"\"privacy_local_only\": %s",c->privacy_local_only?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_audio_retention\": %s",!strcmp(c->privacy_audio_mode,"local")?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_telemetry\": %s",c->privacy_telemetry?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_crash_reports\": %s",c->privacy_crash_reports?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_active_ping\": %s",c->privacy_active_ping?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_log_hours\": %d",c->privacy_log_hours)||configuration_item(out,size,&used,&first,"\"stt_max_utterance_ms\": %d",c->stt_max_utterance_ms)||configuration_item(out,size,&used,&first,"\"stt_end_silence_ms\": %d",c->stt_end_silence_ms)||configuration_item(out,size,&used,&first,"\"stt_vad_floor_rms\": %d",c->stt_vad_floor_rms)||configuration_item(out,size,&used,&first,"\"voice_noise_suppression\": %s",c->voice_noise_suppression?"true":"false")||configuration_item(out,size,&used,&first,"\"timezone\": \"%s\"",c->timezone)||configuration_item(out,size,&used,&first,"\"timezone_name\": \"%s\"",c->timezone_name)||configuration_item(out,size,&used,&first,"\"timezone_source\": \"%s\"",c->timezone_source)||configuration_item(out,size,&used,&first,"\"ui_theme\": \"%s\"",c->ui_theme)||configuration_item(out,size,&used,&first,"\"color_mode\": \"%s\"",c->color_mode)||configuration_item(out,size,&used,&first,"\"room\": \"%s\"",c->room)||configuration_item(out,size,&used,&first,"\"news_enabled\": %s",c->news_enabled?"true":"false")||configuration_item(out,size,&used,&first,"\"home_assistant_url\": \"%s\"",home_assistant_url(c))||configuration_item(out,size,&used,&first,"\"integrations\": %u",c->integrations)||configuration_item(out,size,&used,&first,"\"privacy_audio_mode\": \"%s\"",c->privacy_audio_mode)||configuration_item(out,size,&used,&first,"\"privacy_audio_retention_hours\": %d",c->privacy_audio_retention_hours)||configuration_item(out,size,&used,&first,"\"privacy_audio_max_mb\": %d",c->privacy_audio_max_mb)||configuration_item(out,size,&used,&first,"\"privacy_audio_remote_url\": \"%s\"",remote_url)||configuration_item(out,size,&used,&first,"\"feature_simulation\": %s",c->feature_simulation?"true":"false")||configuration_item(out,size,&used,&first,"\"feature_https\": %s",c->feature_https?"true":"false")||configuration_item(out,size,&used,&first,"\"feature_acoustic_events\": %s",c->feature_acoustic_events?"true":"false")||configuration_item(out,size,&used,&first,"\"do_not_disturb\": %s",c->do_not_disturb?"true":"false")||configuration_item(out,size,&used,&first,"\"mac_wifi\": \"%s\"",c->mac_wifi)||configuration_item(out,size,&used,&first,"\"mac_bt\": \"%s\"",c->mac_bt))return LE_IO;nbytes=snprintf(out+used,size-used,"\n}");return nbytes<0||(size_t)nbytes>=size-used?LE_IO:LE_OK;}
+/* Owner options of the ESPHome satellite (docs/HOME_ASSISTANT_VOICE.md). Each is a top-level
+ * boolean "esphome_<name>" in the web configuration, off when absent. */
+#define LE_HA_OPTIONS 4
+static const char *const ha_option_names[LE_HA_OPTIONS]={"server_wake","bluetooth_proxy","speech_text_sensors","room_level_sensor"};
+struct ha_option_change{int set[LE_HA_OPTIONS],value[LE_HA_OPTIONS];};
+static const struct ha_option_change *ha_options_pending;
+static int *ha_option_slot(struct le_esphome_config *e,unsigned option,int **present)
+{
+    switch(option){
+    case 0:*present=&e->esphome_server_wake_present;return &e->esphome_server_wake;
+    case 1:*present=&e->esphome_bluetooth_proxy_present;return &e->esphome_bluetooth_proxy;
+    case 2:*present=&e->esphome_speech_text_sensors_present;return &e->esphome_speech_text_sensors;
+    default:*present=&e->esphome_room_level_sensor_present;return &e->esphome_room_level_sensor;
+    }
+}
 static int persist_configuration(struct api_context*c)
 {
     char config[8192];
     struct le_esphome_config esphome;
     char mode[48], stt_uri[640], stt_model[256];
-    char tts_uri[640], tts_voice[256], previous_mode[48], esphome_wake[192];
+    char tts_uri[640], tts_voice[256], previous_mode[48], esphome_wake[320];
     size_t length;
     int rc;
 
@@ -1894,11 +1909,13 @@ static int persist_configuration(struct api_context*c)
     esphome_wake[0]=0;
     if(esphome.esphome_active_wake_word_present)
         snprintf(esphome_wake,sizeof esphome_wake,",\n  \"esphome_active_wake_word\": \"%s\"",esphome.esphome_active_wake_word);
-    /* Owner option esphome_server_wake survives HA/web saves; the daemon reads it on start and reload. */
-    if(esphome.esphome_server_wake_present)
-        snprintf(esphome_wake+strlen(esphome_wake),sizeof esphome_wake-strlen(esphome_wake),",\n  \"esphome_server_wake\": %s",esphome.esphome_server_wake?"true":"false");
-    if(esphome.esphome_bluetooth_proxy_present)
-        snprintf(esphome_wake+strlen(esphome_wake),sizeof esphome_wake-strlen(esphome_wake),",\n  \"esphome_bluetooth_proxy\": %s",esphome.esphome_bluetooth_proxy?"true":"false");
+    /* Owner options survive HA/web saves; the daemon reads them on start and reload. A pending
+       PUT /api/v1/home-assistant/options replaces the stored values for this one save. */
+    {unsigned option;
+     for(option=0;option<LE_HA_OPTIONS;option++){int *present,*value=ha_option_slot(&esphome,option,&present);
+        if(ha_options_pending&&ha_options_pending->set[option]){*present=1;*value=ha_options_pending->value[option];}
+        if(*present)
+            snprintf(esphome_wake+strlen(esphome_wake),sizeof esphome_wake-strlen(esphome_wake),",\n  \"esphome_%s\": %s",ha_option_names[option],*value?"true":"false");}}
     --length;
     if (snprintf(
             config + length, sizeof(config) - length,
@@ -3876,8 +3893,48 @@ static int handle_home_assistant(struct api_context *c,const struct api_request 
     volatile_zero(key,sizeof key);
     return 1;
 }
+/* Owner switches for the ESPHome satellite's optional features. A save writes only the
+ * named keys and asks a running satellite to reload; Home Assistant then reconnects. */
+static int esphomed_reload(void)
+{
+    const char *pidfile=esphomed_pidfile_path();int pid;
+    if(!le_esphome_health(pidfile,le_eh_setting("LIBREECHO_ESPHOME_STATUS_FILE","/run/libreecho/esphome-status.json"),
+        le_eh_setting("LIBREECHO_ESPHOMED_DAEMON","/usr/local/sbin/libreecho-esphomed"),le_eh_port(),"ready",1))return 0;
+    pid=le_eh_pid(pidfile);
+    return pid>1&&!kill(pid,SIGHUP);
+}
+static int handle_home_assistant_options(struct api_context *c,const struct api_request *q,struct api_response *r)
+{
+    struct le_esphome_config esphome;struct ha_option_change change;char body[256];size_t used=0;unsigned option;int rc,any=0,reloaded=0;
+    if(strcmp(q->path,"/api/v1/home-assistant/options"))return 0;
+    if(!strcmp(q->method,"PUT")){
+        memset(&change,0,sizeof change);
+        if(!q->body||!json_valid_object(q->body,q->body_len)){err(r,400,LE_INVALID,"Home Assistant options must be a JSON object");return 1;}
+        for(option=0;option<LE_HA_OPTIONS;option++){
+            rc=json_get_top_level_bool(q->body,q->body_len,ha_option_names[option],&change.value[option]);
+            if(rc<0){err(r,400,LE_INVALID,"Home Assistant options must be true or false");return 1;}
+            if(!rc)continue;
+            change.set[option]=1;any=1;
+        }
+        if(!any){err(r,400,LE_INVALID,"No Home Assistant option to change");return 1;}
+        ha_options_pending=&change;rc=persist_configuration(c);ha_options_pending=NULL;
+        if(rc){err(r,503,rc,"Home Assistant options could not be saved");return 1;}
+        reloaded=esphomed_reload();
+        api_log(c,"info","Home Assistant options updated");
+    }else if(strcmp(q->method,"GET")){method_not_allowed(r);return 1;}
+    if(config_esphome_read(c->config_path,&esphome)){volatile_zero(&esphome,sizeof esphome);err(r,503,LE_IO,"Home Assistant options are not available");return 1;}
+    body[0]=0;
+    for(option=0;option<LE_HA_OPTIONS;option++){int *present,*value=ha_option_slot(&esphome,option,&present);
+        int n=snprintf(body+used,sizeof body-used,"%s\"%s\":%s",option?",":"",ha_option_names[option],*value?"true":"false");
+        if(n<0||(size_t)n>=sizeof body-used){volatile_zero(&esphome,sizeof esphome);err(r,503,LE_IO,"Home Assistant options are not available");return 1;}
+        used+=(size_t)n;}
+    volatile_zero(&esphome,sizeof esphome);
+    out(r,200,"{\"ok\":true,\"data\":{%s,\"reloaded\":%s},\"error\":null}",body,reloaded?"true":"false");
+    return 1;
+}
 #define api_handle_inner(c,q,r) do { \
-    if (!handle_home_assistant((c),(q),(r)) && \
+    if (!handle_home_assistant_options((c),(q),(r)) && \
+        !handle_home_assistant((c),(q),(r)) && \
         !handle_voice_pipeline((c),(q),(r)) && \
         !handle_privacy((c),(q),(r))) { \
         api_handle_inner((c),(q),(r)); \

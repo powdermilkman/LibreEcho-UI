@@ -71,6 +71,7 @@ async function page(homeAssistant,assistant,pipeline){
       if(pipeline instanceof Error)throw pipeline;
       return pipeline;
     }
+    if(path==='/home-assistant/options'&&globalThis.homeAssistantOptions)return globalThis.homeAssistantOptions;
     if(path==='/home-assistant')return globalThis.homeAssistantDoc||{url:'http://homeassistant.local:8123',default_url:'http://homeassistant.local:8123',encryption_key:''};
     if(path==='/live')return {enabled:false,mode:'inactive',transport:'realtime',last_event:'idle',session:{state:'idle',last_end:'none',sessions_completed:0,delegations:0},transport_metrics:{transport:'websocket',session_ready:false}};
     throw new Error('unexpected API path '+path);
@@ -198,6 +199,24 @@ async function checkHaStatus(enabled,pipeline,status,okay=false) {
       home_assistant:{protocol:'esphome',port:6053,ready:false,connected:false}
     }));
     assert(voiceSection(pending).includes('encryption key is generated'),'missing key must explain itself');
+    // Without the options document (an older daemon) the panel has no switches.
+    assert(!voiceSection(pending).includes('id="ha-options"'),'switches need the options document');
+    globalThis.homeAssistantOptions={server_wake:false,bluetooth_proxy:true,speech_text_sensors:'true',room_level_sensor:false,reloaded:false};
+    const options=voiceSection(await page(true,healthy,voicePipeline(true)));
+    for(const name of ['server_wake','bluetooth_proxy','speech_text_sensors','room_level_sensor'])
+      assert(options.includes('id="ha-option-'+name+'"'),'switch missing for '+name);
+    assert(/id="ha-option-bluetooth_proxy" type="checkbox" checked/.test(options),'a stored option must show as on');
+    assert(/id="ha-option-server_wake" type="checkbox"  /.test(options),'an option that is off must show as off');
+    assert(/id="ha-option-speech_text_sensors" type="checkbox"  /.test(options),'only a real true switches an option on');
+    // Each switch saves only its own key.
+    const saved=[],realMutate=globalThis.mutate,box=name=>document.querySelector('#ha-option-'+name);
+    globalThis.mutate=(path,data)=>saved.push([path,data]);
+    vm.runInThisContext('bindHomeAssistantOptions')();
+    box('bluetooth_proxy').checked=true;box('bluetooth_proxy').onchange();
+    box('room_level_sensor').checked=false;box('room_level_sensor').onchange();
+    globalThis.mutate=realMutate;
+    assert.deepStrictEqual(saved,[['/home-assistant/options',{bluetooth_proxy:true}],['/home-assistant/options',{room_level_sensor:false}]]);
+    globalThis.homeAssistantOptions=undefined;
     globalThis.homeAssistantDoc=undefined;
     console.log('HA setup panel: ok');
   }
