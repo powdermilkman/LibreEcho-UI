@@ -25,6 +25,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <sys/socket.h>
+#include <unistd.h>
 
 #define CHECK(expr) do { \
     if (!(expr)) { \
@@ -163,6 +164,124 @@ static int test_scan_start_frees_the_table(void)
     return 0;
 }
 
+/* Queue one management reply (Command Complete) on the controller side. */
+static void queue_complete(int fd, uint16_t opcode, uint8_t status,
+                           const uint8_t *data, size_t data_size)
+{
+    uint8_t packet[32];
+    size_t length = 3 + data_size;
+
+    packet[0] = MGMT_EV_CMD_COMPLETE & 0xff;
+    packet[1] = MGMT_EV_CMD_COMPLETE >> 8;
+    packet[2] = 0;
+    packet[3] = 0;
+    packet[4] = (uint8_t)length;
+    packet[5] = 0;
+    packet[6] = (uint8_t)opcode;
+    packet[7] = (uint8_t)(opcode >> 8);
+    packet[8] = status;
+    if (data_size)
+        memcpy(packet + 9, data, data_size);
+    (void)write(fd, packet, 6 + length);
+}
+
+/* Read the next command btd wrote: returns its opcode, first payload byte in
+ * *param (or -1 when it had none). */
+static int next_command(int fd, int *param)
+{
+    uint8_t packet[64];
+    ssize_t n = read(fd, packet, sizeof(packet));
+
+    if (n < 6)
+        return -1;
+    *param = n > 6 ? packet[6] : -1;
+    return packet[0] | (packet[1] << 8);
+}
+
+/*
+ * The MT8163 bring-up leaves LE host support off, so the kernel rejects
+ * interleaved discovery (status 0x0b) and the web scan silently fell back to
+ * classic inquiry: no LE device was ever scanned for.  A scan must now enable
+ * LE once, retry interleaved discovery, and turn LE off again afterwards.
+ */
+static int test_scan_enables_le_host_when_rejected(void)
+{
+    struct bt_context context;
+    int pair[2], param;
+    const uint8_t interleaved = MGMT_DISCOVERY_INTERLEAVED;
+    uint8_t settings[4] = { 0 };
+
+    fill_table(&context, 0);
+    context.device_count = 0;
+    context.supported_settings = MGMT_SETTING_POWERED | MGMT_SETTING_BREDR |
+                                 MGMT_SETTING_LE;
+    context.current_settings = MGMT_SETTING_POWERED | MGMT_SETTING_BREDR;
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0);
+    context.mgmt_fd = pair[0];
+    queue_complete(pair[1], MGMT_OP_START_DISCOVERY, MGMT_STATUS_REJECTED,
+                   &interleaved, 1);
+    queue_complete(pair[1], MGMT_OP_SET_LE, MGMT_STATUS_SUCCESS, settings, 4);
+    queue_complete(pair[1], MGMT_OP_START_DISCOVERY, MGMT_STATUS_SUCCESS,
+                   &interleaved, 1);
+
+    CHECK(set_discovery(&context, 1) == 0);
+    CHECK(context.scanning == 1);
+    CHECK(context.discovery_type == MGMT_DISCOVERY_INTERLEAVED);
+    CHECK(context.le_host_temporary == 1);
+    CHECK(context.current_settings & MGMT_SETTING_LE);
+    CHECK(next_command(pair[1], &param) == MGMT_OP_START_DISCOVERY &&
+          param == MGMT_DISCOVERY_INTERLEAVED);
+    CHECK(next_command(pair[1], &param) == MGMT_OP_SET_LE && param == 1);
+    CHECK(next_command(pair[1], &param) == MGMT_OP_START_DISCOVERY &&
+          param == MGMT_DISCOVERY_INTERLEAVED);
+
+    /* The kernel ends discovery; with no relay lease, LE goes back off. */
+    context.scanning = 0;
+    queue_complete(pair[1], MGMT_OP_SET_LE, MGMT_STATUS_SUCCESS, settings, 4);
+    proxy_scan_expire(&context);
+    CHECK(context.le_host_temporary == 0);
+    CHECK(!(context.current_settings & MGMT_SETTING_LE));
+    CHECK(next_command(pair[1], &param) == MGMT_OP_SET_LE && param == 0);
+
+    close(pair[0]);
+    close(pair[1]);
+    context.mgmt_fd = -1;
+    return 0;
+}
+
+/* A controller without LE keeps the classic fallback and never sends Set LE. */
+static int test_scan_without_le_falls_back_to_classic(void)
+{
+    struct bt_context context;
+    int pair[2], param;
+    const uint8_t bredr = MGMT_DISCOVERY_BREDR;
+    const uint8_t interleaved = MGMT_DISCOVERY_INTERLEAVED;
+
+    fill_table(&context, 0);
+    context.device_count = 0;
+    context.supported_settings = MGMT_SETTING_POWERED | MGMT_SETTING_BREDR;
+    context.current_settings = MGMT_SETTING_POWERED | MGMT_SETTING_BREDR;
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0);
+    context.mgmt_fd = pair[0];
+    queue_complete(pair[1], MGMT_OP_START_DISCOVERY, MGMT_STATUS_REJECTED,
+                   &interleaved, 1);
+    queue_complete(pair[1], MGMT_OP_START_DISCOVERY, MGMT_STATUS_SUCCESS,
+                   &bredr, 1);
+
+    CHECK(set_discovery(&context, 1) == 0);
+    CHECK(context.discovery_type == MGMT_DISCOVERY_BREDR);
+    CHECK(context.le_host_temporary == 0);
+    CHECK(next_command(pair[1], &param) == MGMT_OP_START_DISCOVERY &&
+          param == MGMT_DISCOVERY_INTERLEAVED);
+    CHECK(next_command(pair[1], &param) == MGMT_OP_START_DISCOVERY &&
+          param == MGMT_DISCOVERY_BREDR);
+
+    close(pair[0]);
+    close(pair[1]);
+    context.mgmt_fd = -1;
+    return 0;
+}
+
 static int test_bond_name_clip_preserves_utf8(void)
 {
     char name[64];
@@ -182,6 +301,8 @@ int main(void)
     if (test_full_table_still_answers_status() ||
         test_status_lists_every_device_when_it_fits() ||
         test_scan_start_frees_the_table() ||
+        test_scan_enables_le_host_when_rejected() ||
+        test_scan_without_le_falls_back_to_classic() ||
         test_bond_name_clip_preserves_utf8())
         return 1;
     printf("bluetooth status capacity: ok\n");

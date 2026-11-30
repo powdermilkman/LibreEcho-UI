@@ -153,7 +153,8 @@ static size_t encode_record(const char *hex, size_t hex_length,
                             unsigned char *out, size_t out_size,
                             size_t *consumed)
 {
-    unsigned char address[6], type, rssi, length, data[31], nested[64];
+    /* data: legacy advertisement + scan response, as btd merges them. */
+    unsigned char address[6], type, rssi, length, data[62], nested[96];
     struct sink body = { nested, sizeof(nested), 0, 0 };
     struct sink frame = { out, out_size, 0, 0 };
     uint32_t zigzag;
