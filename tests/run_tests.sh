@@ -222,6 +222,7 @@ node tests/test_timers_ui.js
 node tests/test_own_sounds_ui.js
 node tests/test_frontend_state_ui.js
 node tests/test_update_identity_ui.js
+node tests/test_device_name_ui.js
 node tests/test_timezone_ui.js
 node tests/test_baby_monitor_ui.js
 node tests/test_peer_pairing_ui.js

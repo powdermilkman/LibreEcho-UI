@@ -37,6 +37,7 @@
 #include <linux/wireless.h>
 #undef _LINUX_IF_H
 #include <net/if.h>
+#include <net/route.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <signal.h>
@@ -65,6 +66,16 @@
 #define SCAN_MAX 48
 #define SCAN_OUTPUT_MAX 12
 #define DHCP_TIMEOUT_MS 90000
+#ifdef LE_NETWORKD_TESTING
+#define NETWORK_ADOPT_GRACE_MS 200LL
+#define NETWORK_ADOPT_RETRY_MS 500LL
+#else
+/* An association that finished after the boot-time DHCP window (or any
+ * association networkd did not drive) leaves wlan0 without an address; adopt
+ * it with a daemon-owned DHCP after this grace, retrying on failure. */
+#define NETWORK_ADOPT_GRACE_MS 10000LL
+#define NETWORK_ADOPT_RETRY_MS 30000LL
+#endif
 #define SCAN_TIMEOUT_MS 12000
 #define SCAN_POLL_MS 1800
 #define ASSOCIATION_POLL_MS 100
@@ -190,6 +201,7 @@ struct pending_scan {
 struct pending_dhcp {
     int active;
     int release;
+    int bind_association;
     pid_t pid;
     int client_fd;
     unsigned long id;
@@ -221,6 +233,15 @@ struct daemon_ctx {
     struct network_state state;
     struct le_network_health health;
     struct le_gateway_probe gateway_probe;
+    long long no_ip_since_ms;
+    long long adopt_dhcp_next_ms;
+    int gateway_probe_retried;
+    /* The last address/default-route pair seen together, so a route the
+     * ladder's interface reset deleted can be put back without a DHCP run. */
+    char route_ip[INET_ADDRSTRLEN];
+    char route_gateway[INET_ADDRSTRLEN];
+    long long no_route_since_ms;
+    long long route_restore_next_ms;
     struct client clients[CLIENT_MAX];
     struct pending_scan scan;
     struct pending_association association;
@@ -911,10 +932,21 @@ static void refresh_interface_info(struct daemon_ctx *ctx)
     read_dns(&ctx->state);
 #ifdef LE_NETWORKD_TESTING
     if (getenv("LIBREECHO_NETWORKD_TEST_FIXTURE")) {
+        const char *no_ip = getenv("LIBREECHO_NETWORKD_TEST_NO_IP");
+        const char *no_route = getenv("LIBREECHO_NETWORKD_TEST_NO_ROUTE");
         ctx->state.link_up = 1;
-        copy_string(ctx->state.ip, sizeof(ctx->state.ip), "192.0.2.10");
-        copy_string(ctx->state.gateway, sizeof(ctx->state.gateway), "192.0.2.1");
-        copy_string(ctx->state.dns, sizeof(ctx->state.dns), "192.0.2.53");
+        /* The marker files let fixtures model an associated interface whose
+         * DHCP never ran (a late association) or whose default route is gone
+         * (an interface reset); the DHCP oracle (or the fixture route
+         * restore) removes them so the result is visible on the next
+         * refresh. */
+        if (!no_ip || !no_ip[0] || access(no_ip, F_OK) != 0) {
+            copy_string(ctx->state.ip, sizeof(ctx->state.ip), "192.0.2.10");
+            if (!no_route || !no_route[0] || access(no_route, F_OK) != 0) {
+                copy_string(ctx->state.gateway, sizeof(ctx->state.gateway), "192.0.2.1");
+                copy_string(ctx->state.dns, sizeof(ctx->state.dns), "192.0.2.53");
+            }
+        }
     }
 #endif
 }
@@ -979,6 +1011,11 @@ static void reset_network_health(struct daemon_ctx *ctx, long long now_ms)
 {
     le_gateway_probe_close(&ctx->gateway_probe);
     le_network_health_init(&ctx->health, NULL, now_ms);
+    ctx->gateway_probe_retried = 0;
+    ctx->route_ip[0] = '\0';
+    ctx->route_gateway[0] = '\0';
+    ctx->no_route_since_ms = 0;
+    ctx->route_restore_next_ms = 0;
     sync_health_state(ctx);
 }
 
@@ -1486,6 +1523,9 @@ static void record_gateway_probe(struct daemon_ctx *ctx,
     enum le_network_health_action action =
         le_network_health_record_probe(&ctx->health, now_ms, result);
 
+    if (result != LE_GATEWAY_UNREACHABLE)
+        ctx->gateway_probe_retried = 0;
+
     if (result == LE_GATEWAY_REACHABLE && prior_failures > 0)
         le_log_info("networkd: gateway liveness recovered after %d failed probe(s)",
                     prior_failures);
@@ -1522,6 +1562,107 @@ static void handle_gateway_probe_event(struct daemon_ctx *ctx, short revents,
     }
 }
 
+static void maybe_adopt_dhcp(struct daemon_ctx *ctx, long long now_ms);
+
+static int add_default_route(const char *interface, const char *gateway)
+{
+    struct rtentry route;
+    struct sockaddr_in *address;
+    char device[IFNAMSIZ];
+    int fd;
+    int result;
+#ifdef LE_NETWORKD_TESTING
+    if (getenv("LIBREECHO_NETWORKD_TEST_FIXTURE")) {
+        const char *marker = getenv("LIBREECHO_NETWORKD_TEST_NO_ROUTE");
+        const char *log = getenv("LIBREECHO_NETWORKD_TEST_ROUTE_LOG");
+        (void)interface;
+        (void)gateway;
+        if (getenv("LIBREECHO_NETWORKD_TEST_FAIL_ROUTE")) {
+            errno = ENETUNREACH;
+            return -1;
+        }
+        if (marker && marker[0])
+            (void)unlink(marker);
+        if (log && log[0]) {
+            fd = open(log, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+            if (fd >= 0) {
+                (void)write(fd, "restore\n", 8);
+                (void)close(fd);
+            }
+        }
+        return 0;
+    }
+#endif
+    memset(&route, 0, sizeof(route));
+    address = (struct sockaddr_in *)(void *)&route.rt_dst;
+    address->sin_family = AF_INET;
+    address->sin_addr.s_addr = htonl(INADDR_ANY);
+    address = (struct sockaddr_in *)(void *)&route.rt_genmask;
+    address->sin_family = AF_INET;
+    address->sin_addr.s_addr = htonl(INADDR_ANY);
+    address = (struct sockaddr_in *)(void *)&route.rt_gateway;
+    address->sin_family = AF_INET;
+    if (inet_pton(AF_INET, gateway, &address->sin_addr) != 1) {
+        errno = EINVAL;
+        return -1;
+    }
+    copy_string(device, sizeof(device), interface);
+    route.rt_dev = device;
+    route.rt_flags = RTF_UP | RTF_GATEWAY;
+    fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0)
+        return -1;
+    result = ioctl(fd, SIOCADDRT, &route);
+    if (result < 0 && errno == EEXIST)
+        result = 0;
+    close(fd);
+    return result;
+}
+
+/* An interface reset (the ladder's own, or any other link cycle) deletes the
+ * default route while the address survives, and the one-shot boot DHCP never
+ * re-applies it.  Re-add the route this address was last seen with: unlike a
+ * DHCP run this cannot flush the working address, and a failure leaves the
+ * ladder to escalate on the missing route as before. */
+static void maybe_restore_default_route(struct daemon_ctx *ctx, int associated,
+                                        long long now_ms)
+{
+    if (ctx->state.ip[0] && ctx->state.gateway[0]) {
+        copy_string(ctx->route_ip, sizeof(ctx->route_ip), ctx->state.ip);
+        copy_string(ctx->route_gateway, sizeof(ctx->route_gateway),
+                    ctx->state.gateway);
+        ctx->no_route_since_ms = 0;
+        return;
+    }
+    if (ctx->state.ip[0] && ctx->route_ip[0] &&
+        strcmp(ctx->state.ip, ctx->route_ip)) {
+        /* A different address belongs to a different lease. */
+        ctx->route_ip[0] = '\0';
+        ctx->route_gateway[0] = '\0';
+    }
+    if (!associated || !ctx->state.ip[0] || !ctx->route_gateway[0] ||
+        ctx->dhcp.active || ctx->scan.active || ctx->association.active ||
+        (ctx->recovery_configured &&
+         (ctx->recovery.net_configured ||
+          ctx->recovery.mode == LE_RECOVERY_MODE_HANDOVER))) {
+        ctx->no_route_since_ms = 0;
+        return;
+    }
+    if (ctx->no_route_since_ms == 0)
+        ctx->no_route_since_ms = now_ms;
+    if (now_ms - ctx->no_route_since_ms < NETWORK_ADOPT_GRACE_MS ||
+        now_ms < ctx->route_restore_next_ms)
+        return;
+    ctx->route_restore_next_ms = now_ms + NETWORK_ADOPT_RETRY_MS;
+    if (add_default_route(ctx->interface, ctx->route_gateway) < 0) {
+        le_log_warn("networkd: unable to restore the default route: %s",
+                    strerror(errno));
+        return;
+    }
+    le_log_warn("networkd: default route was missing; restored it from the current lease");
+    refresh_and_broadcast(ctx, "network_changed");
+}
+
 static void check_network_health(struct daemon_ctx *ctx, long long now_ms)
 {
     struct network_state before = ctx->state;
@@ -1530,8 +1671,34 @@ static void check_network_health(struct daemon_ctx *ctx, long long now_ms)
 
     associated = !strcmp(ctx->state.state, "connected") &&
                  ctx->state.ssid[0] && ctx->state.link_up;
+    /* Only a missing address is adopted.  A lease without a router option
+     * (isolated VLANs) is a complete lease, and an address without a route
+     * must never be handed to udhcpc: its deconfig flushes the working
+     * address, and a failed lease would leave none.  A missing route instead
+     * keeps feeding the liveness ladder below. */
+    if (associated && !ctx->state.ip[0]) {
+        if (ctx->no_ip_since_ms == 0)
+            ctx->no_ip_since_ms = now_ms;
+    } else {
+        ctx->no_ip_since_ms = 0;
+    }
+    maybe_restore_default_route(ctx, associated, now_ms);
     if (associated && (ctx->dhcp.active || ctx->scan.active ||
                        !ctx->state.ip[0])) {
+        /* No DHCP owner: the boot-time helper only leases when its 45 s
+         * carrier wait succeeds, and networkd never adopts an association it
+         * did not drive.  Adopt an addressless but associated interface here
+         * so a late association converges without user action. */
+        if (!ctx->dhcp.active && !ctx->scan.active && !ctx->state.ip[0] &&
+            !ctx->association.active &&
+            !(ctx->recovery_configured &&
+              (ctx->recovery.net_configured ||
+               ctx->recovery.mode == LE_RECOVERY_MODE_HANDOVER)) &&
+            ctx->no_ip_since_ms != 0 &&
+            now_ms - ctx->no_ip_since_ms >= NETWORK_ADOPT_GRACE_MS &&
+            now_ms >= ctx->adopt_dhcp_next_ms) {
+            maybe_adopt_dhcp(ctx, now_ms);
+        }
         if (ctx->gateway_probe.active)
             le_gateway_probe_close(&ctx->gateway_probe);
         record_gateway_probe(ctx, LE_GATEWAY_PROBE_UNAVAILABLE, now_ms);
@@ -1539,6 +1706,15 @@ static void check_network_health(struct daemon_ctx *ctx, long long now_ms)
     }
     if (le_gateway_probe_timed_out(&ctx->gateway_probe, now_ms)) {
         le_gateway_probe_close(&ctx->gateway_probe);
+        if (!ctx->gateway_probe_retried && ctx->state.gateway[0] &&
+            le_gateway_probe_start(&ctx->gateway_probe, ctx->interface,
+                                   ctx->state.gateway, now_ms) == 0) {
+            /* A single lost echo reply is common on RF; retry once before the
+             * result counts as a liveness failure. */
+            ctx->gateway_probe_retried = 1;
+            return;
+        }
+        ctx->gateway_probe_retried = 0;
         record_gateway_probe(ctx, LE_GATEWAY_UNREACHABLE, now_ms);
         return;
     }
@@ -1583,6 +1759,19 @@ static void finish_dhcp(struct daemon_ctx *ctx, int status, int timed_out)
         ctx->state.dns[0] = '\0';
         copy_string(ctx->state.state, sizeof(ctx->state.state), "disconnected");
         network_success = success;
+    } else if (!ctx->dhcp.bind_association) {
+        /* Adoption DHCP: there is no association transaction to reconcile,
+         * and a failed lease must not touch the working Wi-Fi association. */
+        refresh_interface_info(ctx);
+        network_success = success && ctx->state.ip[0];
+        /* Either way the next adoption needs a fresh grace period and the
+         * retry backoff, so no outcome can turn into a udhcpc loop. */
+        ctx->no_ip_since_ms = 0;
+        ctx->adopt_dhcp_next_ms = monotonic_ms() + NETWORK_ADOPT_RETRY_MS;
+        if (network_success && !ctx->state.gateway[0])
+            le_log_info("networkd: DHCP adoption leased without a default route");
+        else if (!network_success)
+            le_log_warn("networkd: DHCP adoption failed; retrying");
     } else {
         int previous = ctx->association.previous_network_id;
         int candidate = ctx->association.candidate_network_id;
@@ -1636,11 +1825,14 @@ static void finish_dhcp(struct daemon_ctx *ctx, int status, int timed_out)
 }
 
 static int start_dhcp(struct daemon_ctx *ctx, int release, int client_fd,
-                      unsigned long id)
+                      unsigned long id, int bind_association)
 {
     pid_t pid;
     if (ctx->dhcp.active)
         return -1;
+    /* Whatever this run leases decides the route; forget the previous one. */
+    ctx->route_ip[0] = '\0';
+    ctx->route_gateway[0] = '\0';
 #ifdef LE_NETWORKD_TESTING
     /* The fixture normally has no DHCP server: starting one would touch the
      * host network.  A test that needs a real DHCP child (to prove the handover
@@ -1673,11 +1865,26 @@ static int start_dhcp(struct daemon_ctx *ctx, int release, int client_fd,
     }
     ctx->dhcp.active = 1;
     ctx->dhcp.release = release;
+    ctx->dhcp.bind_association = bind_association;
     ctx->dhcp.pid = pid;
     ctx->dhcp.client_fd = client_fd;
     ctx->dhcp.id = id;
     ctx->dhcp.deadline = monotonic_ms() + DHCP_TIMEOUT_MS;
     return 0;
+}
+
+/* Adopt an associated interface that nobody is leasing: start DHCP without
+ * touching the association, log the outcome, and back off to a later retry
+ * when the child cannot even start. */
+static void maybe_adopt_dhcp(struct daemon_ctx *ctx, long long now_ms)
+{
+    if (start_dhcp(ctx, 0, -1, 0, 0) == 0) {
+        le_log_info("networkd: associated without IPv4; adopting DHCP");
+    } else {
+        le_log_warn("networkd: DHCP adoption could not start: %s",
+                    strerror(errno));
+        ctx->adopt_dhcp_next_ms = now_ms + NETWORK_ADOPT_RETRY_MS;
+    }
 }
 
 static void reap_children(struct daemon_ctx *ctx)
@@ -3157,7 +3364,7 @@ static int open_netlink(void)
     set_cloexec(fd);
     memset(&addr, 0, sizeof(addr));
     addr.nl_family = AF_NETLINK;
-    addr.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR;
+    addr.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV4_ROUTE;
     if (bind(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0 ||
         set_nonblock(fd) < 0) {
         close(fd);
@@ -3191,6 +3398,13 @@ static void handle_netlink(struct daemon_ctx *ctx)
                        nlh->nlmsg_type == RTM_DELADDR) {
                 struct ifaddrmsg *ifa = (struct ifaddrmsg *)NLMSG_DATA(nlh);
                 if (ifa->ifa_index == wanted)
+                    relevant = 1;
+            } else if (nlh->nlmsg_type == RTM_NEWROUTE ||
+                       nlh->nlmsg_type == RTM_DELROUTE) {
+                /* A lost default route must reach the liveness ladder (and
+                 * the route restore) without waiting for a status request. */
+                struct rtmsg *rtm = (struct rtmsg *)NLMSG_DATA(nlh);
+                if (rtm->rtm_family == AF_INET && rtm->rtm_dst_len == 0)
                     relevant = 1;
             }
         }
@@ -3569,7 +3783,7 @@ static void finish_association(struct daemon_ctx *ctx, int success)
     copy_string(ctx->state.ssid, sizeof(ctx->state.ssid), ctx->association.ssid);
     copy_string(ctx->state.state, sizeof(ctx->state.state), "connecting");
     ctx->association.active = 0;
-    if (start_dhcp(ctx, 0, fd, id) < 0) {
+    if (start_dhcp(ctx, 0, fd, id, 1) < 0) {
         /* DHCP could not even start: re-arm the recovery AP immediately. */
         if (ctx->recovery_configured &&
             ctx->recovery.mode == LE_RECOVERY_MODE_HANDOVER) {
@@ -3908,7 +4122,7 @@ static void dispatch_request(struct daemon_ctx *ctx, int ci, char *message)
         ctx->state.dns[0] = '\0';
         copy_string(ctx->state.state, sizeof(ctx->state.state), "disconnected");
         ctx->clients[ci].busy = 1;
-        if (start_dhcp(ctx, 1, ctx->clients[ci].fd, id) < 0) {
+        if (start_dhcp(ctx, 1, ctx->clients[ci].fd, id, 0) < 0) {
             ctx->clients[ci].busy = 0;
             (void)send_ok_fd(ctx->clients[ci].fd, id, "{}");
         }
