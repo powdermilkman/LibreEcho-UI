@@ -155,8 +155,7 @@ completion page uses the device's HTTP port `8080` for both the primary `<ip>`
 LAN link and the separate `<hostname>.local` mDNS alternative. It must not copy
 a host-side ADB forwarding port or reverse-proxy port from the setup page's
 visible origin into normal user-facing device links. The `.local` name depends
-on AirPlay 2/Avahi and client mDNS support, so the IP link remains available
-when that service is disabled or unavailable.
+on client mDNS support, so the IP link remains available.
 
 #### POST /api/v1/setup/vendor-import-force-next-boot
 
@@ -263,8 +262,8 @@ Returns device information.
       },
       "streaming": {
         "decoders": [],
-        "available": ["airplay2", "bluetooth-a2dp"],
-        "note": "no compressed-audio decoder on this image; AirPlay 2 and Bluetooth A2DP provide streaming playback"
+        "available": ["sendspin", "bluetooth-a2dp"],
+        "note": "no compressed-audio decoder on this image; Sendspin and Bluetooth A2DP provide streaming playback"
       }
     }
   },
@@ -280,7 +279,7 @@ clients must render what is present rather than assume a field exists.
 `streaming.decoders` being empty is the meaningful case today — the device has
 no compressed-audio decoder, so it cannot play a stream URL itself.
 `streaming.available` lists how audio does reach it: already decoded, over
-AirPlay 2 and Bluetooth A2DP.
+Sendspin and Bluetooth A2DP.
 
 On supported devices, the first-boot hostname is platform-defined and can be
 changed by the user. A selected hostname is stored in
@@ -3140,32 +3139,6 @@ not exist.
 
 Deletes every saved clip. Requires `X-LibreEcho-CSRF`. Returns
 `{"removed": N}`.
-
-#### GET /api/v1/spotify
-
-Returns the current Spotify Connect status. This endpoint is read-only; `HEAD`
-and other unsupported methods return `405`.
-
-**Response:**
-```json
-{
-  "ok": true,
-  "data": {
-    "installed": true,
-    "enabled": false,
-    "playing": false,
-    "device_name": "LibreEcho (mock)",
-    "status": "stopped"
-  },
-  "error": null
-}
-```
-
-`installed` reports whether the Spotify Connect daemon is present in the image;
-it is separate from `enabled`. `status` is `unavailable` when the daemon is not
-installed, `stopped` when installed but disabled, `ready` when enabled, and
-`playing` during playback. `device_name` is the name shown by Spotify and is
-JSON-escaped, including when it contains quotes or backslashes.
 
 #### GET /api/v1/sendspin
 

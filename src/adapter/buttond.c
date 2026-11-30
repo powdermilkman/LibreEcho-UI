@@ -888,7 +888,7 @@ static int action_play_pause(struct context *ctx)
     }
     ctx->paused_source = PAUSED_NONE;
     le_log_info("buttond: play/pause: nothing LibreEcho can pause or resume "
-                "(AirPlay and Bluetooth are controlled from the phone)");
+                "(Bluetooth is controlled from the phone)");
     return 0;
 }
 
