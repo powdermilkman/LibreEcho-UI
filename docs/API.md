@@ -589,8 +589,14 @@ mute media fully regardless of this setting. GET reports `duck_percent`
 (the level in effect, equal to the engine default while following) and
 `duck_percent_custom`. An out-of-range or non-integer `duck_percent`, a
 non-boolean `duck_percent_custom`, or `duck_percent_custom: true` without
-`duck_percent` is rejected with `400` before anything changes. The audible
-effect needs a LibreEcho-Platform audio engine that reads `duck.volume`;
+`duck_percent` is rejected with `400` before anything changes. While a
+custom level is set, a Home Assistant voice turn also keeps media ducked from
+the wake word until the reply has played: esphomed keeps
+`/run/libreecho-audio/duck.hold` fresh for the turn and the engine ducks
+while it is (a hold older than 3 s is ignored). With the engine default
+(`duck_percent_custom: false`, the factory setting) there is no hold and
+ducking is exactly as before. The audible effect needs a LibreEcho-Platform
+audio engine that reads `duck.volume` and `duck.hold` (0.14.7 and later);
 older engines keep their compiled duck level.
 
 `eq` is the owner's four-band equaliser: `bass` (low shelf), `low_mid`

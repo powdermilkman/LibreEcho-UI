@@ -1002,6 +1002,8 @@ static int reply_volume_publish(int custom, int volume);
 #define LE_DUCK_ENGINE_DEFAULT 25
 static int duck_percent_load(int *percent);
 static int duck_percent_publish(int custom, int percent);
+static int owner_file_write(const char *path, const char *text, mode_t mode, int durable);
+static int owner_file_remove(const char *path);
 /* Owner equaliser (four bands) and speaker boost.  audiod owns both: the
  * choice is persisted here (absent while flat / 0 dB) and published into the
  * audio runtime root as tone.conf (schema 2) and boost.conf, which the engine
@@ -1542,58 +1544,25 @@ static int duck_percent_load(int *percent)
 /* Atomic, fsynced 0600 write of the owner's choice; engine default removes it. */
 static int duck_percent_save(int custom, int percent)
 {
-    char temp[sizeof(LE_DUCK_PERCENT_PATH) + 16], text[8];
-    int fd, length;
+    char text[8];
 
     if (!custom)
-        return unlink(LE_DUCK_PERCENT_PATH) == 0 || errno == ENOENT ? 0 : -1;
-    length = snprintf(text, sizeof(text), "%d\n", percent);
-    if (snprintf(temp, sizeof(temp), "%s.tmp.XXXXXX", LE_DUCK_PERCENT_PATH) >=
-        (int)sizeof(temp))
-        return -1;
-    fd = mkstemp(temp);
-    if (fd < 0)
-        return -1;
-    if (fchmod(fd, 0600) < 0 || write(fd, text, (size_t)length) != length ||
-        fsync(fd) < 0) {
-        close(fd);
-        unlink(temp);
-        return -1;
-    }
-    if (close(fd) < 0 || rename(temp, LE_DUCK_PERCENT_PATH) < 0) {
-        unlink(temp);
-        return -1;
-    }
-    return 0;
+        return owner_file_remove(LE_DUCK_PERCENT_PATH);
+    snprintf(text, sizeof(text), "%d\n", percent);
+    return owner_file_write(LE_DUCK_PERCENT_PATH, text, 0600, 1);
 }
 
 /* Drive the engine's runtime file.  Returns 0 when it matches the choice. */
 static int duck_percent_publish(int custom, int percent)
 {
-    char temp[sizeof(LE_DUCK_PERCENT_RUNTIME_PATH) + 16], text[8];
-    int fd, length;
+    char text[8];
 
     if (!custom)
-        return unlink(LE_DUCK_PERCENT_RUNTIME_PATH) == 0 || errno == ENOENT ? 0 : -1;
+        return owner_file_remove(LE_DUCK_PERCENT_RUNTIME_PATH);
     if (ensure_volume_directory() < 0)
         return -1;
-    length = snprintf(text, sizeof(text), "%d\n", percent);
-    if (snprintf(temp, sizeof(temp), "%s.tmp.XXXXXX", LE_DUCK_PERCENT_RUNTIME_PATH) >=
-        (int)sizeof(temp))
-        return -1;
-    fd = mkstemp(temp);
-    if (fd < 0)
-        return -1;
-    if (fchmod(fd, 0640) < 0 || write(fd, text, (size_t)length) != length) {
-        close(fd);
-        unlink(temp);
-        return -1;
-    }
-    if (close(fd) < 0 || rename(temp, LE_DUCK_PERCENT_RUNTIME_PATH) < 0) {
-        unlink(temp);
-        return -1;
-    }
-    return 0;
+    snprintf(text, sizeof(text), "%d\n", percent);
+    return owner_file_write(LE_DUCK_PERCENT_RUNTIME_PATH, text, 0640, 0);
 }
 
 /* Write text to path atomically (temp in the same directory, then rename).
