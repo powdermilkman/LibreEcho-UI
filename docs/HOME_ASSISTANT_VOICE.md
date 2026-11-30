@@ -110,9 +110,11 @@ call disconnects that Home Assistant client and changes nothing. A call that
 arrives during a voice turn, playback or another LED write is ignored rather
 than queued, so the device's own activity keeps priority.
 
-- **announce**: `text` (string, 1-200 characters, no control characters). The
-  text is spoken through the device's TTS (audiod `speak`, the same path as the
-  voice replies). Not available as a URL.
+- **announce**: `text` (string, 1-500 bytes, no control characters). The text
+  is spoken through the device's TTS (audiod `speak`, the same path as the
+  voice replies). Not available as a URL. A refused text is named in the
+  satellite's log; for longer announcements use Home Assistant's
+  `assist_satellite.announce`.
 - **play_sound**: `name` (string, lowercase letters, digits, `-` or `_`, up to 48
   characters). Plays one of the bundled sounds by name (currently `action-1`,
   `action-2`, `action-3`); a name with no bundled file plays nothing.
