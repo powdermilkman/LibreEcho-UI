@@ -9,13 +9,15 @@
  *
  * esphomed holds a short lease ("proxy_scan") while a Home Assistant client
  * subscribes to raw advertisements, then drains a bounded ring ("adverts").
- * Records are low-energy only: BR/EDR inquiry results never enter the ring,
- * and advertisements longer than the legacy 31-byte payload are counted as
- * dropped instead of truncated.  Everything is fixed-size; no allocation.
+ * Records are low-energy only: BR/EDR inquiry results never enter the ring.
+ * Discovery scans actively, so the kernel reports an advertisement and its
+ * scan response as one merged EIR block of up to 2 x 31 bytes; anything longer
+ * is counted as dropped instead of truncated.  Everything is fixed-size; no
+ * allocation.
  */
 
 #define BT_ADV_RING        32U
-#define BT_ADV_DATA_MAX    31U
+#define BT_ADV_DATA_MAX    62U  /* legacy advertisement + scan response */
 #define BT_ADV_BATCH       16U
 #define BT_ADV_LEASE_MAX_MS 30000U
 
@@ -54,7 +56,8 @@ int bt_adv_push(struct bt_adv_ring *ring, const uint8_t *address,
 
 /*
  * Render the body of an "adverts" reply: records with seq > after, oldest
- * first, at most BT_ADV_BATCH.  Output is a JSON object:
+ * first, at most BT_ADV_BATCH and only as many as fit in out_size (the cursor
+ * then stops at the last record returned).  Output is a JSON object:
  *   {"last":N,"gap":0|1,"dropped":N,"records":"<hex>"}
  * where each record is 12 hex address digits, 2 hex addr type, 2 hex RSSI
  * (two's complement), 2 hex length, then 2*length hex data digits.

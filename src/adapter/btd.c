@@ -293,7 +293,8 @@ struct bt_context {
     /* Passive LE advertisement relay for esphomed (bt_adv_proxy.c). */
     struct bt_adv_ring adv;
     int proxy_started;
-    int proxy_le_enabled;
+    /* LE host support enabled by btd for a scan; cleared when it ends. */
+    int le_host_temporary;
 };
 
 static volatile sig_atomic_t stopping;
@@ -1830,6 +1831,27 @@ static int remove_keys(struct bt_context *context, const uint8_t *address,
     return save_keys(context);
 }
 
+/*
+ * The bring-up leaves LE host support off, and the kernel then rejects LE and
+ * interleaved discovery (status 0x0b) although the controller supports LE.
+ * Enable it for one scan only: proxy_scan_expire() turns it off again once no
+ * scan is running and no relay lease is held.  Returns -1 when LE cannot be
+ * enabled, so callers keep their classic fallback.
+ */
+static int enable_le_host_for_scan(struct bt_context *context)
+{
+    uint8_t le = 1;
+
+    if (!(context->supported_settings & MGMT_SETTING_LE) ||
+        (context->current_settings & MGMT_SETTING_LE))
+        return -1;
+    if (controller_command(context, MGMT_OP_SET_LE, &le, 1) != 0)
+        return -1;
+    context->current_settings |= MGMT_SETTING_LE;
+    context->le_host_temporary = 1;
+    return 0;
+}
+
 static int set_discovery(struct bt_context *context, int start)
 {
     uint8_t type = MGMT_DISCOVERY_INTERLEAVED;
@@ -1856,6 +1878,12 @@ static int set_discovery(struct bt_context *context, int start)
         }
         context->device_count = kept;
         result = controller_command(context, MGMT_OP_START_DISCOVERY, &type, 1);
+        /* Interleaved discovery needs LE host support; enable it and retry
+         * before giving up on LE peers. */
+        if (result == -(int)MGMT_STATUS_REJECTED &&
+            enable_le_host_for_scan(context) == 0)
+            result = controller_command(context, MGMT_OP_START_DISCOVERY,
+                                        &type, 1);
         /*
          * This 3.18 port can report LE capability while the MT8163 HCI
          * initialization leaves LE disabled.  Interleaved discovery is
@@ -1892,21 +1920,14 @@ static int set_discovery(struct bt_context *context, int start)
 static int start_proxy_discovery(struct bt_context *context)
 {
     uint8_t type = MGMT_DISCOVERY_LE;
-    uint8_t le = 1;
     int result;
 
     if (!context->enabled)
         return -1;
     result = controller_command(context, MGMT_OP_START_DISCOVERY, &type, 1);
-    if (result == -(int)MGMT_STATUS_REJECTED &&
-        (context->supported_settings & MGMT_SETTING_LE) &&
-        !(context->current_settings & MGMT_SETTING_LE)) {
-        /* The bring-up leaves LE host support off, and the kernel then
-         * rejects LE discovery.  Enable it for the relay only;
-         * proxy_scan_expire() turns it off again when the lease ends. */
-        if (controller_command(context, MGMT_OP_SET_LE, &le, 1) != 0)
+    if (result == -(int)MGMT_STATUS_REJECTED) {
+        if (enable_le_host_for_scan(context) != 0)
             return -1;
-        context->proxy_le_enabled = 1;
         result = controller_command(context, MGMT_OP_START_DISCOVERY, &type, 1);
     }
     if (result != 0)
@@ -1929,9 +1950,10 @@ static void proxy_scan_expire(struct bt_context *context)
         if (context->scanning)
             (void)set_discovery(context, 0);
     }
-    if (context->proxy_le_enabled && !context->scanning) {
-        context->proxy_le_enabled = 0;
-        (void)controller_command(context, MGMT_OP_SET_LE, &le, 1);
+    if (context->le_host_temporary && !context->scanning) {
+        context->le_host_temporary = 0;
+        if (controller_command(context, MGMT_OP_SET_LE, &le, 1) == 0)
+            context->current_settings &= ~MGMT_SETTING_LE;
     }
 }
 
