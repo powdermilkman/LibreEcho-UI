@@ -305,6 +305,25 @@ static int run_init_command(const char *path, const char *arg)
     argv[2] = NULL;
     return le_service_command(path, argv) ? LE_IO : LE_OK;
 }
+/* One init script under the voice restart's overall deadline. There is no
+ * per-command bound: agentd's `start` waits for its dependency sockets, and a
+ * fixed cap would kill a start that is merely slow. The script's own group is
+ * stopped by le_service_command_timeout when the deadline passes, before this
+ * tracked child can exit and let a rollback race it. */
+static int run_init_command_until(const char *path, const char *arg,
+                                  long long deadline)
+{
+    const char *argv[3];
+    long long remaining = deadline - le_service_monotonic_ms();
+
+    if (remaining <= 0)
+        return LE_IO;
+    argv[0] = path;
+    argv[1] = arg;
+    argv[2] = NULL;
+    return le_service_command_timeout(path, argv, (unsigned int)remaining)
+        ? LE_IO : LE_OK;
+}
 static int setup_startup_ready_valid(const char *path)
 {
     FILE *f;
@@ -454,6 +473,21 @@ static int valid_pipeline_token(const char *value)
 /* Only one pipeline restart may be outstanding. The child is deliberately
  * retained as a direct child so the parent can reap it and report failures;
  * detached workers cannot be bounded or observed by the API process. */
+#ifndef LE_VOICE_PIPELINE_RESTART_TIMEOUT_MS
+/* agentd's `start` may wait AGENT_DEPENDENCY_TIMEOUT_SECONDS (90 s) for its
+   dependency sockets (init/libreecho-agentd.init), so the job deadline sits
+   above it. */
+#define LE_VOICE_PIPELINE_RESTART_TIMEOUT_MS 120000
+#endif
+/* How long the tracked child gets to stop its own script group after the
+   deadline before the tick kills the child itself. le_service_command_timeout
+   spends up to two seconds there (SIGTERM grace, then SIGKILL); the tick must
+   not get there first or a rollback could start while a script is alive. */
+#define LE_VOICE_PIPELINE_RESTART_ESCALATE_MS 3000
+/* Grace between the tick's SIGTERM and its SIGKILL. The tick never waits for
+   the group: it signals, returns, and checks again on a later tick, so the web
+   daemon's event loop is not held while a wedged worker dies. */
+#define LE_VOICE_PIPELINE_RESTART_KILL_GRACE_MS 1000
 static pid_t voice_pipeline_restart_pid = -1;
 static int voice_pipeline_restart_result = LE_OK;
 /* Snapshot only voice-owned state. Restoring a whole api_context would lose
@@ -465,7 +499,13 @@ struct voice_transition_snapshot {
 };
 static struct voice_transition_snapshot voice_transition;
 static int voice_pipeline_rolling_back;
+static int voice_pipeline_rollback_needed;   /* forward failed; rollback not launched yet */
 static int voice_pipeline_rollback_failed;
+static int voice_pipeline_restart_timed_out;
+static long long voice_pipeline_restart_deadline_ms;
+static long long voice_pipeline_restart_escalate_ms;
+/* 0 until the tick escalates, 1 once SIGTERM was sent, 2 once SIGKILL was. */
+static int voice_pipeline_restart_kill_stage;
 static int voice_pipeline_restart(const char *mode);
 static int esphome_satellite_ready(void);
 static void voice_transition_capture(struct api_context *c)
@@ -504,72 +544,149 @@ static void voice_transition_restore(void)
 }
 
 
-static int voice_pipeline_restart_reap(void)
+/*
+ * Move the tracked restart job forward without blocking.
+ *
+ * Collecting a finished child is safe from any request. Starting the rollback
+ * is not: it restores persisted intent and forks a second restart, so a request
+ * path must never do it. `allow_rollback` is 1 only in the once-a-second server
+ * tick, the single driver of a rollback.
+ */
+static int voice_pipeline_restart_advance(int allow_rollback)
 {
     int status;
     pid_t result;
+    long long now;
 
-    if (voice_pipeline_restart_pid <= 0)
-        return voice_pipeline_restart_result;
-    result = waitpid(voice_pipeline_restart_pid, &status, WNOHANG);
-    if (result == 0)
-        return LE_BUSY;
-    voice_pipeline_restart_pid = -1;
-    if (voice_pipeline_rolling_back) {
-        if(result<0||!WIFEXITED(status)||WEXITSTATUS(status)!=0)
-            voice_pipeline_rollback_failed=1;
-        voice_pipeline_rolling_back=0;
-        voice_transition.context=NULL;
-        return voice_pipeline_restart_result;
-    }
-    if (result < 0 || !WIFEXITED(status)) {
-        voice_pipeline_restart_result = LE_IO;
-    } else if (WEXITSTATUS(status) == 0) {
-        voice_pipeline_restart_result = LE_OK;
-    } else if (WEXITSTATUS(status) == 2) {
-        voice_pipeline_restart_result = LE_NOT_SUPPORTED;
-    } else {
-        voice_pipeline_restart_result = LE_IO;
-    }
-    if(voice_transition.context && voice_pipeline_restart_result!=LE_OK){
-        pid_t child;
-        voice_transition_restore();
-        if(persist_configuration(voice_transition.context)!=LE_OK){
-            voice_pipeline_rollback_failed=1;voice_transition.context=NULL;
+    if (voice_pipeline_restart_pid > 0) {
+        result = waitpid(voice_pipeline_restart_pid, &status, WNOHANG);
+        now = le_service_monotonic_ms();
+        if (result == 0) {
+            /* The child enforces the same deadline on its own script group,
+               so it normally exits just after it. Escalating is the backstop
+               for a child wedged outside a service command; give it the grace
+               it needs to stop that script group first. One step per tick:
+               SIGTERM, then SIGKILL a grace later if it is still there. The
+               waitpid above reaps it on a later tick or request. */
+            if (allow_rollback && voice_pipeline_restart_escalate_ms &&
+                now >= voice_pipeline_restart_escalate_ms) {
+                voice_pipeline_restart_timed_out = 1;
+                if (!voice_pipeline_restart_kill_stage) {
+                    le_service_group_signal(voice_pipeline_restart_pid, SIGTERM);
+                    voice_pipeline_restart_kill_stage = 1;
+                    voice_pipeline_restart_escalate_ms =
+                        now + LE_VOICE_PIPELINE_RESTART_KILL_GRACE_MS;
+                } else {
+                    le_service_group_signal(voice_pipeline_restart_pid, SIGKILL);
+                    voice_pipeline_restart_kill_stage = 2;
+                    voice_pipeline_restart_escalate_ms = 0;
+                }
+            }
+            return LE_BUSY;
+        }
+        if (result == voice_pipeline_restart_pid &&
+            voice_pipeline_restart_deadline_ms &&
+            now >= voice_pipeline_restart_deadline_ms)
+            voice_pipeline_restart_timed_out = 1;
+        voice_pipeline_restart_pid = -1;
+        voice_pipeline_restart_deadline_ms = 0;
+        voice_pipeline_restart_escalate_ms = 0;
+        voice_pipeline_restart_kill_stage = 0;
+        if (voice_pipeline_rolling_back) {
+            if (result < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+                voice_pipeline_rollback_failed = 1;
+            voice_pipeline_rolling_back = 0;
+            voice_transition.context = NULL;
             return voice_pipeline_restart_result;
         }
-        child=fork();
-        if(child==0){
-            if(voice_transition.context->config_path[0]&&setenv("LE_CONFIG_PATH",voice_transition.context->config_path,1))_exit(1);
-            _exit(voice_pipeline_restart(voice_transition.mode)==LE_OK?0:1);
+        if (result < 0 || !WIFEXITED(status)) {
+            voice_pipeline_restart_result = LE_IO;
+        } else if (WEXITSTATUS(status) == 0 &&
+                   !voice_pipeline_restart_timed_out) {
+            voice_pipeline_restart_result = LE_OK;
+        } else if (WEXITSTATUS(status) == 2) {
+            voice_pipeline_restart_result = LE_NOT_SUPPORTED;
+        } else {
+            voice_pipeline_restart_result = LE_IO;
         }
-        if(child<0){voice_pipeline_rollback_failed=1;voice_transition.context=NULL;}
-        else{voice_pipeline_restart_pid=child;voice_pipeline_rolling_back=1;}
-    }else voice_transition.context=NULL;
+        if (voice_transition.context && voice_pipeline_restart_result != LE_OK)
+            voice_pipeline_rollback_needed = 1;
+        else
+            voice_transition.context = NULL;
+    }
+    if (!voice_pipeline_rollback_needed || !allow_rollback)
+        return voice_pipeline_restart_result;
+    {
+        pid_t child;
+        long long deadline;
+
+        /* Forward transition failed: restore the saved snapshot and run it
+           again. The restore and persist happen here, never from a GET. */
+        voice_pipeline_rollback_needed = 0;
+        voice_transition_restore();
+        if (persist_configuration(voice_transition.context) != LE_OK) {
+            voice_pipeline_rollback_failed = 1;
+            voice_transition.context = NULL;
+            return voice_pipeline_restart_result;
+        }
+        child = fork();
+        if (child == 0) {
+            (void)setpgid(0, 0);
+            if (voice_transition.context->config_path[0] &&
+                setenv("LE_CONFIG_PATH", voice_transition.context->config_path, 1))
+                _exit(1);
+            _exit(voice_pipeline_restart(voice_transition.mode) == LE_OK ? 0 : 1);
+        }
+        if (child < 0) {
+            voice_pipeline_rollback_failed = 1;
+            voice_transition.context = NULL;
+        } else {
+            deadline = le_service_monotonic_ms() +
+                LE_VOICE_PIPELINE_RESTART_TIMEOUT_MS;
+            voice_pipeline_restart_pid = child;
+            voice_pipeline_rolling_back = 1;
+            voice_pipeline_restart_deadline_ms = deadline;
+            voice_pipeline_restart_escalate_ms = deadline +
+                LE_VOICE_PIPELINE_RESTART_ESCALATE_MS;
+            voice_pipeline_restart_kill_stage = 0;
+        }
+    }
     return voice_pipeline_restart_result;
 }
 
 static int voice_pipeline_restart_pending(void)
 {
-    (void)voice_pipeline_restart_reap();
-    return voice_pipeline_restart_pid > 0;
+    (void)voice_pipeline_restart_advance(0);
+    return voice_pipeline_restart_pid > 0 || voice_pipeline_rollback_needed;
 }
 
 static const char *voice_pipeline_restart_state(void)
 {
-    int result = voice_pipeline_restart_reap();
-
-    if (voice_pipeline_restart_pid > 0 || result == LE_BUSY)
+    /* A read must not fork or persist. The server tick (api_tick) and the
+       request-path reap advance the job; this only reports what they left. */
+    if (voice_pipeline_restart_pid > 0 || voice_pipeline_rollback_needed)
         return "pending";
-    return result == LE_OK ? "ready" : "failed";
+    return voice_pipeline_restart_result == LE_OK ? "ready" : "failed";
+}
+
+static const char *voice_pipeline_restart_phase(void)
+{
+    if (voice_pipeline_rollback_needed || voice_pipeline_rolling_back)
+        return "rolling-back";
+    if (voice_pipeline_restart_pid > 0)
+        return "starting";
+    return "";
 }
 
 static const char *voice_pipeline_restart_error(void)
 {
-    if (voice_pipeline_restart_pid > 0 || voice_pipeline_restart_result == LE_OK)
+    if (voice_pipeline_restart_pid > 0 || voice_pipeline_rollback_needed ||
+        voice_pipeline_restart_result == LE_OK)
         return "";
-    if(voice_pipeline_rollback_failed)
+    if (voice_pipeline_rollback_failed)
         return "Voice pipeline transition failed; previous pipeline could not be restored";
+    if (voice_pipeline_restart_timed_out)
+        return "Voice pipeline transition timed out";
     return voice_pipeline_restart_result == LE_NOT_SUPPORTED
         ? "Home Assistant voice pipeline is not installed"
         : "Voice pipeline daemon restart failed";
@@ -591,19 +708,21 @@ static int voice_pipeline_restart(const char *mode)
 {
     int failed = 0, satellite_stop_failed = 0;
     const int ha = !strcmp(mode, "home-assistant");
+    long long deadline = le_service_monotonic_ms() +
+        LE_VOICE_PIPELINE_RESTART_TIMEOUT_MS;
 
-    if (access(LE_INIT_AGENTD,X_OK)==0 && run_init_command(LE_INIT_AGENTD, "stop"))
+    if (access(LE_INIT_AGENTD,X_OK)==0 && run_init_command_until(LE_INIT_AGENTD, "stop", deadline))
         failed = 1;
-    if (access(LE_INIT_STTD,X_OK)==0 && run_init_command(LE_INIT_STTD, "stop"))
+    if (access(LE_INIT_STTD,X_OK)==0 && run_init_command_until(LE_INIT_STTD, "stop", deadline))
         failed = 1;
     /* Restarted in every mode: its engine follows the saved mode (a Custom
        Wyoming client versus the local model), and in Home Assistant mode it
        still speaks reminders and the announce action. In that mode a ttsd
        that will not stop or start never blocks the satellite. */
-    if (access(LE_INIT_TTSD,X_OK)==0 && run_init_command(LE_INIT_TTSD, "stop") && !ha)
+    if (access(LE_INIT_TTSD,X_OK)==0 && run_init_command_until(LE_INIT_TTSD, "stop", deadline) && !ha)
         failed = 1;
     if (access(LE_INIT_ESPHOMED, X_OK) == 0 &&
-        run_init_command(LE_INIT_ESPHOMED, "stop"))
+        run_init_command_until(LE_INIT_ESPHOMED, "stop", deadline))
         failed = satellite_stop_failed = 1;
 
     if (ha) {
@@ -611,11 +730,11 @@ static int voice_pipeline_restart(const char *mode)
         if (access(LE_INIT_ESPHOMED, X_OK) < 0)
             return LE_NOT_SUPPORTED;
         if(failed)return LE_IO;
-        if (run_init_command(LE_INIT_ESPHOMED, "start"))
+        if (run_init_command_until(LE_INIT_ESPHOMED, "start", deadline))
             return LE_IO;
         /* Best effort: the tts feature may be absent or disabled by policy. */
         if (access(LE_INIT_TTSD, X_OK) == 0)
-            (void)run_init_command(LE_INIT_TTSD, "start");
+            (void)run_init_command_until(LE_INIT_TTSD, "start", deadline);
         for(tick=0;tick<50;tick++){
             if(esphome_satellite_ready()){
                 (void)refresh_home_assistant_discovery();return LE_OK;
@@ -626,11 +745,11 @@ static int voice_pipeline_restart(const char *mode)
     }
     /* Never activate the local owner while HA may still own the audio path. */
     if(satellite_stop_failed)return LE_IO;
-    if (run_init_command(LE_INIT_STTD, "start"))
+    if (run_init_command_until(LE_INIT_STTD, "start", deadline))
         failed = 1;
-    if (run_init_command(LE_INIT_TTSD, "start"))
+    if (run_init_command_until(LE_INIT_TTSD, "start", deadline))
         failed = 1;
-    if (run_init_command(LE_INIT_AGENTD, "start"))
+    if (run_init_command_until(LE_INIT_AGENTD, "start", deadline))
         failed = 1;
     (void)refresh_home_assistant_discovery();
     return failed ? LE_IO : LE_OK;
@@ -650,8 +769,8 @@ static int apply_voice_pipeline_mode(const char *mode)
     int result;
     pid_t child;
 
-    result = voice_pipeline_restart_reap();
-    if (voice_pipeline_restart_pid > 0)
+    result = voice_pipeline_restart_advance(0);
+    if (voice_pipeline_restart_pid > 0 || voice_pipeline_rollback_needed)
         return LE_BUSY;
     if (result != LE_OK) {
         voice_pipeline_restart_result = LE_OK;
@@ -669,6 +788,7 @@ static int apply_voice_pipeline_mode(const char *mode)
     if (child < 0)
         return LE_IO;
     if (child == 0) {
+        (void)setpgid(0, 0);
         if(voice_transition.context && voice_transition.context->config_path[0] &&
            setenv("LE_CONFIG_PATH",voice_transition.context->config_path,1))_exit(1);
         result = voice_pipeline_restart(mode);
@@ -677,6 +797,12 @@ static int apply_voice_pipeline_mode(const char *mode)
     }
     voice_pipeline_restart_pid = child;
     voice_pipeline_restart_result = LE_OK;
+    voice_pipeline_restart_timed_out = 0;
+    voice_pipeline_restart_deadline_ms = le_service_monotonic_ms() +
+        LE_VOICE_PIPELINE_RESTART_TIMEOUT_MS;
+    voice_pipeline_restart_escalate_ms = voice_pipeline_restart_deadline_ms +
+        LE_VOICE_PIPELINE_RESTART_ESCALATE_MS;
+    voice_pipeline_restart_kill_stage = 0;
     return LE_BUSY;
 }
 static int pipeline_endpoint_reachable(const struct api_context *c,
@@ -941,8 +1067,10 @@ static void voice_pipeline_json(struct api_context *c,
     int tts_reachable;
     int satellite_ready;
     const char *restart_state;
+    const char *restart_phase;
 
     restart_state = voice_pipeline_restart_state();
+    restart_phase = voice_pipeline_restart_phase();
     ensure_voice_pipeline_config(c);
     custom = !strcmp(c->voice_pipeline_mode, "custom");
     home_assistant = !strcmp(c->voice_pipeline_mode, "home-assistant");
@@ -970,7 +1098,7 @@ static void voice_pipeline_json(struct api_context *c,
         "\"model\":\"%s\",\"configured\":%s,\"reachable\":%s},"
         "\"tts\":{\"engine\":\"%s\",\"wyoming_uri\":\"%s\","
         "\"voice\":\"%s\",\"configured\":%s,\"reachable\":%s},"
-        "\"wake_word\":{\"engine\":\"openwakeword\","
+        "\"wake_word\":{\"engine\":\"microwakeword\","
         "\"processing\":\"on-device\"},"
         /* How long the device keeps listening after the wake word and how it
            decides the speaker has stopped.  Surfaced so an owner can see and
@@ -979,7 +1107,7 @@ static void voice_pipeline_json(struct api_context *c,
         "\"listening\":{\"max_utterance_ms\":%d,"
         "\"end_silence_ms\":%d,\"vad_floor_rms\":%d,"
         "\"noise_suppression\":%s},"
-        "\"restart\":{\"state\":\"%s\",\"error\":\"%s\"}},\"error\":null}",
+        "\"restart\":{\"state\":\"%s\",\"phase\":\"%s\",\"error\":\"%s\"}},\"error\":null}",
         c->voice_pipeline_mode, satellite_ready ? "true" : "false",
         home_assistant && esphome_satellite_connected() ? "true" : "false",
         custom ? "wyoming" : "sherpa",
@@ -990,7 +1118,7 @@ static void voice_pipeline_json(struct api_context *c,
         tts_reachable ? "true" : "false",
         c->stt_max_utterance_ms, c->stt_end_silence_ms,
         c->stt_vad_floor_rms, c->voice_noise_suppression ? "true" : "false",
-        restart_state, voice_pipeline_restart_error());
+        restart_state, restart_phase, voice_pipeline_restart_error());
 }
 static int voice_pipeline_update(struct api_context *c, const char *json)
 {
@@ -3888,20 +4016,45 @@ int api_request_authorize(struct api_context*c,const struct api_request*q,struct
 /* Owner-staged wake models (docs/OPERATIONS.md). Listing is read-only; upload
    is chunked because a model is megabytes and a request body is 16 KiB. */
 #define LE_WAKE_MODEL_PREFIX "/api/v1/wake-word/models"
+/* Applying a selection restarts waked. A request must not block on that, so it
+ * only records the request beside the configuration file; the once-a-second
+ * api_tick starts at most one restart and coalesces any requests that arrive
+ * while it is still running. */
+static const char *wake_init_script(void){const char*p=getenv("LE_WAKED_INIT");return p&&*p?p:"/etc/init.d/libreecho-waked.init";}
+static int wake_restart_path(const struct api_context*c,char*out,size_t size){const char*slash=strrchr(c->config_path,'/');int n;if(!slash||!c->config_path[0])n=snprintf(out,size,"wake-restart-request");else n=snprintf(out,size,"%.*s/wake-restart-request",(int)(slash-c->config_path),c->config_path);return n>0&&(size_t)n<size?0:-1;}
+static int wake_restart_request(const struct api_context*c){char path[512];int fd;if(wake_restart_path(c,path,sizeof path))return -1;fd=open(path,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC,0600);if(fd<0)return -1;close(fd);return 0;}
+static void wake_restart_advance(struct api_context*c){char path[512];int status;pid_t child,r;
+ if(c->wake_restart_pid>0){r=waitpid((pid_t)c->wake_restart_pid,&status,WNOHANG);
+  if(r==0){if(c->wake_restart_deadline&&(unsigned long long)time(0)>c->wake_restart_deadline){(void)kill(-c->wake_restart_pid,SIGKILL);(void)kill(c->wake_restart_pid,SIGKILL);}return;}
+  c->wake_restart_pid=0;c->wake_restart_deadline=0;
+ }
+ if(wake_restart_path(c,path,sizeof path)||access(path,F_OK))return;
+ (void)unlink(path);
+ child=fork();
+ if(child==0){const char*argv[3];(void)setpgid(0,0);argv[0]=wake_init_script();argv[1]="restart";argv[2]=NULL;_exit(le_service_command(argv[0],argv)?1:0);}
+ if(child>0){c->wake_restart_pid=child;c->wake_restart_deadline=(unsigned long long)time(0)+45;}
+}
 #define LE_WAKE_MODEL_B64_MAX 11000
-struct wake_model_listing{char*body;size_t used,cap;int first,truncated;};
+struct wake_model_listing{char*body;size_t used,cap;int first,truncated;char models[320];};
 static int wake_model_paths_for(const struct api_context*c,struct le_wake_model_paths*p){return c->config_path[0]&&!le_wake_model_paths_from_config(c->config_path,p)?0:-1;}
-static void wake_model_listed(const struct le_wake_model_entry*e,void*opaque){struct wake_model_listing*s=opaque;char name[160],reason[320];int n;json_escape(name,sizeof(name),e->name);json_escape(reason,sizeof(reason),e->reason);n=snprintf(s->body+s->used,s->cap-s->used,"%s{\"name\":\"%s\",\"valid\":%s,\"reason\":\"%s\",\"bytes\":%lu,\"selected\":%s}",s->first?"":",",name,e->valid?"true":"false",reason,e->bytes,e->selected?"true":"false");if(n<0||(size_t)n>=s->cap-s->used){s->truncated=1;return;}s->used+=(size_t)n;s->first=0;}
-static void wake_models_get(struct api_context*c,struct api_response*r){struct le_wake_model_paths p;struct wake_model_listing s;char selected[LE_WAKE_MODEL_NAME_MAX]="",sel_json[LE_WAKE_MODEL_NAME_MAX+4]="null";int sel;s.cap=65536;s.body=malloc(s.cap);if(!s.body){err(r,503,LE_IO,"Wake-word models are not available");return;}s.used=0;s.first=1;s.truncated=0;if(wake_model_paths_for(c,&p)){free(s.body);err(r,503,LE_IO,"Wake-word models are not available");return;}sel=le_wake_model_selection_read(&p,selected,sizeof(selected));if(sel==1)snprintf(sel_json,sizeof(sel_json),"\"%s\"",selected);s.body[0]='\0';(void)le_wake_model_scan(&p,wake_model_listed,&s);s.body[s.used]='\0';out(r,200,"{\"ok\":true,\"data\":{\"stock\":{\"name\":\"%s\",\"wake_word\":\"%s\"},\"selected\":%s,\"selection_error\":%s,\"models\":[%s],\"truncated\":%s,\"limits\":{\"files\":3,\"file_bytes_max\":%lu,\"chunk_bytes_max\":%lu}},\"error\":null}",LE_WAKE_MODEL_STOCK_NAME,LE_WAKE_MODEL_STOCK_PHRASE,sel_json,sel<0?"true":"false",s.body,s.truncated?"true":"false",(unsigned long)LE_WAKE_MODEL_MAX_BYTES,(unsigned long)LE_WAKE_MODEL_STAGE_CHUNK_MAX);free(s.body);}
+static void wake_model_listed(const struct le_wake_model_entry*e,void*opaque){struct wake_model_listing*s=opaque;char name[160],reason[320],dir[400],phrase[64],model[LE_WAKE_MODEL_NAME_MAX],phrase_json[160];int n;json_escape(name,sizeof(name),e->name);json_escape(reason,sizeof(reason),e->reason);snprintf(dir,sizeof(dir),"%s/%s",s->models,e->name);if(le_wake_model_label(dir,phrase,sizeof phrase,model,sizeof model)<0)snprintf(phrase,sizeof phrase,"%s",e->name);json_escape(phrase_json,sizeof(phrase_json),phrase);n=snprintf(s->body+s->used,s->cap-s->used,"%s{\"name\":\"%s\",\"phrase\":\"%s\",\"valid\":%s,\"reason\":\"%s\",\"bytes\":%lu,\"selected\":%s}",s->first?"":",",name,phrase_json,e->valid?"true":"false",reason,e->bytes,e->selected?"true":"false");if(n<0||(size_t)n>=s->cap-s->used){s->truncated=1;return;}s->used+=(size_t)n;s->first=0;}
+static void wake_models_get(struct api_context*c,struct api_response*r){struct le_wake_model_paths p;struct wake_model_listing s;char selected[LE_WAKE_MODEL_NAME_MAX]="",sel_json[LE_WAKE_MODEL_NAME_MAX+4]="null";int sel;s.cap=65536;s.body=malloc(s.cap);if(!s.body){err(r,503,LE_IO,"Wake-word models are not available");return;}s.used=0;s.first=1;s.truncated=0;if(wake_model_paths_for(c,&p)){free(s.body);err(r,503,LE_IO,"Wake-word models are not available");return;}snprintf(s.models,sizeof(s.models),"%s",p.models);sel=le_wake_model_selection_read(&p,selected,sizeof(selected));if(sel==1)snprintf(sel_json,sizeof(sel_json),"\"%s\"",selected);s.body[0]='\0';(void)le_wake_model_scan(&p,wake_model_listed,&s);s.body[s.used]='\0';out(r,200,"{\"ok\":true,\"data\":{\"stock\":{\"name\":\"%s\",\"wake_word\":\"%s\",\"phrase\":\"%s\"},\"selected\":%s,\"selection_error\":%s,\"models\":[%s],\"truncated\":%s,\"limits\":{\"files\":2,\"file_bytes_max\":%lu,\"chunk_bytes_max\":%lu}},\"error\":null}",LE_WAKE_MODEL_STOCK_NAME,LE_WAKE_MODEL_STOCK_PHRASE,LE_WAKE_MODEL_STOCK_PHRASE,sel_json,sel<0?"true":"false",s.body,s.truncated?"true":"false",(unsigned long)LE_WAKE_MODEL_MAX_BYTES,(unsigned long)LE_WAKE_MODEL_STAGE_CHUNK_MAX);free(s.body);}
 static int wake_model_route(struct api_context*c,const struct api_request*q,struct api_response*r){
-    struct le_wake_model_paths p;char name[LE_WAKE_MODEL_NAME_MAX+1],file[32],text[LE_WAKE_MODEL_B64_MAX+1],reason[320],esc[400];const char*rest,*tail,*slash;unsigned char bytes[LE_WAKE_MODEL_STAGE_CHUNK_MAX];long long offset;unsigned long staged=0;int rc,decoded;size_t n;
+    struct le_wake_model_paths p;char name[LE_WAKE_MODEL_NAME_MAX+1],file[LE_WAKE_MODEL_NAME_MAX+8],text[LE_WAKE_MODEL_B64_MAX+1],reason[320],esc[400];const char*rest,*tail,*slash;unsigned char bytes[LE_WAKE_MODEL_STAGE_CHUNK_MAX];long long offset;unsigned long staged=0;int rc,decoded;size_t n;
     if(!strcmp(q->path,"/api/v1/wake-word/model")){
         if(strcmp(q->method,"PUT")){method_not_allowed(r);return 1;}
         if(wake_model_paths_for(c,&p)){err(r,503,LE_IO,"Wake-word models are not available");return 1;}
         strcpy(name,"\x01");
-        if(json_get_string(q->body,"model",name,sizeof(name))<0||!strcmp(name,"\x01")){err(r,400,LE_INVALID,"The model field is required; use alexa_v0.1 for the stock model");return 1;}
+        if(json_get_string(q->body,"model",name,sizeof(name))<0||!strcmp(name,"\x01")){err(r,400,LE_INVALID,"The model field is required; use alexa for the stock model");return 1;}
         rc=le_wake_model_select(&p,name);
-        if(rc==LE_WAKE_MODEL_STORE_OK){char data[640];int stock=!name[0]||!strcmp(name,LE_WAKE_MODEL_STOCK_NAME);json_escape(esc,sizeof(esc),name);snprintf(data,sizeof(data),"{\"selected\":\"%s\",\"restart_required\":true}",esc);if(stock)snprintf(data,sizeof(data),"{\"selected\":null,\"restart_required\":true}");ok(r,data);return 1;}
+        if(rc==LE_WAKE_MODEL_STORE_OK){char data[640],effective[LE_WAKE_MODEL_NAME_MAX];int stock=!name[0]||!strcmp(name,LE_WAKE_MODEL_STOCK_NAME),restarting;json_escape(esc,sizeof(esc),name);
+            snprintf(effective,sizeof effective,"%s",stock?LE_WAKE_MODEL_STOCK_NAME:name);
+            /* Home Assistant reads this mirror; the selection file is the truth waked starts from. */
+            if(config_set_top_level_string(c->config_path,"esphome_active_wake_word",effective)<0)fprintf(stderr,"api: wake model mirror could not be saved\n");
+            restarting=!wake_restart_request(c);
+            if(stock)snprintf(data,sizeof(data),"{\"selected\":null,\"restarting\":%s}",restarting?"true":"false");
+            else snprintf(data,sizeof(data),"{\"selected\":\"%s\",\"restarting\":%s}",esc,restarting?"true":"false");
+            ok(r,data);return 1;}
         if(rc==LE_WAKE_MODEL_STORE_NOT_FOUND){err(r,404,LE_NOT_SUPPORTED,"No model with that name is installed");return 1;}
         if(rc==LE_WAKE_MODEL_STORE_INVALID){err(r,400,LE_INVALID,"The model name is invalid or the folder does not pass the model check");return 1;}
         err(r,503,LE_IO,"The wake-word selection could not be saved");return 1;
@@ -4099,8 +4252,9 @@ static void https_route(struct api_context*c,const struct api_request*q,struct a
     }
     https_private_ca(c,q,r);
 }
-void api_handle(struct api_context*c,const struct api_request*q,struct api_response*r){int rc;(void)voice_pipeline_restart_reap();if(!api_request_authorize(c,q,r))return;if(wake_model_route(c,q,r))return;if(!strcmp(q->path,"/api/v1/https/certificate")||!strcmp(q->path,"/api/v1/https/private-ca")){https_route(c,q,r);return;}if(!strcmp(q->path,"/api/v1/setup")){if(!strcmp(q->method,"GET")){setup_json(c,r);return;}if(!strcmp(q->method,"POST")){rc=setup_apply(c,q->body);if(rc){err(r,rc==LE_BUSY?409:rc==LE_INVALID?400:rc==LE_NOT_SUPPORTED?501:503,rc,rc==LE_BUSY?"Initial setup has already been completed":rc==LE_INVALID?"Setup details are invalid or incomplete":rc==LE_NOT_SUPPORTED?"A required hardware adapter is not available":setup_failure_message(c));return;}api_log(c,"info","Initial setup completed; access-point handoff requested");event_bus_publish(&c->events,"device_state","{\"setup_completed\":true}");ok(r,"{\"completed\":true,\"network_state\":\"connecting\",\"ap_mode_exit_required\":true,\"password_stored\":false}");return;}method_not_allowed(r);return;}if((!strcmp(q->path,"/api/v1")||!strcmp(q->path,"/api/v1/"))&&!strcmp(q->method,"GET")){ok(r,"{\"name\":\"LibreEcho API\",\"version\":\"v1\",\"status\":\"/api/v1/status\",\"playback\":\"/api/v1/playback\",\"setup\":\"/api/v1/setup\",\"openapi\":\"/openapi.json\",\"swagger\":\"/swagger.html\"}");return;}if(!strcmp(q->path,"/api/v1/config")&&!strcmp(q->method,"GET")){out(r,200,"{\"ok\":true,\"data\":{\"api_version\":1,\"os_version\":\"%s\",\"csrf_token\":\"%s\",\"authentication\":\"%s\",\"bootstrap_required\":%s,\"user_count\":%zu,\"bind_policy\":\"%s\",\"max_request_body\":16384,\"setup_completed\":%s,\"setup_url\":\"/setup.html\",\"ui_theme\":\"%s\",\"color_mode\":\"%s\"},\"error\":null}",LE_OS_VERSION_STRING,c->csrf_token,api_bootstrap_required_internal(c)?"bootstrap-required":c->auth.enabled?"users":c->auth_token[0]?"bearer-token":"development-disabled",api_bootstrap_required_internal(c)?"true":"false",c->auth.user_count,c->allow_insecure_lan?"lan-development":"loopback-default",c->setup_completed?"true":"false",c->ui_theme,c->color_mode);return;}api_handle_inner(c,q,r);}
+void api_handle(struct api_context*c,const struct api_request*q,struct api_response*r){int rc;(void)voice_pipeline_restart_advance(0);if(!api_request_authorize(c,q,r))return;if(wake_model_route(c,q,r))return;if(!strcmp(q->path,"/api/v1/https/certificate")||!strcmp(q->path,"/api/v1/https/private-ca")){https_route(c,q,r);return;}if(!strcmp(q->path,"/api/v1/setup")){if(!strcmp(q->method,"GET")){setup_json(c,r);return;}if(!strcmp(q->method,"POST")){rc=setup_apply(c,q->body);if(rc){err(r,rc==LE_BUSY?409:rc==LE_INVALID?400:rc==LE_NOT_SUPPORTED?501:503,rc,rc==LE_BUSY?"Initial setup has already been completed":rc==LE_INVALID?"Setup details are invalid or incomplete":rc==LE_NOT_SUPPORTED?"A required hardware adapter is not available":setup_failure_message(c));return;}api_log(c,"info","Initial setup completed; access-point handoff requested");event_bus_publish(&c->events,"device_state","{\"setup_completed\":true}");ok(r,"{\"completed\":true,\"network_state\":\"connecting\",\"ap_mode_exit_required\":true,\"password_stored\":false}");return;}method_not_allowed(r);return;}if((!strcmp(q->path,"/api/v1")||!strcmp(q->path,"/api/v1/"))&&!strcmp(q->method,"GET")){ok(r,"{\"name\":\"LibreEcho API\",\"version\":\"v1\",\"status\":\"/api/v1/status\",\"playback\":\"/api/v1/playback\",\"setup\":\"/api/v1/setup\",\"openapi\":\"/openapi.json\",\"swagger\":\"/swagger.html\"}");return;}if(!strcmp(q->path,"/api/v1/config")&&!strcmp(q->method,"GET")){out(r,200,"{\"ok\":true,\"data\":{\"api_version\":1,\"os_version\":\"%s\",\"csrf_token\":\"%s\",\"authentication\":\"%s\",\"bootstrap_required\":%s,\"user_count\":%zu,\"bind_policy\":\"%s\",\"max_request_body\":16384,\"setup_completed\":%s,\"setup_url\":\"/setup.html\",\"ui_theme\":\"%s\",\"color_mode\":\"%s\"},\"error\":null}",LE_OS_VERSION_STRING,c->csrf_token,api_bootstrap_required_internal(c)?"bootstrap-required":c->auth.enabled?"users":c->auth_token[0]?"bearer-token":"development-disabled",api_bootstrap_required_internal(c)?"true":"false",c->auth.user_count,c->allow_insecure_lan?"lan-development":"loopback-default",c->setup_completed?"true":"false",c->ui_theme,c->color_mode);return;}api_handle_inner(c,q,r);}
 
-int api_persist_configuration(struct api_context*c){(void)voice_pipeline_restart_reap();return persist_configuration(c);}
+void api_tick(struct api_context*c){(void)voice_pipeline_restart_advance(1);wake_restart_advance(c);}
+int api_persist_configuration(struct api_context*c){(void)voice_pipeline_restart_advance(0);return persist_configuration(c);}
 int api_diagnostics_kernel_authorize(struct api_context*c,const struct api_request*q,struct api_response*r){if(strcmp(q->method,"GET")){method_not_allowed(r);return 0;}if(!security(c,q,r))return 0;return 1;}
 int api_baby_monitor_stream_authorize(struct api_context*c,const struct api_request*q,struct api_response*r,int*card,int*device,int*channels,int*bits,int*channel){const char*prefix="/api/v1/baby-monitor/stream?source=";const char*value;char source[32],pcm[64],extra;size_t n;unsigned parsed_card,parsed_device,parsed_channel=0;if(!c||!q||!r||!card||!device||!channels||!bits||!channel)return 0;if(!security(c,q,r))return 0;if(strcmp(q->method,"GET")){method_not_allowed(r);return 0;}if(strncmp(q->path,prefix,strlen(prefix))){err(r,404,LE_INVALID,"Baby-monitor stream was not found");return 0;}value=q->path+strlen(prefix);n=strcspn(value,"&");if(n==0||query_component_decode(source,sizeof(source),value,n)){err(r,400,LE_INVALID,"A valid microphone source is required");return 0;}if(sscanf(source,"%u:%u%c",&parsed_card,&parsed_device,&extra)!=2||parsed_card>31||parsed_device>31){err(r,400,LE_INVALID,"A valid microphone source is required");return 0;}if(n&&value[n]){const char*ch=strstr(value+n,"&channel=");if(ch&&sscanf(ch+9,"%u%c",&parsed_channel,&extra)!=1){err(r,400,LE_INVALID,"A valid microphone channel is required");return 0;}}if(!strcmp(le_backend_mode(c->backend),"mock")){err(r,501,LE_NOT_SUPPORTED,"Microphone streaming is unavailable in the mock backend");return 0;}if(parsed_card!=0||parsed_device!=24||parsed_channel>6){err(r,400,LE_INVALID,"The selected Echo microphone channel is invalid");return 0;}snprintf(pcm,sizeof(pcm),"/dev/snd/pcmC%uD%uc",parsed_card,parsed_device);if(access(pcm,R_OK)){err(r,503,LE_NOT_SUPPORTED,"Selected microphone source is unavailable");return 0;}*card=(int)parsed_card;*device=(int)parsed_device;*channels=9;*bits=24;*channel=(int)parsed_channel;return 1;}
