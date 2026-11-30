@@ -99,6 +99,15 @@ static int runtime_ready(const char *root, pid_t *bus, pid_t *avahi)
 {
     return alive(bus) && alive(avahi) && dbus_socket_ready(root);
 }
+/* Avahi reads the kernel host name once at start-up; a SIGHUP reloads only
+ * the static service and host files. A host name set after boot (setup) is
+ * therefore invisible to the running responder until it is replaced. */
+static int read_hostname(char *out, size_t size)
+{
+    if (gethostname(out, size) != 0) return -1;
+    out[size - 1] = '\0';
+    return 0;
+}
 static int status_client(const char *socket_path)
 {
     struct sockaddr_un address;
@@ -195,6 +204,7 @@ int main(int argc, char **argv)
     const char *root = "/usr/local/lib/libreecho-mdns/root";
     const char *socket_path = "/run/libreecho/mdns.sock";
     char path[512];
+    char published_hostname[64];
     struct sockaddr_un address;
     struct le_mdns_lease lease, sendspin_lease, web_lease;
     struct pollfd fds[CLIENTS + 1];
@@ -234,6 +244,8 @@ int main(int argc, char **argv)
     for (i = 0; i <= CLIENTS; ++i) { fds[i].fd = -1; fds[i].events = POLLIN; }
     for (i = 0; i < CLIENTS; ++i) owner_pidfds[i] = -1;
     fds[0].fd = server;
+    published_hostname[0] = '\0';
+    (void)read_hostname(published_hostname, sizeof(published_hostname));
     while (running) {
         long now = now_ms();
         if (!alive(&bus)) {
@@ -244,6 +256,14 @@ int main(int argc, char **argv)
             avahi = spawn(root, 0); retry = now + 2000;
         }
         if (poll(fds, CLIENTS + 1, 100) < 0 && errno != EINTR) { result = 1; break; }
+        {
+            char hostname[sizeof(published_hostname)];
+            if (read_hostname(hostname, sizeof(hostname)) == 0 &&
+                strcmp(hostname, published_hostname) != 0) {
+                memcpy(published_hostname, hostname, sizeof(published_hostname));
+                if (avahi > 0) retire(&avahi);
+            }
+        }
         if (fds[0].revents & POLLIN) {
             int fd = accept4(server, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
             if (fd >= 0) {

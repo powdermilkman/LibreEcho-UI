@@ -176,6 +176,7 @@ test-mdns:
 	$(CC) -std=c99 -Wall -Wextra -Werror -Isrc/adapter tests/test_mdns_lease.c src/adapter/mdns_lease.c -o $(BUILD)/test-mdns-lease
 	./$(BUILD)/test-mdns-lease
 	python3 tests/test_mdns_supervisor.py
+	python3 tests/test_mdns_hostname.py
 	python3 tests/test_mdns_client.py
 	python3 tests/test_mdns_wyoming.py
 	python3 tests/test_mdns_esphome.py
