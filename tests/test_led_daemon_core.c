@@ -301,27 +301,20 @@ int main(void)
         (void)unlink(STATE_PATH);
     }
 
-    /* ---- 3. Night mode caps the actual output, end to end. -------------- */
+    /* ---- 3. Do not disturb caps the actual output, end to end. ---------- */
     reset(&ctx);
-    {
-        time_t wall = time(NULL);
-        struct tm local;
-        int minute;
-        require_condition(localtime_r(&wall, &local) != NULL,
-                          "local time unavailable");
-        minute = local.tm_hour * 60 + local.tm_min;
-        ctx.state.night_enabled = 1;
-        ctx.state.night_start_minute = (minute + 1439) % 1440;
-        ctx.state.night_end_minute = (minute + 1) % 1440;
-        ctx.state.profiles[PROFILE_NIGHT].brightness = 12;
-        ctx.state.idle_mode = IDLE_MODE_ALWAYS;
-        ctx.state.current = (struct colour){255U, 255U, 255U, 100};
-    }
+    le_dnd_defaults(&ctx.dnd);
+    ctx.dnd.quiet_brightness = 12;
+    ctx.dnd.indicator = 0;
+    ctx.dnd.ring = LE_DND_RING_DIM;
+    ctx.dnd_active = 1;
+    ctx.state.idle_mode = IDLE_MODE_ALWAYS;
+    ctx.state.current = (struct colour){255U, 255U, 255U, 100};
     apply_base_state(&ctx, 0.0);
     require_condition(max_channel(&ctx) <= 31U,
-                      "night cap must bound the rendered frame (12% of 255)");
+                      "quiet cap must bound the rendered frame (12% of 255)");
     require_condition(max_channel(&ctx) >= 1U,
-                      "a capped night frame must not be blanked");
+                      "a capped quiet frame must not be blanked");
 
     /* ---- 4. Sleep light solid is bounded and server-validated. ---------- */
     reset(&ctx);

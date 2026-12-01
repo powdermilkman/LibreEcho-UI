@@ -19,6 +19,7 @@
 #include "log.h"
 #include "music_visualizer_protocol.h"
 #include "../timezone.h"
+#include "../dnd.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -93,7 +94,11 @@
 #define STARTUP_TAIL_PIXELS 4.0
 #define STARTUP_FLOOR 64U
 #define STARTUP_PEAK 255U
-#define NIGHT_POLL_MS 60000
+/* How often the do-not-disturb settings and schedule are re-checked; the web
+   daemon and esphomed also send "dnd_changed" after a write. */
+#define DND_POLL_MS 5000
+/* The night light's slow pulse while do not disturb is on. */
+#define DND_NIGHT_LIGHT_PERIOD_MS 6000U
 
 /* Idle base ring modes (#110).  The indicator is the default: a resting
    device shows two dim green front-centre pixels, so "powered and listening for the
@@ -174,8 +179,8 @@ struct led_state {
     struct colour current;
     struct colour boot;
     struct colour profiles[PROFILE_COUNT];
-    /* Night mode: a window in local time during which the ring is capped to
-       the night theme.  Minutes since midnight so a window can cross it. */
+    /* The old light-only night mode.  Do not disturb (src/dnd.h) replaced it;
+       the fields are still loaded so the first start can migrate them. */
     int night_enabled;
     int night_start_minute;
     int night_end_minute;
@@ -309,9 +314,14 @@ struct daemon_context {
     double meter_expires;
     char meter_owner[32];
     struct pixel rendered_pixels[RING_PIXELS];
-    double night_next_check;
-    int night_last_active;
-    int night_schedule_initialized;
+    /* Do not disturb (src/dnd.h): the followed settings and whether the mode
+       is on now.  While on, the ring is capped to the quiet brightness and
+       the resting ring follows dnd.ring. */
+    struct le_dnd dnd;
+    int dnd_active;
+    int dnd_initialized;
+    double dnd_next_check;
+    double dnd_light_started;
     /* Common output stage diagnostics (#66). */
     struct led_output_state output_state;
     struct led_output_diag output_diag;
@@ -656,36 +666,25 @@ static int hardware_write_pixels(const struct hardware *hw,
 }
 
 /*
- * Night mode caps what the ring may draw during a window of local time.
+ * Do not disturb caps what the ring may draw while it is on.
  *
  * It is a cap rather than a replacement so the device stays informative:
  * listening, thinking and error still show their own colours, just dimmed
- * to the night theme's brightness.  Replacing them outright would make a
- * bedside speaker silent about what it is doing, which is worse than a
- * faint glow.
+ * to the quiet brightness.  Replacing them outright would make a bedside
+ * speaker silent about what it is doing, which is worse than a faint glow.
+ * (The function names are the old night mode's; per-pixel renderers call
+ * night_capped().)
  */
-static int night_mode_active(const struct led_state *state)
+static int quiet_cap_active(const struct daemon_context *ctx)
 {
-    time_t now;
-    struct tm tm;
-    int minute;
+    return ctx->dnd_active;
+}
 
-    if (!state->night_enabled)
-        return 0;
-    /* Follow a time zone changed in Device settings or by Home Assistant (#371). */
-    (void)le_timezone_follow(NULL);
-    now = time(NULL);
-    if (!localtime_r(&now, &tm))
-        return 0;
-    minute = tm.tm_hour * 60 + tm.tm_min;
-    if (state->night_start_minute == state->night_end_minute)
-        return 0;
-    if (state->night_start_minute < state->night_end_minute)
-        return minute >= state->night_start_minute &&
-               minute < state->night_end_minute;
-    /* The usual case: the window crosses midnight. */
-    return minute >= state->night_start_minute ||
-           minute < state->night_end_minute;
+static unsigned int quiet_cap(const struct daemon_context *ctx)
+{
+    int cap = ctx->dnd.quiet_brightness;
+
+    return cap < 0 ? 0U : cap > 100 ? 100U : (unsigned int)cap;
 }
 
 static struct colour night_capped(const struct daemon_context *ctx,
@@ -693,9 +692,9 @@ static struct colour night_capped(const struct daemon_context *ctx,
 {
     unsigned int cap;
 
-    if (!night_mode_active(&ctx->state))
+    if (!quiet_cap_active(ctx))
         return c;
-    cap = (unsigned int)ctx->state.profiles[PROFILE_NIGHT].brightness;
+    cap = quiet_cap(ctx);
     if ((unsigned int)c.brightness > cap)
         c.brightness = (int)cap;
     return c;
@@ -972,11 +971,9 @@ static void night_cap_pixels(const struct daemon_context *ctx,
     unsigned int maximum;
     size_t i;
 
-    if (!night_mode_active(&ctx->state))
+    if (!quiet_cap_active(ctx))
         return;
-    cap = (unsigned int)ctx->state.profiles[PROFILE_NIGHT].brightness;
-    if (cap > 100U)
-        cap = 100U;
+    cap = quiet_cap(ctx);
     cap = (cap * 255U + 50U) / 100U;
     for (i = 0; i < RING_PIXELS; i++) {
         maximum = pixels[i].r;
@@ -1063,49 +1060,52 @@ static void output_pixels(struct daemon_context *ctx,
     output_logical_rgb(ctx, frame, brightness);
 }
 
-static void night_schedule_tick(struct daemon_context *ctx, double now)
-{
-    int active = night_mode_active(&ctx->state);
+static int base_layer_visible(const struct daemon_context *ctx);
 
-    if (!ctx->night_schedule_initialized) {
-        ctx->night_schedule_initialized = 1;
-        ctx->night_last_active = active;
-        ctx->night_next_check = ctx->state.night_enabled
-                              ? now + NIGHT_POLL_MS / 1000.0 : 0.0;
+/* Re-read the do-not-disturb settings (at most every DND_POLL_MS unless
+   forced) and redraw the resting ring when the mode or its look changed. */
+static void dnd_tick(struct daemon_context *ctx, double now, int force)
+{
+    const struct le_dnd *settings;
+    int changed = 0, active, look_changed;
+
+    if (!force && ctx->dnd_initialized && now < ctx->dnd_next_check)
+        return;
+    ctx->dnd_next_check = now + DND_POLL_MS / 1000.0;
+    if (force)
+        le_dnd_follow_invalidate();
+    /* Follow a time zone changed in Device settings or by Home Assistant (#371). */
+    (void)le_timezone_follow(NULL);
+    settings = le_dnd_follow(NULL, &changed);
+    active = le_dnd_active(settings, time(NULL));
+    look_changed = ctx->dnd.ring != settings->ring ||
+                   ctx->dnd.pulse != settings->pulse ||
+                   ctx->dnd.indicator != settings->indicator ||
+                   ctx->dnd.quiet_brightness != settings->quiet_brightness;
+    if (ctx->dnd_initialized && active == ctx->dnd_active && !look_changed) {
+        ctx->dnd = *settings;
         return;
     }
-    if (!ctx->state.night_enabled)
-        ctx->night_next_check = 0.0;
-    else if (ctx->night_next_check <= 0.0)
-        ctx->night_next_check = now + NIGHT_POLL_MS / 1000.0;
-    if (active != ctx->night_last_active) {
-        ctx->night_last_active = active;
-        if (!ctx->startup_animation_active && !ctx->test_active &&
-            !ctx->pattern_active && !ctx->visualizer_active &&
-            !ctx->meter_active && !ctx->animation_active)
-            apply_base_state(ctx, now);
-    }
-    if (ctx->night_next_check > 0.0 && now >= ctx->night_next_check)
-        ctx->night_next_check = now + NIGHT_POLL_MS / 1000.0;
+    if (active && (!ctx->dnd_active || !ctx->dnd_initialized))
+        ctx->dnd_light_started = now;
+    ctx->dnd = *settings;
+    ctx->dnd_active = active;
+    if (ctx->dnd_initialized && !ctx->startup_animation_active &&
+        base_layer_visible(ctx))
+        apply_base_state(ctx, now);
+    ctx->dnd_initialized = 1;
+    (void)changed;
 }
 
-static int night_schedule_timeout(const struct daemon_context *ctx,
-                                  double now)
+static int dnd_timeout(const struct daemon_context *ctx, double now)
 {
     double remaining;
-    int timeout;
 
-    if (!ctx->state.night_enabled)
-        return -1;
-    if (!ctx->night_schedule_initialized || ctx->night_next_check <= now)
+    if (!ctx->dnd_initialized || ctx->dnd_next_check <= now)
         return 0;
-    remaining = ctx->night_next_check - now;
-    timeout = (int)(remaining * 1000.0);
-    if ((double)timeout < remaining * 1000.0)
-        timeout++;
-    if (timeout < 1)
-        timeout = 1;
-    return timeout > NIGHT_POLL_MS ? NIGHT_POLL_MS : timeout;
+    remaining = (ctx->dnd_next_check - now) * 1000.0;
+    return remaining <= 1.0 ? 1 : remaining > DND_POLL_MS ? DND_POLL_MS
+                                                         : (int)remaining + 1;
 }
 
 /* 0..1 smooth falloff: 1 at x=0, 0 at x>=1 (half a cosine). */
@@ -1890,6 +1890,49 @@ static void finish_idle_policy_upgrade(struct led_state *state)
     }
 }
 
+/*
+ * One-time move to do not disturb (src/dnd.h).  The first start without a
+ * dnd.json writes one from what this device had: the old switch (the flag
+ * file), night mode's window and brightness, and the sleep light's style.
+ * Night mode becomes the schedule, so it now silences sounds too; the
+ * sleep light becomes the night light shown while the mode is on, and its
+ * manual switch is turned off so it does not also glow all day.
+ */
+static void dnd_migrate(struct led_state *state)
+{
+    struct le_dnd d;
+    int was_on;
+
+    if (le_dnd_load(NULL, &d) != 0)
+        return;
+    was_on = d.manual == 1;
+    le_dnd_defaults(&d);
+    d.schedule = state->night_enabled ? 1 : 0;
+    d.start_minute = state->night_start_minute;
+    d.end_minute = state->night_end_minute;
+    d.quiet_brightness = (int)(state->profiles[PROFILE_NIGHT].brightness > 100U
+                               ? 100U : state->profiles[PROFILE_NIGHT].brightness);
+    if (state->sleep_mode != SLEEP_MODE_OFF) {
+        d.ring = LE_DND_RING_NIGHT_LIGHT;
+        d.pulse = state->sleep_mode == SLEEP_MODE_PULSE;
+    }
+    if (was_on)
+        le_dnd_set(&d, 1, time(NULL));
+    if (le_dnd_save(NULL, &d) != 0) {
+        le_log_warn("ledd: do not disturb settings not migrated yet; will retry next start");
+        return;
+    }
+    le_log_info("ledd: night mode and the sleep light moved into do not disturb");
+    if (state->night_enabled || state->sleep_mode != SLEEP_MODE_OFF ||
+        state->sleep_restore_on_boot) {
+        state->night_enabled = 0;
+        state->sleep_mode = SLEEP_MODE_OFF;
+        state->sleep_restore_on_boot = 0;
+        if (persist_state(state) != 0)
+            le_log_warn("ledd: old night and sleep light settings not cleared");
+    }
+}
+
 static int persist_state(const struct led_state *state)
 {
     /* The persistent config directory exists on a provisioned device, but
@@ -2572,16 +2615,15 @@ static void sleep_pulse_render(struct daemon_context *ctx,
 /* Sleep light (#101): a low-priority persistent owner.  The pulse phase is
    absolute from activation, so pre-emption and resume are continuous rather
    than restarting the waveform. */
-static void apply_sleep_light(struct daemon_context *ctx, double now)
+static void apply_glow(struct daemon_context *ctx, double now, int pulse,
+                       unsigned int brightness, unsigned int period_ms,
+                       double started)
 {
-    struct colour c = {255U, 40U, 0U, ctx->state.sleep_brightness};
+    struct colour c = {255U, 40U, 0U, brightness};
 
-    if (c.brightness > SLEEP_BRIGHTNESS_MAX)
-        c.brightness = SLEEP_BRIGHTNESS_MAX;
-    if (ctx->state.sleep_mode == SLEEP_MODE_PULSE &&
-        ctx->state.sleep_period_ms > 0U) {
-        double period = ctx->state.sleep_period_ms / 1000.0;
-        double phase = (now - ctx->sleep_started) / period;
+    if (pulse && period_ms > 0U) {
+        double period = period_ms / 1000.0;
+        double phase = (now - started) / period;
         double wave;
 
         phase -= (double)(long long)phase;
@@ -2594,6 +2636,34 @@ static void apply_sleep_light(struct daemon_context *ctx, double now)
         return;
     }
     hardware_apply(ctx, &c);
+}
+
+static void apply_sleep_light(struct daemon_context *ctx, double now)
+{
+    unsigned int brightness = ctx->state.sleep_brightness;
+
+    if (brightness > SLEEP_BRIGHTNESS_MAX)
+        brightness = SLEEP_BRIGHTNESS_MAX;
+    apply_glow(ctx, now, ctx->state.sleep_mode == SLEEP_MODE_PULSE, brightness,
+               ctx->state.sleep_period_ms, ctx->sleep_started);
+}
+
+/* The resting ring is a night light while do not disturb is on and the
+   owner chose it (and no manual sleep light or sunrise outranks it). */
+static int dnd_night_light(const struct daemon_context *ctx)
+{
+    return ctx->dnd_active && ctx->dnd.ring == LE_DND_RING_NIGHT_LIGHT &&
+           !ctx->sleep_active && !ctx->sunrise_active;
+}
+
+/* The resting ring animates by itself: a pulsing sleep or night light. */
+static int base_pulsing(const struct daemon_context *ctx)
+{
+    if (ctx->sunrise_active)
+        return 0;
+    if (ctx->sleep_active)
+        return ctx->state.sleep_mode == SLEEP_MODE_PULSE;
+    return dnd_night_light(ctx) && ctx->dnd.pulse;
 }
 
 static void sleep_tick(struct daemon_context *ctx, double now)
@@ -2683,6 +2753,25 @@ static void apply_base_state(struct daemon_context *ctx, double now)
     if (ctx->sleep_active) {
         apply_sleep_light(ctx, now);
         return;
+    }
+    if (ctx->dnd_active) {
+        /* Do not disturb: a night light, the indicator dot, or dark. */
+        if (dnd_night_light(ctx)) {
+            apply_glow(ctx, now, ctx->dnd.pulse, quiet_cap(ctx),
+                       DND_NIGHT_LIGHT_PERIOD_MS, ctx->dnd_light_started);
+            return;
+        }
+        if (ctx->dnd.indicator || ctx->dnd.ring == LE_DND_RING_OFF) {
+            /* One pure red front LED, the counterpart of the green idle
+               indicator: mixed colours wash out at these levels. */
+            for (i = 0; i < RING_PIXELS; i++)
+                pixels[i] = (struct pixel){0, 0, 0};
+            if (ctx->dnd.indicator)
+                pixels[IDLE_INDICATOR_PIXEL_A] = (struct pixel){255U, 0U, 0U};
+            output_pixels(ctx, pixels,
+                          ctx->dnd.indicator ? IDLE_INDICATOR_BRIGHTNESS : 0U);
+            return;
+        }
     }
     if (ctx->idle_base_asleep) {
         /* Idle auto-off (#323) darkens only this resting base; anything drawn
@@ -3283,9 +3372,8 @@ static void update_animation(struct daemon_context *ctx, double now)
         apply_animated(ctx, now);
     } else if (visualizer_was_active) {
         apply_base_state(ctx, now);
-    } else if (ctx->sleep_active &&
-               ctx->state.sleep_mode == SLEEP_MODE_PULSE) {
-        apply_sleep_light(ctx, now);
+    } else if (base_pulsing(ctx)) {
+        apply_base_state(ctx, now);
     }
 }
 
@@ -3333,6 +3421,7 @@ static int status_json(const struct daemon_context *ctx, char *out,
         "\"meter_active\":%s,\"meter_value\":%u,\"meter_owner\":\"%s\","
         "\"night\":{\"enabled\":%s,\"active\":%s,"
         "\"start_minute\":%d,\"end_minute\":%d},"
+        "\"dnd\":{\"active\":%s,\"ring\":\"%s\",\"quiet_brightness\":%d},"
         "\"idle_mode\":\"%s\","
         "\"idle_auto_off\":{\"minutes\":%d,\"asleep\":%s},"
         "\"sleep_light\":{\"mode\":\"%s\",\"active\":%s,\"brightness\":%u,"
@@ -3362,9 +3451,12 @@ static int status_json(const struct daemon_context *ctx, char *out,
             ? visualizer_mood_names[ctx->visualizer_mood] : "idle",
         ctx->meter_active ? "true" : "false", ctx->meter_value,
         ctx->meter_owner,
-        ctx->state.night_enabled ? "true" : "false",
-        night_mode_active(&ctx->state) ? "true" : "false",
-        ctx->state.night_start_minute, ctx->state.night_end_minute,
+        ctx->dnd.schedule ? "true" : "false",
+        ctx->dnd_active ? "true" : "false",
+        ctx->dnd.start_minute, ctx->dnd.end_minute,
+        ctx->dnd_active ? "true" : "false",
+        le_dnd_ring_names[ctx->dnd.ring >= 0 && ctx->dnd.ring < 3 ? ctx->dnd.ring : 0],
+        ctx->dnd.quiet_brightness,
         idle_mode_name(ctx->state.idle_mode),
         ctx->state.idle_auto_off_minutes,
         ctx->idle_base_asleep ? "true" : "false",
@@ -3646,24 +3738,13 @@ static int handle_request(struct daemon_context *ctx, int fd,
         return send_response(fd, request.id, 0, NULL, "unknown LED pattern");
     }
 
-    if (strcmp(request.command, "set_night") == 0) {
-        unsigned int enabled, start, end;
-
-        if (!request.have_args ||
-            get_arg_unsigned(&request, "enabled", &enabled, 1) != 0 ||
-            get_arg_unsigned(&request, "start_minute", &start, 1439) != 0 ||
-            get_arg_unsigned(&request, "end_minute", &end, 1439) != 0)
-            return send_response(
-                fd, request.id, 0, NULL,
-                "set_night requires enabled, start_minute and end_minute");
-        ctx->state.night_enabled = (int)enabled;
-        ctx->state.night_start_minute = (int)start;
-        ctx->state.night_end_minute = (int)end;
-        persist_state(&ctx->state);
-        /* Re-apply immediately so turning night mode on is visible now
-           rather than at the next state change. */
-        apply_base_layer(ctx, now);
-        return send_response(fd, request.id, 1, "{\"night\":true}", NULL);
+    /* The web daemon or esphomed rewrote dnd.json: apply it now rather than
+       at the next poll. */
+    if (strcmp(request.command, "dnd_changed") == 0) {
+        dnd_tick(ctx, now, 1);
+        return send_response(fd, request.id, 1,
+                             ctx->dnd_active ? "{\"active\":true}"
+                                             : "{\"active\":false}", NULL);
     }
 
     if (strcmp(request.command, "meter") == 0) {
@@ -4260,6 +4341,8 @@ int main(int argc, char **argv)
     default_state(&ctx.state);
     load_state(&ctx.state);
     finish_idle_policy_upgrade(&ctx.state);
+    dnd_migrate(&ctx.state);
+    dnd_tick(&ctx, monotonic_seconds(), 1);
     /* Sleep light persists its settings but starts off unless the owner
        explicitly opted into restoring it.  Boot diagnostics remain higher
        priority: the base layer is the lowest owner. */
@@ -4323,7 +4406,7 @@ int main(int argc, char **argv)
         double now = monotonic_seconds();
         size_t j;
 
-        night_schedule_tick(&ctx, now);
+        dnd_tick(&ctx, now, 0);
         idle_auto_off_tick(&ctx, now);
         fds[0].fd = ctx.listen_fd;
         fds[0].events = POLLIN;
@@ -4334,8 +4417,7 @@ int main(int argc, char **argv)
         else if (ctx.test_active || ctx.animation_active || ctx.pattern_active ||
                  ctx.visualizer_active || ctx.meter_active)
             timeout = FRAME_MS;
-        else if (ctx.sleep_active &&
-                 ctx.state.sleep_mode == SLEEP_MODE_PULSE)
+        else if (base_pulsing(&ctx))
             timeout = FRAME_MS;
         else if (ctx.sleep_active && ctx.sleep_expires > 0.0) {
             double remaining = (ctx.sleep_expires - now) * 1000.0;
@@ -4344,8 +4426,13 @@ int main(int argc, char **argv)
             /* Wake for the owed sleep-state write instead of blocking. */
             double remaining = (ctx.sleep_persist_next - now) * 1000.0;
             timeout = remaining <= 1.0 ? 1 : (int)remaining;
-        } else if (ctx.state.night_enabled)
-            timeout = night_schedule_timeout(&ctx, now);
+        }
+        {
+            int dnd_wait = dnd_timeout(&ctx, now);
+
+            if (timeout < 0 || dnd_wait < timeout)
+                timeout = dnd_wait;
+        }
         {
             int flush_timeout = output_flush_timeout(&ctx, now);
             int auto_off_timeout = idle_auto_off_timeout(&ctx, now);
@@ -4390,13 +4477,11 @@ int main(int argc, char **argv)
         now = monotonic_seconds();
         if (ctx.startup_animation_active || ctx.test_active ||
             ctx.animation_active || ctx.pattern_active ||
-            ctx.visualizer_active || ctx.meter_active ||
-            (ctx.sleep_active &&
-             ctx.state.sleep_mode == SLEEP_MODE_PULSE))
+            ctx.visualizer_active || ctx.meter_active || base_pulsing(&ctx))
             update_animation(&ctx, now);
         sleep_tick(&ctx, now);
         sunrise_tick(&ctx, now);
-        night_schedule_tick(&ctx, now);
+        dnd_tick(&ctx, now, 0);
         (void)output_flush(&ctx, monotonic_seconds(), 0);
     }
 
