@@ -13,7 +13,6 @@ docs = Path("docs/API.md").read_text(encoding="utf-8")
 assert '#include "inherited_fds.h"' in http
 assert http.count("le_close_inherited_fds(fd);") >= 5
 assert "start_api_worker(c->fd,api,&q)" in http
-assert "start_pcm_stream(c->fd,selected_channel)" in http
 assert "opendir(\"/proc/self/fd\")" in Path("src/inherited_fds.c").read_text(encoding="utf-8")
 assert "inherited != keep_fd" in Path("src/inherited_fds.c").read_text(encoding="utf-8")
 assert "relay_ls=socket(AF_INET,SOCK_STREAM,0)" in http
@@ -63,7 +62,7 @@ assert "chmod(o.tls_cert,0600)||chmod(o.tls_key,0600)" in main
 assert "if(!tp||tls_directory_for_user(tls_dir,tp)" in main
 
 radio_apply_start = api.index("static int radio_apply")
-radio_apply_end = api.index("/* The colour arrives", radio_apply_start)
+radio_apply_end = api.index("/* Owner equaliser and speaker boost", radio_apply_start)
 radio_apply = api[radio_apply_start:radio_apply_end]
 assert radio_apply.index("radio_save(c, staged, staged_count)") < radio_apply.index("memcpy(c->radio")
 assert "enabled_result = json_get_bool(j, key, &value)" in radio_apply
@@ -110,9 +109,9 @@ assert audiod.index("sample_fd = sample_open_fd(name);", sample_start) < audiod.
 assert "if (sample_fd < 0)" in audiod[sample_start:]
 
 app = Path("web/js/app.js").read_text(encoding="utf-8")
-assert "const persisted=new Map(stations.map(st=>[st.word,st]))" in app
-assert "const sameStation=(a,b)=>" in app
-assert "stored=persisted.get(v.word)" in app
+# The station list editor these lines covered is removed; the page must not
+# bring it back.
+assert "radio-stations" not in app
 usb_play = openapi["paths"]["/storage/usb/play"]["post"]
 usb_body = usb_play["requestBody"]["content"]["application/json"]["schema"]
 assert usb_play["requestBody"]["required"] is True

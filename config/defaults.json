@@ -16,5 +16,6 @@
   "wake_enabled": true,
   "wake_sensitivity": 68,
   "voice_pipeline_mode": "home-assistant",
+  "privacy_active_ping": false,
   "bind": "127.0.0.1:8080"
 }
