@@ -45,6 +45,14 @@ boards can point the daemon at a different file with `--light-sensor PATH`.
 The sensor is found when HA lists entities, so a sensor that appears late in
 boot shows up at HA's next reconnect.
 
+A **Stop alarms and timers** button (`stop_ringing`) dismisses every alarm and
+timer that is ringing on the device, the Home Assistant stand-in for saying
+"stop" now that speech recognition runs in Home Assistant. A **Wi-Fi signal**
+diagnostic sensor (dBm, device class `signal_strength`) reports the level of
+the first interface in `/proc/net/wireless`; it is read every 10 s and sent on
+a change of 2 dB or more, or after a minute for smaller drift. It is listed
+only while a wireless interface is up when Home Assistant lists entities.
+
 The last turn is offered as text sensors. **Last wake word** (the wake model
 waked reports, on by default) updates when a wake word is heard. **Last
 transcript** and **Last reply** carry speech text, so they are listed only when
