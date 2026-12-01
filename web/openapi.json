@@ -1406,6 +1406,8 @@
            "noise",
            "listen",
            "playpause",
+           "next",
+           "previous",
            "disabled"
           ]
          },
@@ -1417,6 +1419,8 @@
            "noise",
            "listen",
            "playpause",
+           "next",
+           "previous",
            "disabled"
           ]
          },

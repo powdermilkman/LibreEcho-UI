@@ -728,4 +728,13 @@ if [ "${LIBREECHO_SENDPIN_SINK:-0}" = "1" ]; then
     : "${SENDSPIN_PLATFORM_DIR:?set SENDSPIN_PLATFORM_DIR for the Sendspin sink lane}"
     make test-sendspin-sink
 fi
+# Transport lane: the companion's play/pause/skip requests against the pinned
+# aiosendspin server. Opt-in like the lanes above; it also needs a Python with
+# aiosendspin's dependencies.
+if [ "${LIBREECHO_SENDSPIN_TRANSPORT:-0}" = "1" ]; then
+    : "${SENDSPIN_PLATFORM_DIR:?set SENDSPIN_PLATFORM_DIR for the Sendspin transport lane}"
+    : "${SENDSPIN_ARCHIVE_DIR:?set SENDSPIN_ARCHIVE_DIR for the Sendspin transport lane}"
+    : "${SENDSPIN_SERVER_PYTHON:?set SENDSPIN_SERVER_PYTHON for the Sendspin transport lane}"
+    make test-sendspin-transport
+fi
 echo 'all tests: ok'

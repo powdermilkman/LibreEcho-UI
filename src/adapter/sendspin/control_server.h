@@ -4,7 +4,8 @@
  * The same one-line JSON adapter protocol as the other LibreEcho daemons,
  * on a 0660 root socket (default /run/libreecho/sendspin.sock). The Web
  * daemon reads player status and, for the authenticated pairing flow, the
- * pairing token; no other process can, and nothing is logged. One request
+ * pairing token; buttond sends `transport` requests (play, pause, skip) for
+ * the Action button. No other process can, and nothing is logged. One request
  * per connection; the main loop polls it without blocking (a silent client
  * is dropped after a short receive timeout).
  *
