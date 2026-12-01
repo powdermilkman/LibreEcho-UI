@@ -228,6 +228,51 @@ static int test_discoverable_keeps_existing_connectable(void)
     return 0;
 }
 
+/* Discoverable was turned on while the controller was not connectable, so it
+ * enabled connectable implicitly; then the power-on path made the controller
+ * connectable itself. Turning discoverable off afterwards must not turn
+ * connectable off with it. */
+static int test_power_on_clears_implicit_connectable(void)
+{
+    struct bt_context context;
+    char response[LE_ADAPTER_MSG_MAX];
+    char log_path[] = "/tmp/libreecho-btd-order.XXXXXX";
+    int pair[2], fd;
+    pid_t pid;
+
+    memset(&context, 0, sizeof(context));
+    context.enabled = 1;
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    fd = mkstemp(log_path);
+    CHECK(fd >= 0);
+    close(fd);
+    pid = spawn_responder(pair[1], log_path, 4);
+    CHECK(pid > 0);
+    close(pair[1]);
+    context.mgmt_fd = pair[0];
+
+    CHECK(request(&context, "set_discoverable", 1, response,
+                  sizeof(response)) > 0);
+    CHECK(strstr(response, "\"ok\":true") != NULL);
+    CHECK(context.discoverable_auto_connectable == 1);
+
+    CHECK(set_connectable_on_power(&context) == 0);
+    CHECK(context.discoverable_auto_connectable == 0);
+
+    CHECK(request(&context, "set_discoverable", 0, response,
+                  sizeof(response)) > 0);
+    CHECK(strstr(response, "\"ok\":true") != NULL);
+    CHECK(context.current_settings & MGMT_SETTING_CONNECTABLE);
+    CHECK(!(context.current_settings & MGMT_SETTING_DISCOVERABLE));
+
+    close(pair[0]);
+    CHECK(waitpid(pid, NULL, 0) == pid);
+    CHECK(check_log(log_path,
+                    "0007 1\n0006 1\n0007 1\n0006 0\n") == 0);
+    unlink(log_path);
+    return 0;
+}
+
 static int test_disable_when_not_connectable_sends_nothing(void)
 {
     struct bt_context context;
@@ -251,6 +296,7 @@ int main(void)
     signal(SIGPIPE, SIG_IGN);
     if (test_discoverable_enables_connectable_first() ||
         test_discoverable_keeps_existing_connectable() ||
+        test_power_on_clears_implicit_connectable() ||
         test_disable_when_not_connectable_sends_nothing())
         return 1;
     printf("bluetooth discoverable order: ok\n");

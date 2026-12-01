@@ -2129,6 +2129,17 @@ static int set_controller_setting(struct bt_context *context, uint16_t opcode,
     return result;
 }
 
+/* Power-on makes the controller connectable on its own account. From then on
+ * connectable is not a side effect of a standalone discoverable request, so a
+ * later discoverable-off must leave it on. */
+static int set_connectable_on_power(struct bt_context *context)
+{
+    if (set_controller_setting(context, MGMT_OP_SET_CONNECTABLE, 1) != 0)
+        return -1;
+    context->discoverable_auto_connectable = 0;
+    return 0;
+}
+
 static int set_pairing_identity(struct bt_context *context)
 {
     uint8_t name[MGMT_SET_LOCAL_NAME_SIZE];
@@ -2411,7 +2422,7 @@ static int handle_request(struct bt_context *context, char *message,
             return le_adapter_respond_err(response, response_size, id,
                                            context->last_error);
         }
-        if (set_controller_setting(context, MGMT_OP_SET_CONNECTABLE, 1) != 0) {
+        if (set_connectable_on_power(context) != 0) {
             snprintf(context->last_error, sizeof(context->last_error),
                      "hci0 connectable mode could not be enabled");
             return le_adapter_respond_err(response, response_size, id,
