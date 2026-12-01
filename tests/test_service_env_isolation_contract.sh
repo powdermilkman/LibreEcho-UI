@@ -45,7 +45,7 @@ echo "boundary: the init scripts still resolve their own identity"
 # The scripts keep `VAR=${VAR:-default}` -- that rule is what a caller's
 # environment used to win. Nothing here may pass another service's values;
 # that is the boundary's job, not theirs.
-for service in agentd sttd ttsd; do
+for service in sttd ttsd; do
     script="init/libreecho-$service.init"
     for name in ARGS DAEMON PIDFILE LOGFILE; do
         expect "$(has "$name=\${$name:-" "$script")" \
@@ -54,8 +54,6 @@ for service in agentd sttd ttsd; do
 done
 
 echo "boundary: the fixture pins the shipped argv"
-expect "$(has_fixed '--socket $SOCKET --curl $CURL' init/libreecho-agentd.init)" \
-    "agentd's own argv"
 expect "$(has_fixed '--socket $SOCKET --model-dir $MODEL_ROOT --threads $THREADS' init/libreecho-sttd.init)" \
     "sttd's own argv"
 expect "$(has_fixed '--foreground --socket $SOCKET --model-dir $MODEL_DIR --voice $VOICE' init/libreecho-ttsd.init)" \
@@ -76,8 +74,6 @@ expect "$(has_fixed '--radio-socket "$RADIO_SOCKET" --timer-socket "$TIMER_SOCKE
     "ESPHome's control adapter argv"
 expect "$(has_fixed '--privacy-state "$PRIVACY_STATE" --idme-root "$IDME_ROOT"' init/libreecho-esphomed.init)" \
     "ESPHome's privacy and identity argv"
-expect "$(has_fixed 'RUNTIME_ROOT=${RUNTIME_ROOT:-/run/libreecho/features/assistant/root}' init/libreecho-agentd.init)" \
-    "agentd's runtime root"
 expect "$(has_fixed 'RUNTIME_ROOT=${RUNTIME_ROOT:-/run/libreecho/features/stt/root}' init/libreecho-sttd.init)" \
     "sttd's runtime root"
 expect "$(has_fixed 'RUNTIME_ROOT=${RUNTIME_ROOT:-/run/libreecho/features/tts/root}' init/libreecho-ttsd.init)" \

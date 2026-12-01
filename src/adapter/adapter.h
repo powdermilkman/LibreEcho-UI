@@ -31,6 +31,8 @@
 #endif
 #define LE_ADAPTER_AUDIO_SOCK    "/run/libreecho/audio.sock"
 #define LE_ADAPTER_LED_SOCK      "/run/libreecho/led.sock"
+/* No daemon serves this in the Home Assistant build; esphomed still probes it until the voice-mode cleanup. */
+#define LE_ADAPTER_AGENT_SOCK     "/run/libreecho/agent.sock"
 #define LE_ADAPTER_WAKEWORD_SOCK "/run/libreecho/wakeword.sock"
 #define LE_ADAPTER_BLUETOOTH_SOCK "/run/libreecho/bluetooth.sock"
 #define LE_ADAPTER_AIRPLAY_SOCK   "/run/libreecho/airplay.sock"
@@ -38,8 +40,6 @@
 #define LE_ADAPTER_TTS_SOCK       "/run/libreecho/tts.sock"
 #define LE_ADAPTER_RADIO_SOCK     "/run/libreecho/radio.sock"
 #define LE_ADAPTER_STT_SOCK       "/run/libreecho/stt.sock"
-#define LE_ADAPTER_AGENT_SOCK     "/run/libreecho/agent.sock"
-#define LE_ADAPTER_LIVE_SOCK      "/run/libreecho/live.sock"
 /* Datagram socket for hardware button gestures, read by libreecho-esphomed (#394). */
 #define LE_ADAPTER_BUTTON_EVENT_SOCK "/run/libreecho/button-events.sock"
 

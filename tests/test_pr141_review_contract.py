@@ -22,8 +22,6 @@ assert "q.https=c->secure_transport;" in http
 assert http.index("bind(tls_ls") < http.index("if(o->run_user[0])")
 assert http.index("listen(tls_ls,max)") < http.index("if(o->run_user[0])")
 assert http.index("if(o->tls_port>0)") < http.index("if(o->run_user[0])")
-assert "build/test-agentd" in runner
-assert "./build/test-agentd" in runner
 assert "make build/test-auth-transport" in runner
 assert "make build/test-inherited-fds" in runner
 assert "make build/test-radiod-json" in runner
@@ -44,15 +42,6 @@ network_schema = openapi["components"]["requestBodies"]["NetworkUpdate"]["conten
     "application/json"]["schema"]
 assert network_schema["properties"]["wifi_mac"]["pattern"].startswith("^$")
 assert network_schema["properties"]["bt_mac"]["pattern"].startswith("^$")
-# 0.14 moves the persisted restart-surviving ring to the preserved
-# /assistant/latency alias. The canonical /assistant/history is now the
-# RAM-only voice-turn ring and must not claim restart persistence.
-assert "restored after restart" in openapi["paths"]["/assistant/latency"]["get"][
-    "description"]
-history_desc = openapi["paths"]["/assistant/history"]["get"]["description"]
-assert "RAM-only" in history_desc
-assert "restored after restart" not in history_desc
-assert "restored after that daemon restarts" in docs
 
 start = api.index("static void auth_login_json")
 end = api.index("static void auth_current_json", start)
@@ -113,17 +102,6 @@ assert "if(!ch)return -1;" in api
 assert "static int usb_disk_find(char*node,size_t node_size,char*part,size_t part_size)" in api
 assert "bytes=fr*(unsigned long long)vfs.f_blocks" in api
 assert "if(i+1>=size){overflow=1;continue;}" in api
-agentd = Path("src/adapter/agentd.c").read_text(encoding="utf-8")
-assert "static int load_history_file" in agentd
-assert "load_history_file(&state, backup)" in agentd
-assert "A JSON backup contains the recoverable turn ring" in agentd
-assert "late turn history update could not be persisted" in agentd
-assert "save_history_state(state, state->history_generation" in agentd
-late_start = agentd.index("if (!state->first_pcm_ms")
-late_end = agentd.index("pthread_mutex_unlock(&state->metrics_mutex);", late_start)
-late_update = agentd[late_start:late_end]
-assert "history_updated" in late_update
-assert late_update.index("save_history_state(state, state->history_generation") > late_update.index("state->turn_history[idx].first_pcm_ms")
 
 audiod = Path("src/adapter/audiod.c").read_text(encoding="utf-8")
 sample_start = audiod.index("static int start_sample")

@@ -3121,8 +3121,7 @@ static int linux_reboot_bootloader(struct le_backend *b)
  *    restarted with the rest when the reset refuses.
  *  - the daemons that own a reset-scoped file: btd
  *    (config/bluetooth.devices, config/bluetooth.keys), ledd
- *    (config/led-state.json), timerd (config/timers), agentd
- *    (config/agent.json, secrets/openai-codex.json) and waked
+ *    (config/led-state.json), timerd (config/timers) and waked
  *    (config/wake-dump-seconds and the capture audio it writes to
  *    config/wake-dump.raw).
  *  - networkd, the only component that can ask wpa_supplicant to SAVE_CONFIG,
@@ -3159,7 +3158,6 @@ static const char *const factory_reset_services[] = {
     "/etc/init.d/libreecho-ledd.init",
     "/etc/init.d/libreecho-networkd.init",
     "/etc/init.d/libreecho-timerd.init",
-    "/etc/init.d/libreecho-agentd.init",
     "/etc/init.d/libreecho-waked.init",
     "/etc/init.d/libreecho-micd.init"
 };

@@ -181,18 +181,6 @@ startup_services_ready() {
             ;;
         *) return 1 ;;
     esac
-    if [ -S /run/libreecho/stt.sock ] &&
-       [ -S /run/libreecho/tts.sock ] &&
-       [ -S /run/libreecho/agent.sock ]; then
-        for service in sttd ttsd agentd; do
-            pidfile="/var/run/libreecho-$service.pid"
-            [ -s "$pidfile" ] || return 1
-            pid=$(sed -n '1p' "$pidfile")
-            case "$pid" in *[!0-9]*|'') return 1 ;; esac
-            kill -0 "$pid" 2>/dev/null || return 1
-        done
-        return 0
-    fi
     esphome_service_ready
 }
 

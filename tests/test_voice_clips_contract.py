@@ -64,7 +64,7 @@ checks = {
         token in openapi for token in ('"/voice/clips"', '"/voice/clips/{id}"', '"audio/wav"')
     )
     and all(token in docs for token in ("GET /api/v1/voice/clips", "DELETE /api/v1/voice/clips/{id}")),
-    "privacy-ui cache revision moved with the change": 'privacy-ui.js?rev=42' in read("web/index.html"),
+    "privacy-ui cache revision moved with the change": 'privacy-ui.js?rev=43' in read("web/index.html"),
 }
 
 failed = [name for name, ok in checks.items() if not ok]

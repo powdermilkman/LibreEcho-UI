@@ -23,7 +23,6 @@ FAIL=0
 cleanup() {
     [ -n "${dev_pid:-}" ] && kill "$dev_pid" 2>/dev/null
     [ -n "${auth_pid:-}" ] && kill "$auth_pid" 2>/dev/null
-    [ -n "${agent_pid:-}" ] && kill "$agent_pid" 2>/dev/null
     wait 2>/dev/null
     rm -rf "$TMP"
 }
@@ -50,15 +49,6 @@ jcheck() {
 echo "== starting fixtures =="
 CFG="$TMP/config.json"
 printf '{}' > "$CFG"
-export LIBREECHO_AGENT_SOCKET="$TMP/agent.sock"
-python3 "$ROOT/tests/test_feature_batch_api_agent.py" "$LIBREECHO_AGENT_SOCKET" >"$TMP/agent.log" 2>&1 &
-agent_pid=$!
-i=0
-while [ ! -S "$LIBREECHO_AGENT_SOCKET" ]; do
-    i=$((i + 1)); [ "$i" -lt 50 ] || { echo "agent fixture did not start" >&2; cat "$TMP/agent.log" >&2; exit 1; }
-    sleep 0.1
-done
-
 "$BIN" --backend mock --config "$CFG" --mock-config "$ROOT/config/mock-state.json" \
     --web-root "$ROOT/web" --listen "127.0.0.1:$PORT" --seed 42 --dev-controls \
     >"$TMP/dev.log" 2>&1 &
@@ -81,9 +71,6 @@ check "recovery no CSRF" 403 -X POST "$URL/api/v1/network/recovery/prepare" -H "
 check "recovery PUT no CSRF" 403 -X PUT "$URL/api/v1/network/recovery" -H "$JSON" --data '{"enabled":true,"auto_enabled":false,"timeout_seconds":60}'
 check "led/idle GET method" 405 -X GET "$URL/api/v1/led/idle"
 check "led/sleep POST method" 405 -X POST "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"solid"}'
-check "history POST method" 405 -X POST "$URL/api/v1/assistant/history" -H "$AUTH" -H "$JSON" --data '{}'
-check "history entry DELETE method" 405 -X DELETE "$URL/api/v1/assistant/history/1" -H "$AUTH" -H "$JSON" --data '{}'
-check "latency POST method" 405 -X POST "$URL/api/v1/assistant/latency" -H "$AUTH" -H "$JSON" --data '{}'
 check "network/recovery GET method" 405 -X GET "$URL/api/v1/network/recovery"
 # Regression (Codex review on a3be414): /api/v1/audio/noise only implemented
 # POST and DELETE, so GET/PUT/PATCH fell through to the generic 404. An
@@ -177,16 +164,9 @@ if grep -qi '^cache-control:.*no-store' "$TMP/hdr"; then ok; else bad "prepare n
 check "recovery stop" 200 -X POST "$URL/api/v1/network/recovery/stop" -H "$AUTH" -H "$JSON" --data '{}'
 jcheck "recovery stop reflected" '.data.recovery.mode == "off"' "$URL/api/v1/network"
 
-echo "== success: voice history =="
-jcheck "history collection" '.data.capacity == 10 and .data.history_generation == 7 and (.data.turns | length) == 1' "$URL/api/v1/assistant/history"
-jcheck "history escaping round-trip" '.data.turns[0].transcript_preview == "turn \"quoted\" \\ backslash caf\u00e9"' "$URL/api/v1/assistant/history"
-jcheck "history entry detail" '.data.id == 4242 and (.data.transcript | type == "string")' "$URL/api/v1/assistant/history/4242"
-check "history entry unknown id" 404 -X GET "$URL/api/v1/assistant/history/999"
-check "history entry non-numeric" 404 -X GET "$URL/api/v1/assistant/history/abc"
-check "history entry zero" 404 -X GET "$URL/api/v1/assistant/history/0"
-check "history clear delete" 200 -X DELETE "$URL/api/v1/assistant/history" -H "$AUTH" -H "$JSON" --data '{}'
-check "history clear post" 200 -X POST "$URL/api/v1/assistant/history/clear" -H "$AUTH" -H "$JSON" --data '{}'
-jcheck "latency alias old shape" '.data.history_generation == 3 and .data.turns[0].first_pcm_ms == 3100' "$URL/api/v1/assistant/latency"
+echo "== removed: assistant routes =="
+check "assistant history gone" 404 -X GET "$URL/api/v1/assistant/history"
+check "assistant latency gone" 404 -X GET "$URL/api/v1/assistant/latency"
 
 echo "== auth enforcement (token server) =="
 printf 'feature-token-0123456789abcdef' > "$TMP/token"
