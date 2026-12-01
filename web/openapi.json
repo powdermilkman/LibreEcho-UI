@@ -1747,6 +1747,80 @@
     }
    }
   },
+  "/voice-sounds": {
+   "get": {
+    "tags": [
+     "Audio"
+    ],
+    "summary": "Voice sounds of the Home Assistant satellite",
+    "description": "Master switch, one switch per earcon (listen, followup, end, error) and how long a follow-up waits for speech (followup_seconds, 2-15).",
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "Audio"
+    ],
+    "summary": "Change voice sounds",
+    "description": "Changes only the named fields. Switches are booleans; followup_seconds is an integer from 2 to 15. The satellite applies the change within about two seconds.",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         },
+         "listen": {
+          "type": "boolean"
+         },
+         "followup": {
+          "type": "boolean"
+         },
+         "end": {
+          "type": "boolean"
+         },
+         "error": {
+          "type": "boolean"
+         },
+         "followup_seconds": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 15
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
   "/sounds": {
    "get": {
     "tags": [

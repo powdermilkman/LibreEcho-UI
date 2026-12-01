@@ -127,6 +127,28 @@ configuration are not erased. There is no protocol selector, legacy satellite
 banner, or staged compatibility state. Integration bit 1 remains HA-enabled;
 missing/old `ha_protocol` values normalize to `esphome`.
 
+### Voice sounds and follow-up questions
+
+The satellite plays short tones of its own, generated on the device: two
+rising notes when the wake word is heard (or, with server-side wake, when Home
+Assistant hears it), one short lifted note when a reply asks a question and the
+microphone opens again, and two low notes when a request fails. Two falling
+notes when the microphone closes are available but off by default. Cancelling
+a request plays nothing. Do not disturb silences all of them. They can be
+switched off together with the **Voice sounds** switch entity
+(`switch.<device>_voice_sounds`, config category) or one by one in the control
+centre (Audio, Voice sounds); see `GET/PUT /api/v1/voice-sounds` in API.md.
+
+Follow-up questions use Home Assistant's `continue_conversation` (and an
+announcement or `assist_satellite.start_conversation` / `ask_question` that
+expects an answer): after the reply the device reopens the microphone with the
+same conversation. While it waits for an answer the ring shows the Listening
+colour steadily instead of pulsing. If no speech starts within
+`voice_followup_seconds` (default 6, 2-15), or Home Assistant reports that it
+heard nothing (`stt-no-text-recognized`), the follow-up ends quietly: no error
+flash and no error sound. Once speech starts, Home Assistant decides when it
+ends as usual.
+
 ### Cancelling a request
 
 A request can be cancelled at any stage, and the light ring then goes straight
