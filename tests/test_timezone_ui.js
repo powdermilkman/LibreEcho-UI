@@ -76,6 +76,25 @@ assert(T.nameFor('GMT0BST,M3.5.0/1,M10.5.0', 'Europe/Guernsey') === 'Europe/Guer
 assert(window.LE_TIMEZONES_CANONICAL.includes('Europe/London') && !window.LE_TIMEZONES_CANONICAL.includes('Europe/Guernsey'), 'canonical list');
 for (const [n] of window.LE_TIMEZONES) assert(T.posixFor(T.nameFor(T.posixFor(n), '')) === T.posixFor(n), `${n} round-trips by rule`);
 assert(T.nameFor('XYZ3', '') === '', 'a custom zone has no name');
+// Product issue 384: Home Assistant in Europe/Berlin sends only the rule, which Africa/Ceuta shares and sorts first.
+// The browser's own zone names it when it has the same rule; otherwise the canonical guess stands.
+{
+    const RealFormat = Intl.DateTimeFormat, berlin = T.posixFor('Europe/Berlin');
+    const browserIn = zone => { Intl.DateTimeFormat = function () { return { resolvedOptions: () => ({ timeZone: zone }) }; }; };
+    try {
+        browserIn('Europe/Berlin');
+        assert(T.nameFor(berlin, '') === 'Europe/Berlin', 'the browser zone names a rule it shares');
+        assert(T.nameFor(berlin, 'Europe/Paris') === 'Europe/Paris', 'a saved matching name still wins over the browser');
+        assert(T.nameFor('GMT0BST,M3.5.0/1,M10.5.0', '') === 'Europe/London', 'a browser in another rule does not name the zone');
+        browserIn('America/New_York');
+        assert(T.nameFor(T.posixFor('America/New_York'), '') === 'America/New_York', 'New York, not Detroit');
+        assert(T.nameFor(berlin, '') === 'Africa/Ceuta' || T.posixFor(T.nameFor(berlin, '')) === berlin, 'elsewhere a zone with the same rule is shown');
+        browserIn('Not/AZone');
+        assert(T.posixFor(T.nameFor(berlin, '')) === berlin, 'an unknown browser zone is ignored');
+        Intl.DateTimeFormat = function () { throw new Error('no Intl'); };
+        assert(T.posixFor(T.nameFor(berlin, '')) === berlin, 'a browser without Intl still gets a name');
+    } finally { Intl.DateTimeFormat = RealFormat; }
+}
 
 // Options: grouped, selected, and a custom zone stays visible and escaped.
 let html = T.options('Europe/London', 'GMT0BST,M3.5.0/1,M10.5.0');
