@@ -71,7 +71,15 @@ checks = {
         token in openapi for token in ('"/voice/clips"', '"/voice/clips/{id}"', '"audio/wav"')
     )
     and all(token in docs for token in ("GET /api/v1/voice/clips", "DELETE /api/v1/voice/clips/{id}")),
-    "privacy-ui cache revision moved with the change": 'privacy-ui.js?rev=43' in read("web/index.html"),
+    "uploads go through a detached curl with the token kept out of argv": "le_voice_clip_upload_send" in store
+    and '"--config"' in store
+    and "setsid()" in store
+    and "le_voice_clip_upload_send" in waked
+    and '"/api/v1/voice/clips/upload"' in api
+    and '"/api/v1/voice/clips/upload/send"' in api
+    and "clip-upload-url" in ui
+    and read("tools/wake_clips_receiver.py").count("compare_digest") == 1,
+    "privacy-ui cache revision moved with the change": 'privacy-ui.js?rev=44' in read("web/index.html"),
 }
 
 failed = [name for name, ok in checks.items() if not ok]

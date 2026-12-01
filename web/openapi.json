@@ -3869,6 +3869,42 @@
     }
    }
   },
+  "/voice/clips/upload": {
+   "get": {
+    "tags": ["Privacy"],
+    "summary": "Wake clip upload server settings and last result",
+    "description": "Reports enabled, url, device, delete_after, token_set (never the token), last_success, last_attempt, last_error (curl exit code), sent and failed. When enabled, new and relabelled clips are POSTed as multipart/form-data (clip, id, kind, device) with a Bearer token.",
+    "responses": {
+     "200": {"$ref": "#/components/responses/Success"},
+     "405": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "put": {
+    "tags": ["Privacy"],
+    "summary": "Change the wake clip upload server",
+    "description": "State-changing requests require CSRF. Body: any of url (http/https, empty turns uploads off), token (write-only, empty forgets it), device (empty uses the hostname) and delete_after.",
+    "parameters": [{"$ref": "#/components/parameters/Csrf"}],
+    "requestBody": {"$ref": "#/components/requestBodies/JsonObject"},
+    "responses": {
+     "200": {"$ref": "#/components/responses/Success"},
+     "400": {"$ref": "#/components/responses/Error"},
+     "405": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/voice/clips/upload/send": {
+   "post": {
+    "tags": ["Privacy"],
+    "summary": "Upload every saved wake clip now",
+    "description": "State-changing requests require CSRF. Returns the number of clips queued; 409 when no upload server is set.",
+    "parameters": [{"$ref": "#/components/parameters/Csrf"}],
+    "responses": {
+     "200": {"$ref": "#/components/responses/Success"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/voice/clips/clear": {
    "post": {
     "tags": ["Privacy"],

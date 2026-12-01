@@ -3247,6 +3247,24 @@ static int sendspin_installed(struct api_context*c){struct le_sendspin_state s;r
  * audio/wav body, the one exception to the JSON envelope, and is bounded by
  * LE_VOICE_CLIP_MAX_BYTES, well inside the response buffer.
  */
+/* The upload settings and last result; the token itself is never reported. */
+static int voice_clip_upload_json(char *out, size_t size, const char *directory){
+    struct le_voice_clip_upload upload;
+    struct le_voice_clip_upload_status status;
+
+    (void)le_voice_clip_upload_load(directory, &upload);
+    (void)le_voice_clip_upload_status_load(directory, &status);
+    /* url and device are validated to characters that need no JSON escaping. */
+    return snprintf(out, size,
+        "{\"enabled\":%s,\"url\":\"%s\",\"device\":\"%s\",\"delete_after\":%s,"
+        "\"token_set\":%s,\"last_success\":%lld,\"last_attempt\":%lld,"
+        "\"last_error\":%d,\"sent\":%u,\"failed\":%u}",
+        upload.url[0] ? "true" : "false", upload.url, upload.device,
+        upload.delete_after ? "true" : "false", upload.token_set ? "true" : "false",
+        status.last_success, status.last_attempt, status.last_error,
+        status.sent, status.failed);
+}
+
 static void voice_clips_list(struct api_response*r){
     static struct le_voice_clip_entry entries[LE_VOICE_CLIP_LIST_MAX];
     /* About 100 bytes per clip at the store's 256-clip bound. */
@@ -3281,14 +3299,25 @@ static void voice_clips_list(struct api_response*r){
             "%s{\"id\":\"%s\",\"kind\":\"%s\",\"created\":%lld,\"bytes\":%lu}",
             first ? "" : ",", entries[i].id, entries[i].kind,
             entries[i].created, entries[i].bytes);
-        if (written < 0 || (size_t)written >= sizeof(data) - used - 3U) {
+        if (written < 0 || (size_t)written >= sizeof(data) - used - 700U) {
             err(r, 500, LE_IO, "Voice clip list is too large to show");
             return;
         }
         used += (size_t)written;
         first = 0;
     }
-    strcpy(data + used, "]}");
+    strcpy(data + used, "],\"upload\":");
+    used += strlen(data + used);
+    {
+        int written = voice_clip_upload_json(data + used, sizeof(data) - used, directory);
+
+        if (written < 0 || (size_t)written >= sizeof(data) - used - 2U) {
+            err(r, 500, LE_IO, "Voice clip list is too large to show");
+            return;
+        }
+        used += (size_t)written;
+    }
+    strcpy(data + used, "}");
     ok(r, data);
 }
 
@@ -3373,7 +3402,90 @@ static void voice_clip_label_route(const struct api_request*q, struct api_respon
     labelled = le_voice_clip_label(le_voice_clip_directory(), id, kind, new_id, sizeof(new_id));
     if (labelled == 0) { err(r, 404, LE_INVALID, "Voice clip was not found"); return; }
     if (labelled < 0) { err(r, 500, LE_IO, "Voice clip could not be labelled"); return; }
+    {
+        const char *ids[1] = {new_id};
+
+        /* The server files clips by kind; resend so its copy moves too. */
+        (void)le_voice_clip_upload_send(le_voice_clip_directory(), ids, 1);
+    }
     snprintf(data, sizeof(data), "{\"id\":\"%s\",\"label\":\"%s\"}", new_id, label);
+    ok(r, data);
+}
+
+static void voice_clip_upload_get(struct api_response*r){
+    char data[640];
+    int written = voice_clip_upload_json(data, sizeof(data), le_voice_clip_directory());
+
+    if (written < 0 || (size_t)written >= sizeof(data)) { err(r, 500, LE_IO, "Upload settings could not be read"); return; }
+    ok(r, data);
+}
+
+/* PUT /voice/clips/upload: any of url ("" turns uploads off), token ("" forgets
+ * it; absent keeps it), device ("" uses the hostname) and delete_after. */
+static void voice_clip_upload_put(const struct api_request*q, struct api_response*r){
+    struct le_voice_clip_upload upload;
+    char url[LE_VOICE_CLIP_UPLOAD_URL_MAX], token[LE_VOICE_CLIP_UPLOAD_TOKEN_MAX];
+    char device[LE_VOICE_CLIP_DEVICE_MAX];
+    const char *directory = le_voice_clip_directory();
+    int found_url, found_token, found_device, found_delete, delete_after = 0;
+
+    if (!body_ok(q, r)) return;
+    found_url = json_get_string(q->body, "url", url, sizeof(url));
+    found_token = json_get_string(q->body, "token", token, sizeof(token));
+    found_device = json_get_string(q->body, "device", device, sizeof(device));
+    found_delete = json_get_bool(q->body, "delete_after", &delete_after);
+    if (found_url < 0 || (found_url > 0 && url[0] && !le_voice_clip_upload_url_valid(url))) {
+        err(r, 400, LE_INVALID, "url must be an http:// or https:// address, or empty to turn uploads off");
+        goto wipe;
+    }
+    if (found_token < 0 || (found_token > 0 && token[0] && !le_voice_clip_upload_token_valid(token))) {
+        err(r, 400, LE_INVALID, "token must be 1 to 127 letters, digits or ._~+/=-");
+        goto wipe;
+    }
+    if (found_device < 0 || (found_device > 0 && device[0] && !le_voice_clip_upload_device_valid(device))) {
+        err(r, 400, LE_INVALID, "device must be 1 to 32 letters, digits or ._-");
+        goto wipe;
+    }
+    if (found_delete < 0 || (strstr(q->body, "\"delete_after\"") && found_delete <= 0)) {
+        err(r, 400, LE_INVALID, "delete_after must be true or false");
+        goto wipe;
+    }
+    if (found_url <= 0 && found_token <= 0 && found_device <= 0 && found_delete <= 0) {
+        err(r, 400, LE_INVALID, "Send url, token, device or delete_after");
+        goto wipe;
+    }
+    (void)le_voice_clip_upload_load(directory, &upload);
+    if (found_url > 0) snprintf(upload.url, sizeof(upload.url), "%s", url);
+    if (found_device > 0) snprintf(upload.device, sizeof(upload.device), "%s", device);
+    if (found_delete > 0) upload.delete_after = delete_after ? 1 : 0;
+    if (le_voice_clip_upload_save(directory, &upload) != 0 ||
+        (found_token > 0 && le_voice_clip_upload_token_save(directory, token) != 0)) {
+        err(r, 500, LE_IO, "Upload settings could not be saved");
+        goto wipe;
+    }
+    voice_clip_upload_get(r);
+wipe:
+    memset(token, 0, sizeof(token));
+}
+
+/* POST /voice/clips/upload/send: queue every clip on the device. */
+static void voice_clip_upload_send_all(struct api_response*r){
+    static struct le_voice_clip_entry entries[LE_VOICE_CLIP_LIST_MAX];
+    static const char *ids[LE_VOICE_CLIP_LIST_MAX];
+    struct le_voice_clip_upload upload;
+    const char *directory = le_voice_clip_directory();
+    unsigned total = 0;
+    int listed, i, started;
+    char data[64];
+
+    (void)le_voice_clip_upload_load(directory, &upload);
+    if (!upload.url[0]) { err(r, 409, LE_BUSY, "Set an upload server first"); return; }
+    listed = le_voice_clip_list(directory, entries, LE_VOICE_CLIP_LIST_MAX, &total);
+    if (listed < 0) { err(r, 500, LE_IO, "Voice clips could not be read"); return; }
+    for (i = 0; i < listed; ++i) ids[i] = entries[i].id;
+    started = listed ? le_voice_clip_upload_send(directory, ids, (unsigned)listed) : 0;
+    if (started < 0) { err(r, 503, LE_IO, "Clip upload could not be started"); return; }
+    snprintf(data, sizeof(data), "{\"queued\":%d}", started ? listed : 0);
     ok(r, data);
 }
 
@@ -3602,6 +3714,8 @@ if(!strcmp(p,"/api/v1/audio/test")&&!strcmp(q->method,"POST")){rc=le_play_test_t
  if(!strcmp(p,"/api/v1/wake-word")){if(!strcmp(q->method,"GET")){wake_json(c,r);return;}if(!strcmp(q->method,"PUT")){char s[64];if(json_get_string(q->body,"wake_word",s,sizeof(s))>0)rc=le_set_wake_word(c->backend,s);if(!rc&&json_get_int(q->body,"sensitivity",&v)>0)rc=le_set_wake_word_sensitivity(c->backend,v);if(rc){err(r,rc==LE_INVALID?400:501,rc,"Wake-word setting could not be applied");return;}/* The boot-time restore already applies wake_sensitivity, but nothing ever wrote it back, so every reboot silently reverted the wake word and sensitivity to the daemon defaults. */rc=persist_configuration(c);if(rc){err(r,503,rc,"Wake-word setting could not be saved");return;}wake_json(c,r);return;}}if(!strcmp(p,"/api/v1/wake-word/test")&&!strcmp(q->method,"POST")){rc=le_test_wake_word(c->backend);if(rc)err(r,409,rc,"Wake-word trigger failed");else ok(r,"{\"detected\":true}");return;}
  if(!strcmp(p,"/api/v1/buttons")){if(!strcmp(q->method,"PUT")){char short_action[32],long_action[32],action_value[24],action_long_value[24],action_sounds[192];char old_short[sizeof(c->button_short)],old_long[sizeof(c->button_long)],old_action[sizeof(c->button_action)],old_action_long[sizeof(c->button_action_long)],old_sounds[sizeof(c->button_action_sounds)];int old_tones=c->button_tones,old_action_brightness=c->button_action_brightness,old_mute_brightness=c->button_mute_brightness;int short_field,long_field,sounds_field,action_long_field;int tones,tones_field,action_field,action_brightness_field,mute_brightness_field,action_brightness,mute_brightness;memcpy(old_short,c->button_short,sizeof(old_short));memcpy(old_long,c->button_long,sizeof(old_long));memcpy(old_action,c->button_action,sizeof(old_action));memcpy(old_action_long,c->button_action_long,sizeof(old_action_long));memcpy(old_sounds,c->button_action_sounds,sizeof(old_sounds));short_field=json_get_string(q->body,"short_press",short_action,sizeof(short_action));long_field=json_get_string(q->body,"long_press",long_action,sizeof(long_action));tones_field=json_get_bool(q->body,"tones",&tones);action_field=json_get_string(q->body,"action",action_value,sizeof(action_value));action_long_field=json_get_string(q->body,"action_long",action_long_value,sizeof(action_long_value));action_brightness_field=json_get_int(q->body,"action_brightness",&action_brightness);sounds_field=json_get_string(q->body,"action_sounds",action_sounds,sizeof(action_sounds));mute_brightness_field=json_get_int(q->body,"mute_brightness",&mute_brightness);if(short_field<0||long_field<0||tones_field<0||action_field<0||action_brightness_field<0||mute_brightness_field<0||(action_field>0&&!button_action_valid(action_value))||action_long_field<0||(action_long_field>0&&!button_action_long_valid(action_long_value))||sounds_field<0||(sounds_field>0&&!button_sound_list_valid(action_sounds))||(action_brightness_field>0&&(action_brightness<0||action_brightness>100))||(mute_brightness_field>0&&(mute_brightness<0||mute_brightness>100))){err(r,400,LE_INVALID,"Button settings are invalid");return;}if(!(short_field>0||long_field>0||tones_field>0||action_field>0||action_long_field>0||sounds_field>0||action_brightness_field>0||mute_brightness_field>0)){err(r,400,LE_INVALID,"Button settings are invalid");return;}if(short_field>0)strcpy(c->button_short,short_action);if(long_field>0)strcpy(c->button_long,long_action);{int t;if(json_get_bool(q->body,"tones",&t)>0)c->button_tones=t?1:0;}{char a[24];if(json_get_string(q->body,"action",a,sizeof(a))>0&&button_action_valid(a))strcpy(c->button_action,a);}if(action_long_field>0)strcpy(c->button_action_long,action_long_value);if(sounds_field>0)snprintf(c->button_action_sounds,sizeof(c->button_action_sounds),"%s",action_sounds);{int ab;if(json_get_int(q->body,"action_brightness",&ab)>0&&ab>=0&&ab<=100)c->button_action_brightness=ab;}{int mb;if(json_get_int(q->body,"mute_brightness",&mb)>0&&mb>=0&&mb<=100)c->button_mute_brightness=mb;}rc=persist_configuration(c);if(rc){memcpy(c->button_short,old_short,sizeof(old_short));memcpy(c->button_long,old_long,sizeof(old_long));memcpy(c->button_action,old_action,sizeof(old_action));memcpy(c->button_action_long,old_action_long,sizeof(old_action_long));memcpy(c->button_action_sounds,old_sounds,sizeof(old_sounds));c->button_tones=old_tones;c->button_action_brightness=old_action_brightness;c->button_mute_brightness=old_mute_brightness;err(r,503,rc,"Button settings could not be saved");return;}}buttons_json(c,r);return;}
  if(!strcmp(p,"/api/v1/voice/clips")){if(!strcmp(q->method,"GET")){voice_clips_list(r);return;}if(!strcmp(q->method,"PUT")){voice_clips_settings(q,r);return;}method_not_allowed(r);return;}
+ if(!strcmp(p,"/api/v1/voice/clips/upload")){if(!strcmp(q->method,"GET")){voice_clip_upload_get(r);return;}if(!strcmp(q->method,"PUT")){voice_clip_upload_put(q,r);return;}method_not_allowed(r);return;}
+ if(!strcmp(p,"/api/v1/voice/clips/upload/send")){if(!strcmp(q->method,"POST")){voice_clip_upload_send_all(r);return;}method_not_allowed(r);return;}
  if(!strcmp(p,"/api/v1/voice/clips/clear")){if(!strcmp(q->method,"POST")){voice_clips_clear_route(r);return;}method_not_allowed(r);return;}
  if(!strncmp(p,"/api/v1/voice/clips/",strlen("/api/v1/voice/clips/"))){const char*id=p+strlen("/api/v1/voice/clips/");const char*slash=strchr(id,'/');if(slash){char label_id[LE_VOICE_CLIP_ID_MAX];size_t n=(size_t)(slash-id);if(strcmp(slash,"/label")||n==0||n>=sizeof(label_id)){err(r,404,LE_NOT_SUPPORTED,"Not found");return;}memcpy(label_id,id,n);label_id[n]='\0';if(strcmp(q->method,"POST")){method_not_allowed(r);return;}voice_clip_label_route(q,r,label_id);return;}if(!strcmp(q->method,"GET")){voice_clip_download(r,id);return;}if(!strcmp(q->method,"DELETE")){voice_clip_delete_route(r,id);return;}method_not_allowed(r);return;}
  if(!strcmp(p,"/api/v1/privacy")&&!strcmp(q->method,"PUT")&&json_get_int(q->body,"log_retention_hours",&v)>0&&(v==24||v==168||v==720))c->privacy_log_hours=v;

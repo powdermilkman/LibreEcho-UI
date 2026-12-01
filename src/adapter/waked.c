@@ -320,6 +320,8 @@ static void wake_near_miss_received(const struct le_wake_near_miss *miss,
   struct le_voice_clip_settings settings;
   const char *directory = le_voice_clip_directory();
   int wanted;
+  char id[LE_VOICE_CLIP_ID_MAX];
+  const char *ids[1];
 
   (void)opaque;
   if (le_voice_clip_settings_load(directory, &settings) != 0)
@@ -329,12 +331,19 @@ static void wake_near_miss_received(const struct le_wake_near_miss *miss,
     return;
   if (count > LE_VOICE_CLIP_MAX_SAMPLES)
     count = LE_VOICE_CLIP_MAX_SAMPLES;
-  if (le_voice_clip_write(directory,
-                          miss->accepted ? LE_VOICE_CLIP_KIND_WAKE
-                                         : LE_VOICE_CLIP_KIND_NEAR,
-                          samples, count, (long long)time(NULL)) < 0)
+  if (le_voice_clip_write_id(directory,
+                             miss->accepted ? LE_VOICE_CLIP_KIND_WAKE
+                                            : LE_VOICE_CLIP_KIND_NEAR,
+                             samples, count, (long long)time(NULL), id,
+                             sizeof(id)) < 0) {
     fprintf(stderr, "waked: %s clip not stored\n",
             miss->accepted ? "wake" : "near-miss");
+    return;
+  }
+  /* Off unless the owner saved an upload server; never waits on the network. */
+  ids[0] = id;
+  if (le_voice_clip_upload_send(directory, ids, 1) < 0)
+    fprintf(stderr, "waked: clip upload could not be started\n");
 }
 #endif
 

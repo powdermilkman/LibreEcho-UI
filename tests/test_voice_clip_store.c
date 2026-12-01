@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static int failures;
@@ -312,6 +313,160 @@ static void test_missing_directory_lists_empty(void)
     CHECK(total == 0, "missing directory reports zero bytes");
 }
 
+static int read_text(const char *path, char *text, size_t size)
+{
+    FILE *file = fopen(path, "r");
+    size_t length;
+
+    text[0] = '\0';
+    if (!file)
+        return -1;
+    length = fread(text, 1, size - 1U, file);
+    fclose(file);
+    text[length] = '\0';
+    return 0;
+}
+
+/* Wait for the detached uploader to finish a batch with `want` attempts. */
+static int wait_status(const char *directory, struct le_voice_clip_upload_status *status,
+                       unsigned want)
+{
+    int i;
+
+    for (i = 0; i < 100; ++i) {
+        struct timespec pause = {0, 50000000L};
+
+        (void)le_voice_clip_upload_status_load(directory, status);
+        if (status->last_attempt && status->sent + status->failed >= want)
+            return 0;
+        nanosleep(&pause, NULL);
+    }
+    return -1;
+}
+
+static void fake_curl(const char *script, const char *log, int code)
+{
+    FILE *file = fopen(script, "w");
+
+    if (!file)
+        return;
+    fprintf(file, "#!/bin/sh\nprintf '%%s\\n' \"$@\" >>'%s'\nexit %d\n", log, code);
+    fclose(file);
+    (void)chmod(script, 0700);
+}
+
+static void test_upload(const char *directory)
+{
+    struct le_voice_clip_upload upload;
+    struct le_voice_clip_upload_status status;
+    char script[320], log[320], path[320], text[2048], id[LE_VOICE_CLIP_ID_MAX];
+    const char *ids[1];
+    int16_t samples[160];
+    struct stat info;
+
+    memset(samples, 0, sizeof(samples));
+    CHECK(le_voice_clip_upload_url_valid("http://192.168.1.20:8765/clips"), "LAN http url");
+    CHECK(le_voice_clip_upload_url_valid("https://nas.example/clips"), "https url");
+    CHECK(!le_voice_clip_upload_url_valid("ftp://nas/clips"), "other scheme");
+    CHECK(!le_voice_clip_upload_url_valid("http://"), "no host");
+    CHECK(!le_voice_clip_upload_url_valid("http://nas/a b"), "space");
+    CHECK(!le_voice_clip_upload_url_valid("http://nas/\"x"), "quote");
+    CHECK(le_voice_clip_upload_token_valid("abc-DEF_123.~+/="), "token charset");
+    CHECK(!le_voice_clip_upload_token_valid("has space"), "token space");
+    CHECK(!le_voice_clip_upload_token_valid("quote\""), "token quote");
+    CHECK(!le_voice_clip_upload_token_valid(""), "empty token");
+    CHECK(le_voice_clip_upload_device_valid("kitchen-echo.2"), "device name");
+    CHECK(!le_voice_clip_upload_device_valid("kitchen/echo"), "device slash");
+
+    CHECK(le_voice_clip_upload_load(directory, &upload) == 0 && !upload.url[0] &&
+          !upload.token_set && !upload.delete_after, "uploads default off");
+    CHECK(le_voice_clip_write_id(directory, LE_VOICE_CLIP_KIND_WAKE, samples, 160, 1700001000LL,
+                                 id, sizeof(id)) == 1 && !strncmp(id, "wake-1700001000-", 16),
+          "write reports the stored id");
+    ids[0] = id;
+    CHECK(le_voice_clip_upload_send(directory, ids, 1) == 0, "nothing is sent while off");
+
+    snprintf(upload.url, sizeof(upload.url), "http://127.0.0.1:9/clips");
+    snprintf(upload.device, sizeof(upload.device), "kitchen");
+    upload.delete_after = 0;
+    CHECK(le_voice_clip_upload_save(directory, &upload) == 0, "save upload settings");
+    CHECK(le_voice_clip_upload_token_save(directory, "s3cret-token") == 0, "save token");
+    snprintf(path, sizeof(path), "%s/upload-token", directory);
+    CHECK(stat(path, &info) == 0 && (info.st_mode & 0777) == 0600, "token file is 0600");
+    CHECK(read_text(path, text, sizeof(text)) == 0 &&
+          strstr(text, "Authorization: Bearer s3cret-token"), "token kept as a curl header");
+    memset(&upload, 0, sizeof(upload));
+    CHECK(le_voice_clip_upload_load(directory, &upload) == 0 &&
+          !strcmp(upload.url, "http://127.0.0.1:9/clips") && !strcmp(upload.device, "kitchen") &&
+          upload.token_set, "upload settings round trip");
+
+    snprintf(script, sizeof(script), "%s-curl", directory);
+    snprintf(log, sizeof(log), "%s-curl.log", directory);
+    (void)unlink(log);
+    fake_curl(script, log, 0);
+    setenv("LIBREECHO_VOICE_CLIP_CURL", script, 1);
+    CHECK(le_voice_clip_upload_send(directory, ids, 1) == 1, "send starts");
+    CHECK(wait_status(directory, &status, 1) == 0 && status.sent == 1 && status.failed == 0 &&
+          status.last_error == 0 && status.last_success > 0, "upload status records success");
+    CHECK(read_text(log, text, sizeof(text)) == 0, "curl ran");
+    {
+        char want_id[64], want_file[96];
+
+        snprintf(want_id, sizeof(want_id), "id=%s\n", id);
+        snprintf(want_file, sizeof(want_file), ";type=audio/wav;filename=%s.wav", id);
+    CHECK(strstr(text, want_id) && strstr(text, "kind=wake\n") &&
+          strstr(text, "device=kitchen\n") && strstr(text, "X-LibreEcho-Device: kitchen\n") &&
+          strstr(text, "--config\n") && strstr(text, "http://127.0.0.1:9/clips\n") &&
+          strstr(text, want_file),
+          "curl gets the clip, its id, kind and device");
+    }
+    CHECK(!strstr(text, "s3cret-token"), "the token never appears in argv");
+    CHECK(le_voice_clip_path(directory, id, path, sizeof(path)) == 0, "clip kept without delete_after");
+
+    (void)unlink(log);
+    fake_curl(script, log, 22);
+    CHECK(le_voice_clip_upload_send(directory, ids, 1) == 1, "send starts again");
+    {
+        int i;
+
+        for (i = 0; i < 100; ++i) {
+            struct timespec pause = {0, 50000000L};
+
+            (void)le_voice_clip_upload_status_load(directory, &status);
+            if (status.failed == 1)
+                break;
+            nanosleep(&pause, NULL);
+        }
+    }
+    CHECK(status.failed == 1 && status.sent == 0 && status.last_error == 22 &&
+          status.last_success > 0, "a refusal is recorded and keeps the last success");
+
+    (void)unlink(log);
+    fake_curl(script, log, 0);
+    upload.delete_after = 1;
+    CHECK(le_voice_clip_upload_save(directory, &upload) == 0, "turn on delete_after");
+    CHECK(le_voice_clip_upload_send(directory, ids, 1) == 1, "send with delete_after");
+    {
+        int i;
+
+        for (i = 0; i < 100 && le_voice_clip_path(directory, id, path, sizeof(path)) == 0; ++i) {
+            struct timespec pause = {0, 50000000L};
+
+            nanosleep(&pause, NULL);
+        }
+    }
+    CHECK(le_voice_clip_path(directory, id, path, sizeof(path)) != 0, "sent clip deleted");
+
+    CHECK(le_voice_clip_upload_token_save(directory, "") == 0, "forget token");
+    CHECK(le_voice_clip_upload_load(directory, &upload) == 0 && !upload.token_set, "token gone");
+    upload.url[0] = '\0';
+    CHECK(le_voice_clip_upload_save(directory, &upload) == 0 &&
+          le_voice_clip_upload_send(directory, ids, 1) == 0, "empty url turns uploads off");
+    unsetenv("LIBREECHO_VOICE_CLIP_CURL");
+    (void)unlink(script);
+    (void)unlink(log);
+}
+
 int main(void)
 {
     make_root();
@@ -324,6 +479,7 @@ int main(void)
     test_wake_setting(root);
     test_labels(root);
     test_labelled_kept_longest(root);
+    test_upload(root);
     remove_tree(root);
     if (failures) {
         fprintf(stderr, "voice clip store: %d failure(s)\n", failures);

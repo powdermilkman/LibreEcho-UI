@@ -88,6 +88,11 @@ int le_voice_clip_id_valid(const char *id);
  * choice; anything above it is rejected rather than truncated. */
 int le_voice_clip_write(const char *directory, const char *kind,
                         const int16_t *samples, size_t count, long long now);
+/* As le_voice_clip_write, and copies the new clip's id to stored_id when it
+ * is non-NULL and large enough. */
+int le_voice_clip_write_id(const char *directory, const char *kind,
+                           const int16_t *samples, size_t count, long long now,
+                           char *stored_id, size_t stored_id_size);
 
 /* List up to `capacity` clips, oldest first. Returns the number written, or
  * -1 on error. A missing directory lists as empty. */
@@ -114,6 +119,58 @@ int le_voice_clip_delete(const char *directory, const char *id);
 
 /* Delete every clip. Returns the number removed, or -1 on error. */
 int le_voice_clip_clear(const char *directory);
+
+/*
+ * Upload to an owner-chosen server. Off until the owner saves a URL. Each new
+ * clip, each relabelled clip and an explicit "send all" are POSTed one at a
+ * time as multipart/form-data (field "clip" = the WAV, plus "id", "kind" and
+ * "device") by the device's curl, in a detached process, so the caller never
+ * waits on the network. The token is kept in a separate mode 0600 file in curl
+ * config syntax and passed with --config, so it never appears in argv and is
+ * never reported back by the API. Results land in an "upload-status" file.
+ *
+ * LIBREECHO_VOICE_CLIP_CURL overrides the curl binary (/usr/bin/curl) and
+ * LIBREECHO_VOICE_CLIP_CA the CA bundle used for https.
+ */
+#define LE_VOICE_CLIP_UPLOAD_URL_MAX 256U
+#define LE_VOICE_CLIP_UPLOAD_TOKEN_MAX 128U
+#define LE_VOICE_CLIP_DEVICE_MAX 33U
+
+struct le_voice_clip_upload {
+    char url[LE_VOICE_CLIP_UPLOAD_URL_MAX]; /* empty: uploads are off */
+    char device[LE_VOICE_CLIP_DEVICE_MAX];  /* empty: the hostname */
+    int delete_after;                       /* delete a clip once sent */
+    int token_set;                          /* reported only, never the token */
+};
+
+struct le_voice_clip_upload_status {
+    long long last_success; /* unix seconds of the last clip accepted, 0 = never */
+    long long last_attempt; /* unix seconds the last batch finished, 0 = never */
+    int last_error;         /* curl exit code of the last failure in that batch, 0 = none */
+    unsigned sent;          /* clips accepted in the last batch */
+    unsigned failed;        /* clips refused or unreachable in the last batch */
+};
+
+/* http:// or https:// with a host, printable ASCII without spaces or quotes. */
+int le_voice_clip_upload_url_valid(const char *url);
+/* 1..127 bytes of [A-Za-z0-9._~+/=-]. */
+int le_voice_clip_upload_token_valid(const char *token);
+/* 1..32 bytes of [A-Za-z0-9._-]. */
+int le_voice_clip_upload_device_valid(const char *device);
+
+/* Load returns 0 with uploads off when nothing is saved. Save writes url,
+ * device and delete_after atomically at mode 0600 (token_set is ignored). */
+int le_voice_clip_upload_load(const char *directory, struct le_voice_clip_upload *upload);
+int le_voice_clip_upload_save(const char *directory, const struct le_voice_clip_upload *upload);
+/* Store the token (mode 0600), or remove it when token is empty. */
+int le_voice_clip_upload_token_save(const char *directory, const char *token);
+int le_voice_clip_upload_status_load(const char *directory,
+                                     struct le_voice_clip_upload_status *status);
+
+/* Send the named clips in a detached process. Returns 1 when started, 0 when
+ * uploads are off or there is nothing to send, -1 on error. */
+int le_voice_clip_upload_send(const char *directory, const char *const *ids,
+                              unsigned count);
 
 /* Serialize a 44-byte RIFF/WAVE header for `count` mono S16 samples. */
 void le_voice_clip_wav_header(unsigned char header[44], size_t count);
