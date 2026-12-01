@@ -8,6 +8,10 @@
 #define LE_VOICE_STREAM_VERSION 1U
 #define LE_VOICE_STREAM_HEADER_BYTES 24U
 #define LE_VOICE_STREAM_MAX_SAMPLES 1280U
+/* Frame flags. PLAYBACK: the device was playing sound while these samples were
+ * captured, so they came through the echo canceller and may still carry some
+ * of the device's own output. Readers must ignore bits they do not know. */
+#define LE_VOICE_STREAM_FLAG_PLAYBACK 0x0001U
 
 struct le_voice_stream_frame {
     uint64_t first_sample;
