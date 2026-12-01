@@ -47,6 +47,11 @@
 /* Separate reply volume (#409): a 0-100 % config number in Home Assistant. */
 #define REPLY_KEY 50U
 #define JOB_REPLY 14
+/* sendspind status poll: is a Music Assistant server connected, and is its queue playing. */
+#define JOB_SENDSPIN 17
+#define SENDSPIN_POLL_MS 1000
+/* MediaPlayerCommand VOLUME_UP/VOLUME_DOWN step, the same as the volume buttons. */
+#define MEDIA_VOLUME_STEP 5
 /* Ambient light (#392): the board's TSL2540 lux as an HA illuminance sensor.
  * Read at most once a second, published on a real change (5% or 1 lx) or,
  * for smaller drift, at most once a minute -- never more than ~1/s per client. */
@@ -103,7 +108,7 @@ struct client { int fd,mode,phase,hello,states,closing,light,led_light,text_spee
 struct io {int fd,stage,kind;char tx[2048],rx[4096];size_t tx_n,tx_sent,rx_n;uint64_t deadline;int target;};
 struct state {
  struct client clients[CLIENTS];struct io jobs[JOBS],wake,mic,timer_cleanup;
- const char *config_path,*status_path,*control_path,*audio_path,*wake_path,*radio_path,*timer_path,*led_path,*mdns_path,*bus_path,*privacy_path,*ca_path,*idme_path;
+ const char *config_path,*status_path,*control_path,*audio_path,*wake_path,*radio_path,*timer_path,*led_path,*mdns_path,*bus_path,*privacy_path,*sendspin_path,*ca_path,*idme_path;
  /* Optional room from web-config (#64), offered to Home Assistant as the suggested area when it adds this device. */
  char room[49];
  /* Light sensor file (--light-sensor, else the first readable TSL2540 als_lux); empty until found. */
@@ -114,8 +119,8 @@ struct state {
  /* Settings entities (#396): ledd global brightness and waked sensitivity, read back by status poll. */
  int led_master,led_master_known,sensitivity,sensitivity_known;uint64_t settings_poll;
  int set_sent_known[4],set_sent_value[4],reply_sent_known,reply_sent;
- char name[32],friendly[64],mac[18];unsigned char psk[32];int provisioned,plaintext,ha_selected,ready,owner,turn,muted,local_mute_gate,privacy,volume,output_muted,restore_volume,radio_state,active_wake,reply_volume,voice_open,server_wake,server_turn;
- uint64_t cancel_guard,control_retry;int control_fd;
+ char name[32],friendly[64],mac[18];unsigned char psk[32];int provisioned,plaintext,ha_selected,ready,owner,turn,muted,local_mute_gate,privacy,volume,output_muted,restore_volume,radio_state,sendspin_connected,sendspin_playing,sendspin_misses,volume_want,active_wake,reply_volume,voice_open,server_wake,server_turn;
+ uint64_t cancel_guard,control_retry,sendspin_poll,output_mute_at,volume_want_until;int control_fd;
  uint64_t now,server_retry,turn_deadline,turn_limit,last_audio_status,last_status_poll,wake_retry,mdns_retry,ring_first,ring_end,capture_next,timer_retry;
  int16_t ring[RING_SAMPLES];unsigned char mic_rx[24+2560];size_t mic_n;int mic_ack;
  /* Optional noise suppression on the speech sent to Home Assistant (#401), off unless web-config says voice_noise_suppression. It runs on every frame so the noise estimate is settled when a turn starts. */
@@ -262,6 +267,20 @@ static void settings_sync(void){for(unsigned i=0;i<4;i++){int v=0,known=setting_
  if(known==S.set_sent_known[i]&&(!known||v==S.set_sent_value[i]))continue;
  S.set_sent_known[i]=known;S.set_sent_value[i]=v;
  for(unsigned k=0;k<CLIENTS;k++)if(S.clients[k].fd>=0&&S.clients[k].states)setting_send(&S.clients[k],i);}reply_sync();}
+/* A media player volume from Home Assistant. A slider drag sends many in a row; when every job slot is busy the newest
+ * value waits here and is sent from the main loop, instead of failing the command and dropping the connection. */
+static void media_volume_send(int volume){char args[32];snprintf(args,sizeof args,"{\"volume\":%d}",volume);if(job(S.audio_path,"set_volume",args,4,volume))S.volume_want=volume;else S.volume_want=-1;}
+static void media_volume(int volume){S.volume_want_until=S.now+2000;media_volume_send(volume);}
+/* A volume that still cannot be sent after two seconds (the audio daemon is down) is given up. */
+static void media_volume_tick(void){if(S.volume_want<0)return;if(S.now>S.volume_want_until)S.volume_want=-1;else media_volume_send(S.volume_want);}
+/* Where a play (0), pause (1), stop (2) or toggle (5) command goes. The radio this speaker plays itself comes first while it
+ * is playing or, for play, paused. Otherwise a connected Music Assistant server is asked through the Sendspin companion,
+ * which pauses or starts the whole queue. Returns the companion's transport action, or NULL for the radio. */
+static const char *media_transport(unsigned command){if(!S.sendspin_connected)return NULL;
+ if(command==1)return S.radio_state==2?NULL:S.sendspin_playing?"pause":NULL;
+ if(command==2)return S.radio_state!=1?NULL:S.sendspin_playing?"stop":NULL;
+ if(command==0)return S.radio_state==3?NULL:"play";
+ return S.radio_state==2?NULL:S.sendspin_playing?"toggle":S.radio_state==3?NULL:"toggle";}
 static void states_send(struct client *c){unsigned char b[64];struct ep_writer w={b,sizeof b,0,0};float f=(float)S.volume/100.0f;uint32_t bits;memcpy(&bits,&f,4);
  ep_fixed32(&w,1,MEDIA_KEY);ep_uint(&w,2,S.playing?2:S.radio_state);ep_fixed32(&w,3,bits);ep_uint(&w,4,S.output_muted);if(S.last_audio_status)(void)send_writer(c,64,&w);
  w.length=0;ep_fixed32(&w,1,MUTE_KEY);ep_uint(&w,2,mic_muted());(void)send_writer(c,26,&w);
@@ -569,13 +588,18 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  case 33:if(ep_get_uint(p,n,1,0)==WAKE_SWITCH_KEY){if(wake_set_active(!!ep_get_uint(p,n,2,0)))return -1;all_states();settings_sync();return 0;}if(ep_get_uint(p,n,1,0)!=MUTE_KEY)return -1;{int mute=!!ep_get_uint(p,n,2,0);if(!mute&&S.privacy!=0){all_states();return 0;}if(mute){S.local_mute_gate=1;S.muted=1;if(S.turn==1)cancel_turn("muted");else if(S.turn==2)stop_capture("muted");all_states();}snprintf(args,sizeof args,"{\"muted\":%s}",mute?"true":"false");return job(S.audio_path,"set_mute",args,3,mute);}
  case 62:if(ep_get_uint(p,n,1,0)!=CANCEL_KEY)return -1;user_cancel("Home Assistant");return 0;
  case 65:if(ep_get_uint(p,n,1,0)!=MEDIA_KEY)return -1;
- if(ep_get_uint(p,n,4,0)){uint32_t bits=(uint32_t)ep_get_uint(p,n,5,0);float volume;memcpy(&volume,&bits,4);if(!isfinite(volume)||volume<0||volume>1)return -1;snprintf(args,sizeof args,"{\"volume\":%d}",(int)lroundf(volume*100));if(job(S.audio_path,"set_volume",args,4,(int)lroundf(volume*100)))return -1;}
+ if(ep_get_uint(p,n,4,0)){uint32_t bits=(uint32_t)ep_get_uint(p,n,5,0);float volume;memcpy(&volume,&bits,4);if(!isfinite(volume)||volume<0||volume>1)return -1;media_volume((int)lroundf(volume*100));}
  if(ep_get_uint(p,n,6,0)){if(ep_get_text(p,n,7,url,sizeof url)||strlen(url)>900)return -1;json_escape(escaped,sizeof escaped,url);snprintf(args,sizeof args,"{\"url\":\"%.1900s\"}",escaped);
  /* Finite announcement completion (type120) belongs to the voice owner.
  * Other clients retain ordinary radio/media controls, never this channel. */
  if(ep_get_uint(p,n,8,0)&&ep_get_uint(p,n,9,0)){if(S.owner!=(int)idx||S.turn)return 0;S.turn=3;S.turn_deadline=S.now+S.turn_limit;if(playback_start(url)<0)turn_clear("playback_error",1);}else if(job(S.radio_path,"play",args,0,0))return -1;}
- if(ep_get_uint(p,n,2,0)){unsigned command=(unsigned)ep_get_uint(p,n,3,0);const char *cmd=NULL;if(command==0)cmd="resume";else if(command==1)cmd="pause";else if(command==2)cmd="stop";else if(command==5)cmd=S.radio_state==2?"pause":"resume";
- if(cmd){if(job(S.radio_path,cmd,"{}",0,0))return -1;}else if(command==3||command==4){int target=command==3?0:S.restore_volume;if(command==3&&!S.output_muted)S.restore_volume=S.volume;snprintf(args,sizeof args,"{\"volume\":%d}",target);if(job(S.audio_path,"set_volume",args,6,command==3))return -1;}else return -1;}return 0;
+ if(ep_get_uint(p,n,2,0)){unsigned command=(unsigned)ep_get_uint(p,n,3,0);const char *cmd=NULL,*transport=NULL;if(command==0)cmd="resume";else if(command==1)cmd="pause";else if(command==2)cmd="stop";else if(command==5)cmd=S.radio_state==2?"pause":"resume";
+ if(cmd)transport=media_transport(command);
+ if(transport){snprintf(args,sizeof args,"{\"action\":\"%s\"}",transport);if(job(S.sendspin_path,"transport",args,0,0))return -1;}
+ else if(cmd){if(job(S.radio_path,cmd,"{}",0,0))return -1;}else if(command==3||command==4){int target=command==3?0:S.restore_volume;if(command==3&&!S.output_muted)S.restore_volume=S.volume;snprintf(args,sizeof args,"{\"volume\":%d}",target);if(job(S.audio_path,"set_volume",args,6,command==3))return -1;}
+ else if(command==6||command==7){int target=S.volume+(command==6?MEDIA_VOLUME_STEP:-MEDIA_VOLUME_STEP);if(!S.last_audio_status)return 0;media_volume(target<0?0:target>100?100:target);}
+ /* Commands this speaker has no meaning for (enqueue, repeat, clear playlist, turn on/off, or ones a newer Home Assistant adds) are ignored. Refusing them here would drop the whole API connection. */
+ }return 0;
  case 115:if(S.owner!=(int)idx)return -1;{char id[128],name[128],ei[256],en[256];unsigned event=(unsigned)ep_get_uint(p,n,1,0);uint64_t total=ep_get_uint(p,n,4,0),left=ep_get_uint(p,n,5,0);if(event>3||total>604800||left>604800||ep_get_text(p,n,2,id,sizeof id)||!id[0]||ep_get_text(p,n,3,name,sizeof name))return -1;json_escape(ei,sizeof ei,id);json_escape(en,sizeof en,name);snprintf(args,sizeof args,"{\"event_type\":%u,\"timer_id\":\"%s\",\"name\":\"%s\",\"total_seconds\":%llu,\"seconds_left\":%llu,\"is_active\":%s}",event,ei,en,(unsigned long long)total,(unsigned long long)left,ep_get_uint(p,n,6,0)?"true":"false");if(job(S.timer_path,"remote_event",args,JOB_TIMER,0))return -1;event_send(ACTIVITY_TIMER_KEY,timer_events[event]);return 0;}
  default:return 0;}
 }
@@ -638,7 +662,9 @@ static void capture_tick(void){if(S.turn!=2||S.owner<0)return;if(mic_muted()){st
 static void ble_job_done(struct io *j,int rc){int ok=0;if(rc>0&&j->kind==LE_BLE_JOB_POLL){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);if(ok){unsigned char out[2048];size_t m=le_ble_proxy_poll_result(&B,j->rx,j->rx_n,out,sizeof out);if(m&&B.owner>=0)(void)send_msg(&S.clients[B.owner],LE_BLE_PROXY_MSG_RAW_ADVS,out,m);}}io_close(j);}
 static void ble_tick(void){char args[160];for(unsigned n=0;n<3;n++){int k=le_ble_proxy_due(&B,S.now,args,sizeof args);if(!k)break;(void)job(LE_ADAPTER_BLUETOOTH_SOCK,k==LE_BLE_JOB_LEASE?"proxy_scan":"adverts",args,k,0);}}
 static void jobs_tick(void){for(unsigned i=0;i<JOBS;i++){struct io *j=&S.jobs[i];if(j->stage==3&&j->kind==JOB_TIMER){if(S.timer_pending)continue;if(io_connect(j,S.timer_path)<0){io_close(j);continue;}j->stage=1;j->deadline=S.now+500;}if(j->fd<0)continue;int rc=io_tick(j);if(!rc)continue;if(j->kind==LE_BLE_JOB_POLL||j->kind==LE_BLE_JOB_LEASE){ble_job_done(j,rc);continue;}int ok=0;if(rc>0){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);}if(ok){
- if(j->kind==1){int muted,volume;if(json_get_bool(j->rx,"muted",&muted)>0&&json_get_int(j->rx,"volume",&volume)>0&&volume>=0&&volume<=100){S.muted=muted;S.volume=volume;S.last_audio_status=S.now;int reply;S.reply_volume=json_get_int(j->rx,"reply_volume",&reply)>0&&reply>=0&&reply<=100?reply:volume;}}
+ if(j->kind==1){int muted,volume;if(json_get_bool(j->rx,"muted",&muted)>0&&json_get_int(j->rx,"volume",&volume)>0&&volume>=0&&volume<=100){S.muted=muted;S.volume=volume;S.last_audio_status=S.now;
+  /* Output mute is volume 0 here. Once something else (buttons, the web UI, Music Assistant) raises the volume, the speaker is no longer muted. The grace covers a status reply that was already in flight when the mute landed. */
+  if(S.output_muted&&volume>0&&S.now>=S.output_mute_at+1000)S.output_muted=0;int reply;S.reply_volume=json_get_int(j->rx,"reply_volume",&reply)>0&&reply>=0&&reply<=100?reply:volume;}}
  if(j->kind==2){int playing=0,paused=0;(void)json_get_bool(j->rx,"playing",&playing);(void)json_get_bool(j->rx,"paused",&paused);S.radio_state=paused?3:playing?2:1;}
  if(j->kind==9){S.led_master=j->target;S.led_master_known=1;}
  if(j->kind==HISTORY_GENERATION_KIND){long long generation=-1;if(json_get_int64(j->rx,"history_generation",&generation)>0&&generation>=0)history_generation_seen(generation);}
@@ -646,8 +672,9 @@ static void jobs_tick(void){for(unsigned i=0;i<JOBS;i++){struct io *j=&S.jobs[i]
  /* ledd status is flat: the first "brightness" is the global ring brightness (set_brightness). */
  if(j->kind==10){int v;if(json_get_int(j->rx,"brightness",&v)>0&&v>=0&&v<=100){S.led_master=v;S.led_master_known=1;}}
  if(j->kind==11){int v;if(json_get_int(j->rx,"sensitivity",&v)>0&&v>=0&&v<=100){S.sensitivity=v;S.sensitivity_known=1;}}
- if(j->kind==3){S.muted=j->target;S.local_mute_gate=j->target;}if(j->kind==4)S.volume=j->target;if(j->kind==JOB_REPLY)S.reply_volume=j->target;if(j->kind==6){S.output_muted=j->target;S.volume=j->target?0:S.restore_volume;}
- }else if(j->kind>=3&&j->kind<=6&&S.turn)cancel_turn("adapter_error");io_close(j);all_states();settings_sync();}timer_cleanup_tick();}
+ if(j->kind==3){S.muted=j->target;S.local_mute_gate=j->target;}if(j->kind==4)S.volume=j->target;if(j->kind==JOB_REPLY)S.reply_volume=j->target;if(j->kind==6){S.output_muted=j->target;S.output_mute_at=S.now;S.volume=j->target?0:S.restore_volume;}
+ if(j->kind==JOB_SENDSPIN){int connected=0;char playback[16];S.sendspin_misses=0;S.sendspin_connected=json_get_bool(j->rx,"connected",&connected)>0&&connected;S.sendspin_playing=S.sendspin_connected&&json_get_string(j->rx,"playback",playback,sizeof playback)>0&&!strcmp(playback,"playing");}
+ }else if(j->kind==JOB_SENDSPIN){S.sendspin_connected=S.sendspin_playing=0;}else if(j->kind>=3&&j->kind<=6&&S.turn)cancel_turn("adapter_error");io_close(j);all_states();settings_sync();}timer_cleanup_tick();}
 /* Local cancel (#404): buttond sends one "cancel" datagram on an Action press
  * while a request is in progress. Root-only 0600 socket; nothing else is read. */
 static void control_open(void){struct sockaddr_un a;struct stat st;size_t len=S.control_path?strlen(S.control_path):0;if(S.control_fd>=0||S.now<S.control_retry)return;S.control_retry=S.now+1000;if(!len||len>=sizeof a.sun_path)return;
@@ -702,14 +729,14 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
   char *end;unsigned long p;if(!le_eh_decimal(argv[4]))return 2;p=strtoul(argv[4],&end,10);if(*end||p<1||p>65535)return 2;
   return le_esphome_health(argv[2],argv[3],argv[5],(unsigned)p,argv[6],!strcmp(argv[1],"--process-check"))?0:1;
  }
- memset(&S,0,sizeof S);le_ble_proxy_init(&B);S.owner=-1;S.mdns_fd=-1;S.muted=1;S.privacy=-1;S.radio_state=1;S.active_wake=1;S.restore_volume=66;S.turn_limit=120000;S.lux=S.lux_sent=-1;S.led_r=S.led_g=S.led_b=255;S.led_brightness=100;
- S.config_path=getenv("LE_CONFIG_PATH");if(!S.config_path||!S.config_path[0])S.config_path="/etc/libreecho/web-config.json";S.status_path="/run/libreecho/esphome-status.json";S.control_path="/run/libreecho/esphome-control.sock";S.agent_path=LE_ADAPTER_AGENT_SOCK;S.control_fd=-1;S.audio_path="/run/libreecho/audio.sock";S.wake_path="/run/libreecho/wakeword.sock";S.radio_path="/run/libreecho/radio.sock";S.timer_path="/run/libreecho/timer.sock";S.led_path="/run/libreecho/led.sock";S.mdns_path=LE_MDNS_SOCKET;S.bus_path="/run/libreecho-audio/system.pcm";S.privacy_path="/sys/devices/platform/amz_privacy/privacy_state";S.idme_path="/sys/firmware/devicetree/base/idme";
+ memset(&S,0,sizeof S);le_ble_proxy_init(&B);S.owner=-1;S.mdns_fd=-1;S.muted=1;S.privacy=-1;S.radio_state=1;S.active_wake=1;S.restore_volume=66;S.volume_want=-1;S.turn_limit=120000;S.lux=S.lux_sent=-1;S.led_r=S.led_g=S.led_b=255;S.led_brightness=100;
+ S.config_path=getenv("LE_CONFIG_PATH");if(!S.config_path||!S.config_path[0])S.config_path="/etc/libreecho/web-config.json";S.status_path="/run/libreecho/esphome-status.json";S.control_path="/run/libreecho/esphome-control.sock";S.agent_path=LE_ADAPTER_AGENT_SOCK;S.control_fd=-1;S.audio_path="/run/libreecho/audio.sock";S.wake_path="/run/libreecho/wakeword.sock";S.radio_path="/run/libreecho/radio.sock";S.timer_path="/run/libreecho/timer.sock";S.led_path="/run/libreecho/led.sock";S.mdns_path=LE_MDNS_SOCKET;S.bus_path="/run/libreecho-audio/system.pcm";S.privacy_path="/sys/devices/platform/amz_privacy/privacy_state";S.sendspin_path="/run/libreecho/sendspin.sock";S.idme_path="/sys/firmware/devicetree/base/idme";
  for(unsigned i=0;i<CLIENTS;i++)S.clients[i].fd=-1;for(unsigned i=0;i<JOBS;i++)S.jobs[i].fd=-1;S.wake.fd=S.mic.fd=S.timer_cleanup.fd=-1;S.button_fd=-1;esp_playback_init(&S.playback);
  snprintf(S.button_path,sizeof S.button_path,"%s",LE_ADAPTER_BUTTON_EVENT_SOCK);
  for(int i=1;i<argc;i++){const char *v=i+1<argc?argv[i+1]:NULL;if(!strcmp(argv[i],"--plaintext")){S.plaintext=1;continue;}if(!v)return 2;
  if(!strcmp(argv[i],"--port")){char *end;unsigned long p=strtoul(v,&end,10);if(*end||p<1||p>65535)return 2;port=(unsigned)p;}
  else if(!strcmp(argv[i],"--bind")||!strcmp(argv[i],"--listen"))bind_addr=v;else if(!strcmp(argv[i],"--config"))S.config_path=v;else if(!strcmp(argv[i],"--status-file"))S.status_path=v;else if(!strcmp(argv[i],"--control-socket"))S.control_path=v;
- else if(!strcmp(argv[i],"--audio-socket"))S.audio_path=v;else if(!strcmp(argv[i],"--agent-socket"))S.agent_path=v;else if(!strcmp(argv[i],"--wake-socket"))S.wake_path=v;else if(!strcmp(argv[i],"--radio-socket"))S.radio_path=v;else if(!strcmp(argv[i],"--timer-socket"))S.timer_path=v;else if(!strcmp(argv[i],"--led-socket"))S.led_path=v;else if(!strcmp(argv[i],"--mdns-socket"))S.mdns_path=v;else if(!strcmp(argv[i],"--button-socket")){if(strlen(v)>=sizeof S.button_path)return 2;snprintf(S.button_path,sizeof S.button_path,"%s",v);}else if(!strcmp(argv[i],"--audio-bus"))S.bus_path=v;else if(!strcmp(argv[i],"--privacy-state"))S.privacy_path=v;else if(!strcmp(argv[i],"--tls-ca"))S.ca_path=v;else if(!strcmp(argv[i],"--idme-root"))S.idme_path=v;
+ else if(!strcmp(argv[i],"--audio-socket"))S.audio_path=v;else if(!strcmp(argv[i],"--agent-socket"))S.agent_path=v;else if(!strcmp(argv[i],"--wake-socket"))S.wake_path=v;else if(!strcmp(argv[i],"--radio-socket"))S.radio_path=v;else if(!strcmp(argv[i],"--timer-socket"))S.timer_path=v;else if(!strcmp(argv[i],"--led-socket"))S.led_path=v;else if(!strcmp(argv[i],"--mdns-socket"))S.mdns_path=v;else if(!strcmp(argv[i],"--button-socket")){if(strlen(v)>=sizeof S.button_path)return 2;snprintf(S.button_path,sizeof S.button_path,"%s",v);}else if(!strcmp(argv[i],"--audio-bus"))S.bus_path=v;else if(!strcmp(argv[i],"--privacy-state"))S.privacy_path=v;else if(!strcmp(argv[i],"--sendspin-socket"))S.sendspin_path=v;else if(!strcmp(argv[i],"--tls-ca"))S.ca_path=v;else if(!strcmp(argv[i],"--idme-root"))S.idme_path=v;
  else if(!strcmp(argv[i],"--light-sensor")){if(!v[0]||strlen(v)>=sizeof S.light_path)return 2;snprintf(S.light_path,sizeof S.light_path,"%s",v);}
  else if(!strcmp(argv[i],"--name")){if(strlen(v)>=sizeof S.name)return 2;snprintf(S.name,sizeof S.name,"%s",v);}else if(!strcmp(argv[i],"--mac")){if(normalize_mac(v,S.mac))return 2;}
  else if(!strcmp(argv[i],"--turn-timeout-ms")){char *end;unsigned long p=strtoul(v,&end,10);if(*end||p<100||p>120000)return 2;S.turn_limit=p;}else return 2;i++;}
@@ -736,7 +763,8 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  if(S.button_fd>=0&&(fds[1+CLIENTS].revents&POLLIN))button_tick();
  if(S.now>=S.settings_poll+SETTINGS_POLL_MS){S.settings_poll=S.now;(void)job(S.led_path,"status","{}",10,0);(void)job(S.wake_path,"status","{}",11,0);(void)job(S.agent_path,"voice_history_generation","{}",HISTORY_GENERATION_KIND,0);}
  if(S.now>=S.last_status_poll+250){S.last_status_poll=S.now;privacy_poll();light_poll();(void)job(S.audio_path,"status","{}",1,0);(void)job(S.radio_path,"status","{}",2,0);}
- jobs_tick();ble_tick();led_tick();action_ring_tick();level_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
+ if(S.now>=S.sendspin_poll+SENDSPIN_POLL_MS){S.sendspin_poll=S.now;if(job(S.sendspin_path,"status","{}",JOB_SENDSPIN,0)&&++S.sendspin_misses>=3)S.sendspin_connected=S.sendspin_playing=0;}
+ jobs_tick();media_volume_tick();ble_tick();led_tick();action_ring_tick();level_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
  stream_tick(&S.mic,1);stream_tick(&S.wake,0);control_tick();capture_tick();
  if(!S.turn&&S.owner>=0)(void)server_listen_start();
  if(S.turn&&S.now>S.turn_deadline)cancel_turn("timeout");

@@ -53,6 +53,23 @@ they are off by default and nothing else is published about speech. The
 sensors clear to empty when the voice history is cleared. Values are kept in
 memory only, and a change reaches HA only while HA is subscribed.
 
+The media player's **play**, **pause**, **stop** and play/pause toggle go to the
+radio the device plays itself while that is playing (or, for play and stop,
+paused). Otherwise, when a Music Assistant server is connected over Sendspin,
+they are sent to that server through the Sendspin companion
+(`/run/libreecho/sendspin.sock`, `--sendspin-socket PATH` for tests), which
+pauses, stops or starts the whole queue; pause and stop are only sent while
+the queue is playing. `libreecho-esphomed` asks the companion once a second
+whether a server is connected and playing. **Volume up** and **volume down**
+step by 5, like the volume buttons. A burst of volume changes (a slider drag)
+is coalesced: the newest value waits for a free slot instead of failing.
+Commands with no meaning on this speaker (enqueue, repeat, clear playlist,
+turn on/off) are ignored and keep the connection. The ESPHome media player has
+no next or previous command, so skipping tracks from Home Assistant uses Music
+Assistant's own player entity. Mute is volume 0: when the volume is raised
+again from the buttons, the control centre or Music Assistant, the player
+stops showing as muted.
+
 **Room level** is a dBFS sensor (one decimal, not calibrated to dB SPL) of the
 room's sound level, averaged over one-second windows. It is off by default and
 listed only when the owner sets `"esphome_room_level_sensor": true` in the web
