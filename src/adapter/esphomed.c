@@ -324,7 +324,7 @@ static void all_states(void){for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=
  * allowed, a Home Assistant announcement is acknowledged as finished without
  * playing, so the automation that sent it does not see an error. */
 static int dnd_on(void){(void)le_timezone_follow(NULL);return le_dnd_now();}
-static int dnd_blocks_announcements(void){return dnd_on()&&!le_dnd_follow(NULL,NULL)->announcements;}
+static int dnd_blocks_announcements(void){le_dnd_follow_invalidate();return dnd_on()&&!le_dnd_follow(NULL,NULL)->announcements;}
 static const char *const dnd_ring_labels[3]={"Dim","Off","Night light"};
 static void dnd_switch_state(struct client *c,unsigned key,int on){unsigned char b[16];struct ep_writer w={b,sizeof b,0,0};ep_fixed32(&w,1,key);ep_uint(&w,2,on?1:0);(void)send_writer(c,26,&w);}
 static void dnd_time_state(struct client *c,unsigned key,int minute){unsigned char b[24];struct ep_writer w={b,sizeof b,0,0};ep_fixed32(&w,1,key);ep_uint(&w,3,(unsigned)(minute/60));ep_uint(&w,4,(unsigned)(minute%60));ep_uint(&w,5,0);(void)send_writer(c,104,&w);}
@@ -609,7 +609,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  switch(type){case 7:return send_msg(c,8,NULL,0);case 8:return 0;case 5:if(send_msg(c,6,NULL,0))return -1;c->closing=1;return 0;case 9:device_info(c);return 0;case 11:entities(c);return 0;
  /* The lux state goes once on subscribe, then only from light_poll: all_states() runs on every adapter status change.
   * Only clients whose entity list carried the sensor get it (a late-found sensor waits for the next list). */
- case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<4;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->led_light)led_state(c);text_states(c);dnd_states(c,le_dnd_follow(NULL,NULL),dnd_on());time_request(c);return 0;
+ case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<4;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->led_light)led_state(c);text_states(c);le_dnd_follow_invalidate();dnd_states(c,le_dnd_follow(NULL,NULL),dnd_on());time_request(c);return 0;
  case 37:time_response(p,n);return 0;
  /* LightCommandRequest (#395): HA sets the LED ring light; device indicators keep priority. */
  case 32:return led_command(p,n);

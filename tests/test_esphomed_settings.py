@@ -62,8 +62,8 @@ class SettingsEntities(Settings):
   self.adapters['audio'].volume=30
   self.subscribe()
   latest=self.number_states(5,want={VOLUME:30.0,SENSITIVITY:55.0,LED_BRIGHTNESS:40.0})
-  # Key 50 is the separate reply volume number (#409): it follows the master volume and is covered by test_esphomed_aio.
-  self.assertEqual({k:v for k,v in latest.items() if k!=50},{VOLUME:30.0,SENSITIVITY:55.0,LED_BRIGHTNESS:40.0})
+  # Only the settings numbers: key 50 (reply volume, #409) and the do not disturb brightness are covered elsewhere.
+  self.assertEqual({k:v for k,v in latest.items() if k in (VOLUME,SENSITIVITY,LED_BRIGHTNESS)},{VOLUME:30.0,SENSITIVITY:55.0,LED_BRIGHTNESS:40.0})
 
  def test_unchanged_settings_are_not_repeated_on_status_polls(self):
   self.subscribe();self.number_states(1)
