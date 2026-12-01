@@ -67,6 +67,32 @@ volume 30 raised the reading by about 25 dB), so only audio captured while the
 device was quiet counts. waked marks those frames with the stream's `PLAYBACK`
 flag (bit 0), and a level window is one second of unmarked audio.
 
+**Sound activity** is a binary sensor (device class `sound`) that turns on when
+someone nearby moves or makes noise: footsteps, rustling, a door, voices. It is
+built for presence and sleep automations. **Restlessness** is a companion
+sensor: the share of each minute, in percent, that had such sound, published
+once a minute. Watched over a night it shows restless and settled stretches,
+much like the microphone mode of phone sleep trackers. Both are off by default
+and listed only when the owner sets `"esphome_sound_activity_sensor": true` in
+the web configuration. They read the same stream as Room level, so they open no
+second capture, and no audio leaves the device.
+
+The audio is cut into 100 ms blocks. A block counts as activity when it is at
+least 8 dB above the room's tracked noise floor (and above -80 dBFS, so a
+silent room's self-noise does not trigger). The floor drops at once to a
+quieter block and rises by 0.5 dB a second, so a fan or fridge that starts up
+is absorbed within about half a minute. Sound activity stays on for 60 s after
+the last active block. Frames captured while the device plays its own sound
+are skipped, as for Room level: Sound activity keeps its last "on" through the
+hold time, and otherwise reads missing (unknown in HA) once there have been 3 s
+without quiet audio. Sound activity reads missing at once while the
+microphone is muted. Restlessness reads missing for a minute in which less than
+half the audio was usable (own playback or mute).
+
+This is passive listening, so it only notices someone who makes some sound; a
+person sitting or sleeping perfectly still reads as no activity. The
+thresholds are not yet tuned on a device.
+
 The four hardware buttons are offered as event entities, one each: **Volume up
 button**, **Volume down button**, **Microphone mute button** and **Action
 button**. Each event's type is the gesture: `press`, `long_press` (reported
