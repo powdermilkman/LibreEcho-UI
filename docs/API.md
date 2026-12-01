@@ -1303,7 +1303,7 @@ reports persisted overrides. Empty strings mean that a value is unavailable or
 unset.
 
 `discoverable` (default `true`, persisted, also reported by `GET
-/api/v1/network`) lets other LibreEcho devices list this one. While it is on
+/api/v1/network`) advertises this device on the local network. While it is on
 and the HTTP listener is reachable from the LAN (any bind other than
 loopback), the web daemon holds a `_libreecho._tcp` lease on the
 shared `libreecho-mdnsd` responder. The record's instance name is the
@@ -1328,54 +1328,7 @@ command reports `nearest_answers` with `enabled`, `paired`, `active`, `won`,
 `yielded`, `heard` and `rejected`. A device whose own voice assistant is not
 set up should be left off: it would still win a turn it cannot answer.
 
-#### GET /api/v1/network/peers
-
-Lists LibreEcho devices on the local network, with a link to each control
-centre (#413). The daemon sends one DNS-SD browse for `_libreecho._tcp.local`
-as an mDNS legacy-unicast query and collects answers for one second; repeated
-requests within three seconds reuse the last answer. At most 16 devices are
-returned; `truncated` is true when more answered. A device that answers
-without an SRV record (port) is not listed. `self` marks this device's own
-record: one that points at one of this device's IPv4 addresses and its HTTP
-port (not a hostname match, since Avahi renames a clashing record). `advertising` is true while this device holds its own lease.
-
-`paired` and `key_id` describe this device's house key (see Device pairing
-below). Each device has a `trust` value. While this device is paired, every
-other listed device is asked for a signed proof, all in parallel and at most
-0.8 s in total:
-
-| `trust` | Meaning |
-|---|---|
-| `off` | This device is not paired. Nothing is checked or sent. |
-| `self` | This device. |
-| `paired` | Answered with a valid proof signed with this house key. |
-| `unpaired` | Answered, but has no house key, has another one, or runs a version without pairing. |
-| `failed` | No answer, or a proof that did not verify (forged, replayed or relayed). |
-
-GET only; other methods answer 405. 503 `io_error` means no socket could be
-opened to search.
-
-**Response:**
-```json
-{
-  "ok": true,
-  "data": {
-    "discoverable": true,
-    "advertising": true,
-    "devices": [
-      {
-        "name": "kitchen-echo", "room": "Kitchen", "version": "0.14.6",
-        "address": "192.0.2.20", "port": 8080,
-        "url": "http://192.0.2.20:8080/", "self": false, "trust": "paired"
-      }
-    ],
-    "truncated": false
-  },
-  "error": null
-}
-```
-
-#### Device pairing and signed device-to-device traffic (#450)
+#### Device pairing and signed wake claims (#450)
 
 Devices in one home share a 32-byte **house key**. The owner creates it on one
 device and enters its pairing code on the others. A device without the key
@@ -1405,24 +1358,9 @@ with no web login and LAN API access on, anyone on the network can call
 `show` and read the house key, and with it pose as any paired device. Set up
 a login on every paired device.
 
-The trust label belongs to the device's address and port (the one the list
-opens), not to the advertised name: the device list still shows the name,
-room and version from discovery.
-
 **DELETE /api/v1/network/pairing** unpairs this device and removes the key.
 
-**GET /api/v1/peer/proof?nonce=&lt;32 lowercase hex&gt;** is the one
-device-to-device endpoint that needs no session. Another device asks with a
-fresh nonce. The answer `data` holds `key_id`, `type` (`peer-proof`), `ts`,
-the same `nonce`, `name`, `room`, `version`, `host` and `mac`. It is answered
-only when `Host` is one of this device's IPv4 addresses and its plain HTTP
-port. The asker checks that the signed `host` is the address it connected to,
-so a machine that relays a real device's proof under its own address is
-caught. The nonce makes every proof single use, so the clocks do not have to
-agree. An unpaired device answers 409 `not_paired`. A bad nonce or a foreign
-Host answers 400. Other methods are not exempt from authentication.
-
-**Message authentication.** All device-to-device messages use one MAC (`src/peer_auth.h`):
+**Message authentication.** Signed device-to-device messages use one MAC (`src/peer_auth.h`):
 
 ```
 mac_key = HMAC-SHA256(house_key, "LibreEcho peer mac v1")
@@ -1431,139 +1369,12 @@ mac     = HMAC-SHA256(mac_key, "LESIG1\n" type "\n" ts "\n" nonce "\n" body)
 
 `type` is `[a-z0-9.-]{1,32}`, `ts` is decimal Unix seconds and `nonce` is 32
 lowercase hex digits. A distinct `type` per message kind keeps a signature
-for one kind from being accepted as another. For the proof, the body is
-`name`, `room`, `version` and `host` joined by `\n`. These fields cannot hold
-control characters. Channels that carry raw packets (arbitration, intercom
-control and groups, when they arrive) use the sealed form
+for one kind from being accepted as another. The nearest-device wake claims
+(`wake.claim`, see `nearest_answers` above) use the sealed form
 `LESIG1 <key_id> <type> <ts> <nonce> <mac>\n<body>`. The receiver checks the
 key id, the MAC (constant time), the type and a time window, and keeps a
 64-entry replay cache. That cache fails closed: when it is full of in-window
 messages, anything as old as an evicted entry is refused.
-
-#### Device groups and group control (#448)
-
-An owner groups LibreEcho devices and sends one command to the whole group.
-Groups are kept on the device that made them, in `peer-groups` beside the
-configuration file (mode 0600, written atomically). A member is a device as
-shown in the device list (#413): its IPv4 `address` and HTTP `port`, and a
-display `name`. A device holds at most 8 groups of 8 members each.
-
-**GET /api/v1/network/groups** returns `{"groups": [{"id", "name", "members": [{"address", "port", "name"}]}]}`.
-
-**POST /api/v1/network/groups** (CSRF required) with `{"name"}` creates an empty
-group (1 to 47 characters, no control characters) and returns the list.
-
-**DELETE /api/v1/network/groups/{id}** removes a group and returns the list.
-
-**POST /api/v1/network/groups/{id}/members** (CSRF required) with `{"address", "port", "name"}`
-adds a device. A bad IPv4 address, a port outside 1 to 65535, an empty name, a
-full group or a device already listed answers 400.
-
-**POST /api/v1/network/groups/{id}/command** (CSRF required) with
-`{"action": "mute" | "unmute" | "stop"}` sends the command to every member.
-`mute` and `unmute` set the microphone mute. `stop` stops speech and radio
-playback. A member on this device is applied directly. Every other member gets
-a signed packet, `POST /api/v1/peer/command`, of type `group-command`, sealed
-with the house key (#450). The answer holds one `result` per member:
-
-| `result` | Meaning |
-|---|---|
-| `applied` | The member verified the packet and applied the command. |
-| `unpaired` | The member has no house key, another key, or runs older firmware. |
-| `failed` | The member answered, but not with a successful result. |
-| `unreachable` | No answer inside the fan-out budget (about 2 seconds for the whole group). |
-
-The owner must be paired (409 `not_paired` otherwise). The answer holds
-`{"group", "action", "members": [...], "applied", "total"}`.
-
-**POST /api/v1/peer/command** is device-to-device and needs no session or CSRF
-token, like the proof endpoint; the signed packet is its credential. The body is the sealed packet
-`LESIG1 <key_id> group-command <ts> <nonce> <mac>` newline and then the action
-name. A packet that does not verify, falls outside a 300 second window or was
-already accepted answers 401 `not_verified`. A device without a key answers
-409 `not_paired`. Other methods are not exempt from authentication. The clocks
-must agree within the window; a device whose clock is far off reports
-`unreachable` or `unpaired`, never a silent success.
-
-#### Copy settings between devices (#449)
-
-An owner copies the settings of one device to another paired device in one
-step. The device the owner is on is the source; the target is a device from
-the device list. Only these groups can be chosen, and only these keys are sent
-or applied:
-
-| Group | Keys |
-|---|---|
-| `voice` | `wake_word`, `wake_sensitivity` |
-| `audio` | `volume`, `microphone_gain`, `eq_preset`, `eq_bass`, `eq_low_mid`, `eq_high_mid`, `eq_treble`, `boost_db` |
-| `ha` | `home_assistant_url` (sent only when this device has one set) |
-| `led` | `led_brightness`, `led_visualizer_enabled`, `button_action_brightness`, `button_mute_brightness` |
-
-Never copied: identity and network (hostname, MAC addresses, Wi-Fi, room,
-timezone), SSH and API exposure, privacy, feature switches, buttons, appearance,
-accounts, passwords, tokens and the ESPHome key. Each device keeps its own.
-
-**POST /api/v1/network/settings/copy** (CSRF required) with
-`{"address", "port", "voice", "audio", "ha", "led"}`. The group flags are
-optional booleans; at least one must be `true`. The address must be IPv4 and not
-this device. This device must be paired (409 otherwise), and a group with
-nothing to send answers 409. The answer holds `{"result", "groups", "address", "port"}`
-with `result` one of:
-
-| `result` | Meaning |
-|---|---|
-| `applied` | The target verified the packet and applied every listed key. |
-| `unpaired` | The target has no house key, another key, or runs older firmware. |
-| `failed` | The target answered, but not with a successful result. |
-| `unreachable` | No answer inside about 3 seconds. |
-
-**POST /api/v1/peer/settings** is device-to-device and needs no session or CSRF
-token; the signed packet is its credential. The body is the sealed packet
-`LESIG1 <key_id> settings-copy <ts> <nonce> <mac>`, newline, then a flat JSON
-object of setting values (for example `{"volume":33,"led_brightness":35}`).
-The target checks the packet (house key, 300 second window, replay cache) and
-then every listed key. A key outside the table above is ignored; a listed key
-with a wrong type or a value out of range refuses the whole packet with 400, and
-nothing is changed. A packet that does not verify answers 401 `not_verified`, and
-a device without a key answers 409 `not_paired`.
-
-**POST /api/v1/network/broadcast** (CSRF required) speaks a short text on every
-paired device (#412, first slice). The body is `{"text"}`, 1 to 240 UTF-8 bytes
-with no control characters. With `{"text", "address", "port"}` the text goes to
-that one device only. Without an address the device searches the LAN, checks
-which devices are paired (the device list's check, not cached), and sends to each
-paired device other than itself; this device speaks the text too. The answer holds
-`{"this_device", "devices", "sent", "applied", "skipped", "truncated"}`.
-`this_device` is `applied`, `not_supported`, `failed`, or `not_included` for a
-single-device send. Each entry of `devices` is `{"name", "address", "port", "result"}`
-(a single-device send lists its one target without a name) with `result` one of:
-
-| `result` | Meaning |
-|---|---|
-| `applied` | The target verified the packet and spoke the text. |
-| `not_supported` | The target verified the packet but has no speaker. |
-| `unpaired` | The target has no house key, another key, or runs older firmware. |
-| `failed` | The target answered, but not with a successful result. |
-| `unreachable` | No answer inside the fan-out budget (about 3 seconds). |
-
-Devices of another house and devices that are off are counted in `skipped` or
-reported as `unreachable`. The packet is signed with the house key but not
-encrypted: the text is spoken aloud on each receiving device, so do not put
-secrets in it. Do-not-disturb, two-way calls, Drop In and voice-started calls
-are not part of this slice.
-
-**POST /api/v1/peer/announce** is device-to-device and needs no session or CSRF
-token; the signed packet is its credential. The body is the sealed packet
-`LESIG1 <key_id> announcement <ts> <nonce> <mac>`, newline, then the text. The
-target checks the packet (house key, 300 second window, replay cache) and the
-text (1 to 240 bytes, no control characters). A packet that does not verify
-answers 401 `not_verified`; a device without a key answers 409 `not_paired`; a
-bad text answers 400; a verified announcement answers 200 `{"spoken": true}`
-or, on a device with no speaker, 501 `not_supported`.
-
-Grouping is a first slice. Devices can be grouped and commanded from the
-device API. Ring and volume commands, the Web UI for groups, and Home Assistant
-entities for each group are not in this release.
 
 #### GET /api/v1/network/wifi/scan
 

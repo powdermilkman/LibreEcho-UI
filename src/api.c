@@ -21,11 +21,6 @@
 #include "update_identity.h"
 #include "timezone.h"
 #include "sound_store.h"
-#include "peers.h"
-#include "peer_link.h"
-#include "peer_group.h"
-#include "peer_settings.h"
-#include "peer_announce.h"
 #include "owner_eq.h"
 #include "adapter/mdns_client.h"
 #include <arpa/inet.h>
@@ -75,13 +70,8 @@ static int changing(const char*m){return strcmp(m,"GET")&&strcmp(m,"HEAD");}stat
  */
 static int origin_matches_host(const char*origin,const char*host){const char*rest=0;if(!host[0])return 0;if(!strncmp(origin,"http://",7))rest=origin+7;else if(!strncmp(origin,"https://",8))rest=origin+8;return rest&&constant_equal(rest,host);}
 static int loopback_origin(const char*o){const char*host;if(!strncmp(o,"http://",7))host=o+7;else if(!strncmp(o,"https://",8))host=o+8;else return 0;if(!strncmp(host,"127.0.0.1",9))host+=9;else if(!strncmp(host,"localhost",9))host+=9;else return 0;return !*host||*host==':';}
-/* Paired-device proof (#450): another device asks without a session; the
-   answer is only a signature over its own nonce, and is given only to GET. */
-static int peer_proof_path(const struct api_request*q){return !strcmp(q->method,"GET")&&!strncmp(q->path,"/api/v1/peer/proof",18)&&(q->path[18]==0||q->path[18]=='?');}
-/* Device-to-device POSTs carry a sealed packet as the whole body (#448 group commands, #449 settings copies); the packet is their credential. */
-static int peer_command_path(const struct api_request*q){return !strcmp(q->method,"POST")&&(!strcmp(q->path,"/api/v1/peer/command")||!strcmp(q->path,"/api/v1/peer/settings")||!strcmp(q->path,"/api/v1/peer/announce"));}
-static int allowed_origin(const struct api_context*c,const struct api_request*q){const char*origin=q->origin;if(!origin[0]||c->allow_insecure_lan)return 1;if(c->allowed_origin[0])return constant_equal(origin,c->allowed_origin);if(origin_matches_host(origin,q->host))return 1;return loopback_origin(origin);}static int security(const struct api_context*c,const struct api_request*q,struct api_response*r){int authorized=0,bootstrap_path=!strcmp(q->path,"/api/v1/auth/bootstrap")&&!strcmp(q->method,"POST"),login_path=!strcmp(q->path,"/api/v1/auth/login")&&!strcmp(q->method,"POST");if(!strcmp(q->path,"/api/v1/config")||bootstrap_path||login_path||peer_proof_path(q)||peer_command_path(q))authorized=1;if(!authorized&&c->auth_token[0]){char expected[256];snprintf(expected,sizeof(expected),"Bearer %s",c->auth_token);authorized=constant_equal(q->authorization,expected);}if(!authorized&&c->auth.enabled&&!strncmp(q->authorization,"Bearer ",7))authorized=le_auth_session((struct le_auth_db*)&c->auth,q->authorization+7,0,0);if(api_bootstrap_required_internal(c)&&!authorized){err(r,401,LE_AUTH,"Initial account setup is required");return 0;}if((c->auth_token[0]||c->auth.enabled)&&!authorized){err(r,401,LE_AUTH,"Authentication is required");return 0;}/* The signed group packet (#448) is the credential here, as the proof GET is; it carries no CSRF token. */
-if(!changing(q->method)||peer_command_path(q))return 1;if(!constant_equal(q->csrf,c->csrf_token)){err(r,403,LE_AUTH,"Missing or invalid CSRF token");return 0;}if(!allowed_origin(c,q)){err(r,403,LE_AUTH,"Origin is not allowed");return 0;}return 1;}
+static int allowed_origin(const struct api_context*c,const struct api_request*q){const char*origin=q->origin;if(!origin[0]||c->allow_insecure_lan)return 1;if(c->allowed_origin[0])return constant_equal(origin,c->allowed_origin);if(origin_matches_host(origin,q->host))return 1;return loopback_origin(origin);}static int security(const struct api_context*c,const struct api_request*q,struct api_response*r){int authorized=0,bootstrap_path=!strcmp(q->path,"/api/v1/auth/bootstrap")&&!strcmp(q->method,"POST"),login_path=!strcmp(q->path,"/api/v1/auth/login")&&!strcmp(q->method,"POST");if(!strcmp(q->path,"/api/v1/config")||bootstrap_path||login_path)authorized=1;if(!authorized&&c->auth_token[0]){char expected[256];snprintf(expected,sizeof(expected),"Bearer %s",c->auth_token);authorized=constant_equal(q->authorization,expected);}if(!authorized&&c->auth.enabled&&!strncmp(q->authorization,"Bearer ",7))authorized=le_auth_session((struct le_auth_db*)&c->auth,q->authorization+7,0,0);if(api_bootstrap_required_internal(c)&&!authorized){err(r,401,LE_AUTH,"Initial account setup is required");return 0;}if((c->auth_token[0]||c->auth.enabled)&&!authorized){err(r,401,LE_AUTH,"Authentication is required");return 0;}/* The signed group packet (#448) is the credential here, as the proof GET is; it carries no CSRF token. */
+if(!changing(q->method))return 1;if(!constant_equal(q->csrf,c->csrf_token)){err(r,403,LE_AUTH,"Missing or invalid CSRF token");return 0;}if(!allowed_origin(c,q)){err(r,403,LE_AUTH,"Origin is not allowed");return 0;}return 1;}
 static int body_ok(const struct api_request*q,struct api_response*r){if(!json_valid_object(q->body,q->body_len)){err(r,400,LE_INVALID,"Request body must be a valid JSON object");return 0;}return 1;}
 static int valid_utf8(const char*s,size_t n){const unsigned char*p=(const unsigned char*)s;size_t i=0;while(i<n){unsigned char c=p[i];if(c<=0x7f){i++;continue;}if(c>=0xc2&&c<=0xdf){if(i+1>=n||(p[i+1]&0xc0)!=0x80)return 0;i+=2;continue;}if(c==0xe0){if(i+2>=n||p[i+1]<0xa0||p[i+1]>0xbf||(p[i+2]&0xc0)!=0x80)return 0;i+=3;continue;}if((c>=0xe1&&c<=0xec)||(c>=0xee&&c<=0xef)){if(i+2>=n||(p[i+1]&0xc0)!=0x80||(p[i+2]&0xc0)!=0x80)return 0;i+=3;continue;}if(c==0xed){if(i+2>=n||p[i+1]<0x80||p[i+1]>0x9f||(p[i+2]&0xc0)!=0x80)return 0;i+=3;continue;}if(c==0xf0){if(i+3>=n||p[i+1]<0x90||p[i+1]>0xbf||(p[i+2]&0xc0)!=0x80||(p[i+3]&0xc0)!=0x80)return 0;i+=4;continue;}if(c>=0xf1&&c<=0xf3){if(i+3>=n||(p[i+1]&0xc0)!=0x80||(p[i+2]&0xc0)!=0x80||(p[i+3]&0xc0)!=0x80)return 0;i+=4;continue;}if(c==0xf4){if(i+3>=n||p[i+1]<0x80||p[i+1]>0x8f||(p[i+2]&0xc0)!=0x80||(p[i+3]&0xc0)!=0x80)return 0;i+=4;continue;}return 0;}return 1;}
 static const char *update_path(void){const char *p=getenv("LIBREECHO_UPDATE");return p&&*p?p:"/usr/local/sbin/libreecho-update";}
@@ -1324,8 +1314,6 @@ static int eq_preset_span(const char*v,size_t vl,struct eq_request*e){if(e->has_
 static int eq_boost_span(const char*v,size_t vl,struct eq_request*e){if(e->has_boost||vl!=1||(v[0]!='0'&&v[0]!='3'&&v[0]!='6'))return -1;e->boost_db=v[0]-'0';e->has_boost=1;return 0;}
 /* The "eq" object: bass, low_mid, high_mid, treble and preset, nothing else. */
 static int eq_object_parse(const char*v,size_t vl,struct eq_request*e){struct json_member m[8];size_t count=0,i;int band;if(!vl||v[0]!='{'||json_object_members(v,vl,m,sizeof(m)/sizeof(m[0]),&count)<0)return -1;for(i=0;i<count;i++){if(m[i].name_len==6&&!memcmp(m[i].name,"preset",6)){if(eq_preset_span(m[i].value,m[i].value_len,e))return -1;continue;}for(band=0;band<LE_EQ_BANDS;band++){const char*name=le_eq_band_name(band);if(m[i].name_len==strlen(name)&&!memcmp(m[i].name,name,m[i].name_len))break;}if(band==LE_EQ_BANDS||e->has_band[band]||eq_number_span(m[i].value,m[i].value_len,&e->halves[band]))return -1;e->has_band[band]=1;}return 0;}
-/* A flat key of the export/copy form; 1 when it was one (and valid), 0 when it is another key, -1 when invalid. */
-static int eq_flat_member(const char*name,size_t name_len,const char*v,size_t vl,struct eq_request*e){static const char*const keys[LE_EQ_BANDS]={"eq_bass","eq_low_mid","eq_high_mid","eq_treble"};int band;if(name_len==9&&!memcmp(name,"eq_preset",9))return eq_preset_span(v,vl,e)?-1:1;if(name_len==8&&!memcmp(name,"boost_db",8))return eq_boost_span(v,vl,e)?-1:1;for(band=0;band<LE_EQ_BANDS;band++)if(name_len==strlen(keys[band])&&!memcmp(name,keys[band],name_len)){if(e->has_band[band]||eq_number_span(v,vl,&e->halves[band]))return -1;e->has_band[band]=1;return 1;}return 0;}
 /* Apply a validated request: a named preset supplies its own values, explicit bands override them, and the name shown is canonicalised by the backend. */
 static int eq_request_apply(struct api_context*c,const struct eq_request*e){int rc=LE_OK,i,halves[LE_EQ_BANDS],any_band=0;char requested[LE_EQ_PRESET_MAX];for(i=0;i<LE_EQ_BANDS;i++)any_band|=e->has_band[i];if(any_band||e->has_preset){struct le_audio_state a;int index;if((rc=le_get_audio_state(c->backend,&a)))return rc;memcpy(halves,a.eq_halves,sizeof(halves));snprintf(requested,sizeof(requested),"%s",e->has_preset?e->preset:any_band?"custom":(a.eq_preset[0]?a.eq_preset:"flat"));index=le_eq_preset_index(requested);if(e->has_preset&&index>=0&&index<LE_EQ_PRESET_COUNT)(void)le_eq_preset(index,halves);for(i=0;i<LE_EQ_BANDS;i++)if(e->has_band[i])halves[i]=e->halves[i];if((rc=le_set_owner_eq(c->backend,requested,halves)))return rc;}if(e->has_boost)rc=le_set_speaker_boost(c->backend,e->boost_db);return rc;}
 /* The "eq" object of an audio state; an out-of-range state reads as flat. */
@@ -1393,8 +1381,7 @@ static void local_services_json(struct api_response*r){char text[4096],*line,*sa
 static int local_services_set(int on){char marker[400],dir[400];int fd;if(!local_root_safe())return LE_BUSY;snprintf(marker,sizeof(marker),"%s/enabled",local_root());if(!on){if(unlink(marker)&&errno!=ENOENT)return LE_IO;return LE_OK;}if(mkdir(local_root(),0700)&&errno!=EEXIST)return LE_IO;if(!local_root_safe())return LE_BUSY;snprintf(dir,sizeof(dir),"%s/services",local_root());if(mkdir(dir,0700)&&errno!=EEXIST)return LE_IO;
  /* Switching on re-arms the boot-loop guard: the owner has dealt with whatever tripped it. */
  snprintf(dir,sizeof(dir),"%s/.boot-guard",local_root());(void)unlink(dir);fd=open(marker,O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0600);if(fd<0)return LE_IO;close(fd);return LE_OK;}
-/* Device list (#413). */
-static int peer_key_ready(struct api_context*c);
+/* mDNS advertisement of this device as _libreecho._tcp (#413), while discoverable is on. */
 /* The api_lan switch is informational (nothing enforces it), so reachability is the listener bind itself. */
 static int discovery_wanted(const struct api_context*c){return c->discoverable&&c->http_lan&&c->http_port>0&&c->http_port<=65535;}
 void api_set_http_listener(struct api_context*c,int port,int lan){c->http_port=port;c->http_lan=lan?1:0;}
@@ -1412,76 +1399,9 @@ void api_discovery_tick(struct api_context*c){long now=(long)time(NULL);struct l
  c->discovery_checked=now;discovery_metadata(c,&m);n=le_mdns_libreecho_encode(message,sizeof(message),(unsigned)c->http_port,&m);if(n<0){discovery_close(c);c->discovery_retry=now+5;return;}
  if(c->discovery_fd>=0&&!strcmp(message,c->discovery_sent))return;
  discovery_close(c);c->discovery_fd=le_mdns_register_libreecho(discovery_socket(),(unsigned)c->http_port,&m);if(c->discovery_fd<0){c->discovery_retry=now+5;return;}snprintf(c->discovery_sent,sizeof(c->discovery_sent),"%s",message);}
-/* LIBREECHO_MDNS_QUERY_ADDR=a.b.c.d:port points the browse at a test
-   responder instead of the mDNS group. */
-static int peers_destination(struct sockaddr_in*d){const char*e=getenv("LIBREECHO_MDNS_QUERY_ADDR");char host[32];const char*colon;unsigned long port;char*end;if(!e||!e[0])return 0;colon=strrchr(e,':');if(!colon||(size_t)(colon-e)>=sizeof(host))return 0;memcpy(host,e,(size_t)(colon-e));host[colon-e]=0;errno=0;port=strtoul(colon+1,&end,10);if(errno||*end||!port||port>65535)return 0;memset(d,0,sizeof(*d));d->sin_family=AF_INET;d->sin_port=htons((uint16_t)port);return inet_pton(AF_INET,host,&d->sin_addr)==1;}
-/* A record is this device when it points at one of this device's own IPv4
-   addresses and the plain HTTP port. The instance label is not used: two
-   devices left on the same hostname make Avahi rename one record ("name #2"),
-   so a name match would hide the other device and list this one as a peer. */
-static int peer_is_self(const struct api_context*c,const struct le_peer*p){struct ifaddrs*all=NULL,*it;struct in_addr a;int self=0;if(!c->http_port||p->port!=(unsigned)c->http_port||inet_pton(AF_INET,p->address,&a)!=1||getifaddrs(&all)<0)return 0;for(it=all;it&&!self;it=it->ifa_next)if(it->ifa_addr&&it->ifa_addr->sa_family==AF_INET&&((const struct sockaddr_in*)(const void*)it->ifa_addr)->sin_addr.s_addr==a.s_addr)self=1;freeifaddrs(all);return self;}
-#define LE_PEERS_BROWSE_MS 1000
-#define LE_PEERS_CACHE_S 3
-/* The browse waits up to a second on the single event loop, like a Wi-Fi
-   scan, so it only runs when someone opens the list and repeated requests
-   inside LE_PEERS_CACHE_S reuse the last answer. */
-static void peers_json(struct api_context*c,struct api_response*r){static struct le_peer list[LE_PEERS_MAX];static int count=-1,truncated;static long at;int self[LE_PEERS_MAX],trust[LE_PEERS_MAX];struct sockaddr_in dest;char devices[LE_PEERS_MAX*512+4],name[160],room[160],version[80];size_t used=0,i;long now=(long)time(NULL);
- if(count<0||now-at>=LE_PEERS_CACHE_S||now<at){int t=0,have_dest=peers_destination(&dest);count=le_peers_browse(have_dest?&dest:NULL,LE_PEERS_BROWSE_MS,list,LE_PEERS_MAX,&t);truncated=t;at=(long)time(NULL);if(count<0){count=-1;err(r,503,LE_IO,"The local network could not be searched");return;}}
- peer_key_ready(c);for(i=0;i<(size_t)count;i++)self[i]=peer_is_self(c,&list[i]);le_peer_verify_all(&c->peer_key,list,(size_t)count,self,LE_PEER_VERIFY_MS,trust);
- devices[used++]='[';devices[used]=0;
- for(i=0;i<(size_t)count;i++){int n;json_escape(name,sizeof(name),list[i].name);json_escape(room,sizeof(room),list[i].room);json_escape(version,sizeof(version),list[i].version);n=snprintf(devices+used,sizeof(devices)-used,"%s{\"name\":\"%s\",\"room\":\"%s\",\"version\":\"%s\",\"address\":\"%s\",\"port\":%u,\"url\":\"http://%s:%u/\",\"self\":%s,\"trust\":\"%s\"}",i?",":"",name,room,version,list[i].address,list[i].port,list[i].address,list[i].port,self[i]?"true":"false",le_peer_trust_name(trust[i]));if(n<0||(size_t)n>=sizeof(devices)-used-1){truncated=1;break;}used+=(size_t)n;}
- devices[used++]=']';devices[used]=0;
- out(r,200,"{\"ok\":true,\"data\":{\"discoverable\":%s,\"advertising\":%s,\"paired\":%s,\"key_id\":\"%s\",\"devices\":%s,\"truncated\":%s},\"error\":null}",c->discoverable?"true":"false",discovery_wanted(c)&&c->discovery_fd>=0?"true":"false",c->peer_key.set?"true":"false",c->peer_key.set?c->peer_key.id:"",devices,truncated?"true":"false");}
-/* Device groups (#448). The owner's device keeps the groups and fans a
-   command out to each member as a signed "group-command" packet; a member
-   applies it only after the packet verifies with the house key (#450), and
-   each packet is accepted once. Members are reached over the LAN, so each
-   fan-out is bounded by a total budget: the device is single-threaded. */
-#define LE_GROUP_FILE "peer-groups"
-#define LE_GROUP_FANOUT_MS 2000
-static long long group_now_ms(void){struct timespec t;if(clock_gettime(CLOCK_MONOTONIC,&t))return -1;return (long long)t.tv_sec*1000+t.tv_nsec/1000000;}
-static int own_ipv4(const char*address){struct in_addr a;struct ifaddrs*all=NULL,*it;int own=0;if(inet_pton(AF_INET,address,&a)!=1||getifaddrs(&all)<0)return 0;for(it=all;it&&!own;it=it->ifa_next)if(it->ifa_addr&&it->ifa_addr->sa_family==AF_INET&&((const struct sockaddr_in*)(const void*)it->ifa_addr)->sin_addr.s_addr==a.s_addr)own=1;freeifaddrs(all);return own;}
-static void group_ready(struct api_context*c){const char*slash;if(c->groups_loaded)return;c->groups_loaded=1;le_group_set_init(&c->groups);c->groups_path[0]=0;if(!c->config_path[0])return;slash=strrchr(c->config_path,'/');if(!slash)snprintf(c->groups_path,sizeof(c->groups_path),"%s",LE_GROUP_FILE);else if((size_t)(slash-c->config_path)+1+strlen(LE_GROUP_FILE)<sizeof(c->groups_path))snprintf(c->groups_path,sizeof(c->groups_path),"%.*s/%s",(int)(slash-c->config_path),c->config_path,LE_GROUP_FILE);else return;if(le_group_set_load(&c->groups,c->groups_path)<0){le_group_set_init(&c->groups);api_log(c,"warning","Device groups could not be read; no groups are defined");}}
-/* 0 when applied; LE_NOT_SUPPORTED parts are skipped (a backend without radio). */
-static int group_apply(struct api_context*c,enum le_group_action action){int rc=LE_OK;switch(action){case LE_GROUP_ACTION_MUTE:rc=le_set_microphone_muted(c->backend,1);break;case LE_GROUP_ACTION_UNMUTE:rc=le_set_microphone_muted(c->backend,0);break;case LE_GROUP_ACTION_STOP:{int speech=le_stop_speech(c->backend),radio=le_radio_stop(c->backend);rc=speech!=LE_OK&&speech!=LE_NOT_SUPPORTED?speech:radio!=LE_OK&&radio!=LE_NOT_SUPPORTED?radio:LE_OK;break;}default:return LE_INVALID;}return rc==LE_NOT_SUPPORTED?LE_OK:rc;}
-/* Member side: a sealed "group-command" packet, verified and applied once. */
-static void peer_command(struct api_context*c,const struct api_request*q,struct api_response*r){const char*body=NULL;size_t blen=0;char name[32];enum le_group_action action;int rc;peer_key_ready(c);if(!c->peer_key.set){out(r,409,"{\"ok\":false,\"data\":null,\"error\":{\"code\":\"not_paired\",\"message\":\"This device is not paired with other devices\"}}");return;}if(le_peer_open(&c->peer_key,&c->peer_replay,(long long)time(NULL),LE_GROUP_COMMAND_WINDOW_S,LE_GROUP_COMMAND_TYPE,q->body,q->body_len,&body,&blen)!=LE_PEER_OK){api_log(c,"warning","Refused a group command that did not verify");out(r,401,"{\"ok\":false,\"data\":null,\"error\":{\"code\":\"not_verified\",\"message\":\"The group command did not verify with this device's key\"}}");return;}if(blen<1||blen>=sizeof(name)){err(r,400,LE_INVALID,"Group command is not recognised");return;}memcpy(name,body,blen);name[blen]=0;action=le_group_action_from_name(name);if(action==LE_GROUP_ACTION_NONE){err(r,400,LE_INVALID,"Group command is not recognised");return;}rc=group_apply(c,action);if(rc){err(r,501,rc,"The group command could not be applied");return;}api_log(c,"info","Group command applied");{char data[128];snprintf(data,sizeof(data),"{\"action\":\"%s\",\"applied\":true}",le_group_action_name(action));ok(r,data);}}
-static void groups_json(struct api_context*c,struct api_response*r){size_t i,j,used=0;int n;char name[LE_GROUP_NAME_MAX*2],mname[LE_GROUP_MEMBER_NAME_MAX*2];
- n=snprintf(r->body,LE_API_RESPONSE_BYTES,"{\"ok\":true,\"data\":{\"groups\":[");if(n<0)goto overflow;used=(size_t)n;
- for(i=0;i<c->groups.count;i++){const struct le_group*g=&c->groups.groups[i];json_escape(name,sizeof(name),g->name);n=snprintf(r->body+used,LE_API_RESPONSE_BYTES-used,"%s{\"id\":%d,\"name\":\"%s\",\"members\":[",i?",":"",g->id,name);if(n<0||(size_t)n>=LE_API_RESPONSE_BYTES-used)goto overflow;used+=(size_t)n;
-  for(j=0;j<g->member_count;j++){const struct le_group_member*m=&g->members[j];json_escape(mname,sizeof(mname),m->name);n=snprintf(r->body+used,LE_API_RESPONSE_BYTES-used,"%s{\"address\":\"%s\",\"port\":%u,\"name\":\"%s\"}",j?",":"",m->address,m->port,mname);if(n<0||(size_t)n>=LE_API_RESPONSE_BYTES-used)goto overflow;used+=(size_t)n;}
-  n=snprintf(r->body+used,LE_API_RESPONSE_BYTES-used,"]}");if(n<0||(size_t)n>=LE_API_RESPONSE_BYTES-used)goto overflow;used+=(size_t)n;}
- n=snprintf(r->body+used,LE_API_RESPONSE_BYTES-used,"]},\"error\":null}");if(n<0||(size_t)n>=LE_API_RESPONSE_BYTES-used)goto overflow;used+=(size_t)n;
- r->status=200;strcpy(r->type,"application/json; charset=utf-8");r->length=used;return;
-overflow:err(r,503,LE_IO,"Groups are too large to list");}
-static void group_command(struct api_context*c,struct api_response*r,const struct le_group*g,enum le_group_action action){size_t i,applied=0,used=0;long long deadline;char data[LE_API_RESPONSE_BYTES/16];int n;const char*action_name=le_group_action_name(action);
- peer_key_ready(c);if(!c->peer_key.set){err(r,409,LE_BUSY,"Pair this device with the others before sending group commands");return;}
- if(!g->member_count){err(r,409,LE_INVALID,"The group has no devices");return;}
- deadline=group_now_ms();if(deadline<0){err(r,503,LE_IO,"The group command could not be sent");return;}deadline+=LE_GROUP_FANOUT_MS;
- n=snprintf(data,sizeof(data),"{\"group\":%d,\"action\":\"%s\",\"members\":[",g->id,action_name);if(n<0||(size_t)n>=sizeof(data)){err(r,503,LE_IO,"The group command could not be reported");return;}used=(size_t)n;
- for(i=0;i<g->member_count;i++){const struct le_group_member*m=&g->members[i];char mname[LE_GROUP_MEMBER_NAME_MAX*2],packet[LE_PEER_HEADER_MAX+64],reply[1024],nonce[LE_PEER_NONCE_HEX+1];int status=0,applied_here=0,wire=0;long long left;const char*result="unreachable";
-  if(own_ipv4(m->address)&&m->port==(unsigned)c->http_port){result=group_apply(c,action)?"failed":"applied";}
-  else{left=deadline-group_now_ms();if(left>0&&!le_peer_nonce(nonce)&&(wire=le_peer_seal(&c->peer_key,LE_GROUP_COMMAND_TYPE,(long long)time(NULL),nonce,action_name,strlen(action_name),packet,sizeof(packet)))>0&&!le_peer_post(m->address,m->port,"/api/v1/peer/command",packet,(size_t)wire,(int)left,&status,reply,sizeof(reply))){if(status==200&&json_get_bool(reply,"applied",&applied_here)>0&&applied_here)result="applied";else if(status==401||status==404||status==409)result="unpaired";else result="failed";}}
-  if(!strcmp(result,"applied"))applied++;
-  json_escape(mname,sizeof(mname),m->name);
-  n=snprintf(data+used,sizeof(data)-used,"%s{\"name\":\"%s\",\"address\":\"%s\",\"port\":%u,\"result\":\"%s\"}",i?",":"",mname,m->address,m->port,result);if(n<0||(size_t)n>=sizeof(data)-used){err(r,503,LE_IO,"The group command could not be reported");return;}used+=(size_t)n;}
- n=snprintf(data+used,sizeof(data)-used,"],\"applied\":%zu,\"total\":%zu}",applied,g->member_count);if(n<0||(size_t)n>=sizeof(data)-used){err(r,503,LE_IO,"The group command could not be reported");return;}
- api_log(c,"info","Group command sent");ok(r,data);}
-static void groups_handle(struct api_context*c,const struct api_request*q,struct api_response*r){const char*rest=q->path+strlen("/api/v1/network/groups");char name[LE_GROUP_MEMBER_NAME_MAX+16],address[32];int v=0,id=0;struct le_group*g=NULL;group_ready(c);if(!*rest){if(!strcmp(q->method,"GET")){groups_json(c,r);return;}if(strcmp(q->method,"POST")){method_not_allowed(r);return;}if(json_get_string(q->body,"name",name,sizeof(name))<1){err(r,400,LE_INVALID,"Group name is required");return;}if(c->groups.count>=LE_GROUPS_MAX){err(r,409,LE_BUSY,"The device already has the most groups");return;}if(le_group_create(&c->groups,name)<0){err(r,400,LE_INVALID,"Group name is invalid");return;}if(le_group_set_save(&c->groups,c->groups_path)){err(r,503,LE_IO,"The group could not be saved");return;}api_log(c,"info","Device group created");groups_json(c,r);return;}if(*rest!='/'||rest[1]<'0'||rest[1]>'9'){out(r,404,"{\"ok\":false,\"data\":null,\"error\":{\"code\":\"not_found\",\"message\":\"No such group route\"}}");return;}id=atoi(rest+1);rest++;while(*rest&&*rest!='/')rest++;g=le_group_find(&c->groups,id);if(!g){out(r,404,"{\"ok\":false,\"data\":null,\"error\":{\"code\":\"not_found\",\"message\":\"No such group\"}}");return;}if(!*rest){if(strcmp(q->method,"DELETE")){method_not_allowed(r);return;}if(le_group_delete(&c->groups,id)||le_group_set_save(&c->groups,c->groups_path)){err(r,503,LE_IO,"The group could not be removed");return;}api_log(c,"info","Device group removed");groups_json(c,r);return;}if(!strcmp(rest,"/members")){if(strcmp(q->method,"POST")){method_not_allowed(r);return;}if(json_get_string(q->body,"address",address,sizeof(address))<1||json_get_int(q->body,"port",&v)<1||json_get_string(q->body,"name",name,sizeof(name))<1){err(r,400,LE_INVALID,"A device needs an address, a port and a name");return;}if(v<1||v>65535||le_group_add_member(&c->groups,id,address,(unsigned)v,name)){err(r,400,LE_INVALID,"The device could not be added to the group (check the address, port and whether it is already listed)");return;}if(le_group_set_save(&c->groups,c->groups_path)){err(r,503,LE_IO,"The group could not be saved");return;}api_log(c,"info","Device added to a group");groups_json(c,r);return;}if(!strcmp(rest,"/command")){enum le_group_action action;char word[16];if(strcmp(q->method,"POST")){method_not_allowed(r);return;}if(json_get_string(q->body,"action",word,sizeof(word))<1||(action=le_group_action_from_name(word))==LE_GROUP_ACTION_NONE){err(r,400,LE_INVALID,"Action must be \"mute\", \"unmute\" or \"stop\"");return;}group_command(c,r,g,action);return;}out(r,404,"{\"ok\":false,\"data\":null,\"error\":{\"code\":\"not_found\",\"message\":\"No such group route\"}}");}
 /* Device pairing (#450). */
 #define LE_PEER_KEY_FILE "peer.key"
 static int peer_key_ready(struct api_context*c){const char*slash;int rc;if(c->peer_key_loaded)return c->peer_key_path[0]?0:-1;c->peer_key_loaded=1;c->peer_key_path[0]=0;if(!c->config_path[0])return -1;slash=strrchr(c->config_path,'/');if(!slash)snprintf(c->peer_key_path,sizeof(c->peer_key_path),"%s",LE_PEER_KEY_FILE);else if((size_t)(slash-c->config_path)+1+strlen(LE_PEER_KEY_FILE)<sizeof(c->peer_key_path))snprintf(c->peer_key_path,sizeof(c->peer_key_path),"%.*s/%s",(int)(slash-c->config_path),c->config_path,LE_PEER_KEY_FILE);else return -1;rc=le_peer_key_load(&c->peer_key,c->peer_key_path);if(rc<0)api_log(c,"warning","Device pairing key could not be read; this device is not paired");return 0;}
-/* Host must be exactly one of this device's IPv4 addresses and its plain HTTP
-   port: the signed host then tells the asking device which address answered,
-   so a relay on another address is caught. */
-static int peer_host_is_own(const struct api_context*c,const struct api_request*q){char addr[16];const char*colon=strrchr(q->host,':');unsigned long port;char*end;struct in_addr a;struct ifaddrs*all=NULL,*it;int own=0;if(q->https||!colon||colon==q->host||(size_t)(colon-q->host)>=sizeof(addr)||!c->http_port)return 0;memcpy(addr,q->host,(size_t)(colon-q->host));addr[colon-q->host]=0;errno=0;port=strtoul(colon+1,&end,10);if(errno||*end||colon[1]<'0'||colon[1]>'9'||port!=(unsigned long)c->http_port||inet_pton(AF_INET,addr,&a)!=1||getifaddrs(&all)<0)return 0;for(it=all;it&&!own;it=it->ifa_next)if(it->ifa_addr&&it->ifa_addr->sa_family==AF_INET&&((const struct sockaddr_in*)(const void*)it->ifa_addr)->sin_addr.s_addr==a.s_addr)own=1;freeifaddrs(all);return own;}
-static void peer_proof(struct api_context*c,const struct api_request*q,struct api_response*r){const char*nonce=strstr(q->path,"?nonce=");struct le_peer_proof proof;struct le_device_info d;char data[1024];int n;
- if(strcmp(q->method,"GET")){method_not_allowed(r);return;}
- peer_key_ready(c);if(!c->peer_key.set){out(r,409,"{\"ok\":false,\"data\":null,\"error\":{\"code\":\"not_paired\",\"message\":\"This device is not paired with other devices\"}}");return;}
- if(!nonce||nonce!=q->path+18||!le_peer_nonce_valid(nonce+7)){err(r,400,LE_INVALID,"A 32-digit lowercase hex nonce is required");return;}
- if(!peer_host_is_own(c,q)){err(r,400,LE_INVALID,"Ask this device on its own address and HTTP port");return;}
- memset(&proof,0,sizeof(proof));memset(&d,0,sizeof(d));if(le_get_device_info(c->backend,&d)||!api_valid_hostname(d.hostname))snprintf(proof.name,sizeof(proof.name),"LibreEcho");else snprintf(proof.name,sizeof(proof.name),"%s",d.hostname);snprintf(proof.room,sizeof(proof.room),"%s",c->room);snprintf(proof.version,sizeof(proof.version),"%s",LE_OS_VERSION);snprintf(proof.host,sizeof(proof.host),"%s",q->host);
- n=le_peer_proof_json(&c->peer_key,&proof,nonce+7,(long long)time(NULL),data,sizeof(data));if(n<0){err(r,500,LE_IO,"The proof could not be signed");return;}ok(r,data);}
 static void pairing_state(struct api_context*c,struct api_response*r,const char*code){char data[256];snprintf(data,sizeof(data),"{\"supported\":%s,\"paired\":%s,\"key_id\":\"%s\"%s%s%s}",c->peer_key_path[0]?"true":"false",c->peer_key.set?"true":"false",c->peer_key.set?c->peer_key.id:"",code?",\"code\":\"":"",code?code:"",code?"\"":"");ok(r,data);volatile_zero(data,sizeof(data));}
 /* POST {"action":"create"} makes a new house key, {"action":"join","code":...}
    takes one from another device, {"action":"show"} returns the code again so
@@ -1719,383 +1639,6 @@ static int button_action_long_valid(const char *action)
 /* Import: the eq keys are optional (older exports have none); present ones must be valid. */
 static int eq_import_parse(const char*j,size_t n,struct eq_request*e){static const char*const keys[LE_EQ_BANDS]={"eq_bass","eq_low_mid","eq_high_mid","eq_treble"};long long boost=0;int i,found;memset(e,0,sizeof(*e));for(i=0;i<LE_EQ_BANDS;i++){found=le_eq_find_number(j,n,keys[i],&e->halves[i]);if(found<0)return -1;e->has_band[i]=found;}found=json_get_string(j,"eq_preset",e->preset,sizeof(e->preset));if(found<0||(found>0&&le_eq_preset_index(e->preset)<0))return -1;e->has_preset=found>0;found=json_get_int64_top_level(j,"boost_db",&boost);if(found<0||(found>0&&(boost<0||boost>6||!le_boost_valid((int)boost))))return -1;e->has_boost=found>0;e->boost_db=(int)boost;return 0;}
 static int import_configuration(struct api_context*c,const char*j,size_t n){char theme_in[16],cmode_in[16];int theme_field=json_get_string(j,"ui_theme",theme_in,sizeof(theme_in)),cmode_field=json_get_string(j,"color_mode",cmode_in,sizeof(cmode_in));if(theme_field<0||cmode_field<0||(theme_field>0&&!ui_theme_valid(theme_in))||(cmode_field>0&&cmode_in[0]&&!color_mode_valid(cmode_in)))return LE_INVALID;char room_in[64];int room_field=json_get_string(j,"room",room_in,sizeof(room_in));if(room_field<0||(room_field>0&&!room_valid(room_in)))return LE_INVALID;struct eq_request eq;if(eq_import_parse(j,n,&eq))return LE_INVALID;char wake[LE_TEXT],hostname[LE_TEXT],short_action[32],long_action[32],button_action[24],button_action_long[24],action_sounds[192],mode[16]="none",remote_url[256]="",mac_wifi[64],mac_bt[64],canon[24];int acoustic_events,acoustic_events_field,schema,volume,gain,muted,r,g,b,brightness,button_tones,button_action_brightness,button_mute_brightness,button_tones_field,button_action_field,button_action_long_field,button_action_brightness_field,button_mute_brightness_field,action_sounds_field,visualizer_enabled=1,visualizer_field,sensitivity,ssh,api_lan,local_only,audio_retention,telemetry,crash_reports,log_hours,integrations,noise_suppression=0,noise_suppression_field=0,mode_field,hours_field,max_field,url_field,feature_https,feature_simulation,feature_https_field,feature_simulation_field,mac_wifi_field,mac_bt_field,retention_hours=LE_AUDIO_RETENTION_DEFAULT_HOURS,max_mb=LE_AUDIO_RETENTION_DEFAULT_MAX_MB,rc;if(strcmp(le_backend_mode(c->backend),"mock"))return LE_NOT_SUPPORTED;button_tones=c->button_tones;strcpy(button_action,c->button_action);strcpy(button_action_long,c->button_action_long);button_action_brightness=(int)c->button_action_brightness;button_mute_brightness=(int)c->button_mute_brightness;snprintf(action_sounds,sizeof(action_sounds),"%s",c->button_action_sounds);button_tones_field=json_get_bool(j,"button_tones",&button_tones);button_action_field=json_get_string(j,"button_action",button_action,sizeof(button_action));button_action_long_field=json_get_string(j,"button_action_long",button_action_long,sizeof(button_action_long));button_action_brightness_field=json_get_int(j,"button_action_brightness",&button_action_brightness);button_mute_brightness_field=json_get_int(j,"button_mute_brightness",&button_mute_brightness);action_sounds_field=json_get_string(j,"button_action_sounds",action_sounds,sizeof(action_sounds));mode_field=json_get_string(j,"privacy_audio_mode",mode,sizeof(mode));hours_field=json_get_int(j,"privacy_audio_retention_hours",&retention_hours);max_field=json_get_int(j,"privacy_audio_max_mb",&max_mb);url_field=json_get_string(j,"privacy_audio_remote_url",remote_url,sizeof(remote_url));feature_https_field=json_get_bool(j,"feature_https",&feature_https);feature_simulation_field=json_get_bool(j,"feature_simulation",&feature_simulation);mac_wifi_field=json_get_string(j,"mac_wifi",mac_wifi,sizeof(mac_wifi));mac_bt_field=json_get_string(j,"mac_bt",mac_bt,sizeof(mac_bt));if(mode_field==0)strcpy(mode,"none");if(mode_field==0&&json_get_bool(j,"privacy_audio_retention",&audio_retention)>0&&audio_retention)strcpy(mode,"local");if(!strcmp(mode,"remote")&&!remote_url[0])return LE_INVALID;if(mode_field<0||hours_field<0||max_field<0||url_field<0||(mode_field>0&&!audio_retention_mode_valid(mode))||(hours_field>0&&!audio_retention_hours_valid(retention_hours))||(max_field>0&&!audio_retention_max_mb_valid(max_mb))||(url_field>0&&remote_url[0]&&!audio_remote_url_valid(remote_url)))return LE_INVALID;visualizer_field=json_get_bool(j,"led_visualizer_enabled",&visualizer_enabled);if(json_duplicate_key(j,n,"feature_acoustic_events")!=0)return LE_INVALID;noise_suppression_field=json_get_top_level_bool(j,n,"voice_noise_suppression",&noise_suppression);if(noise_suppression_field<0)return LE_INVALID;acoustic_events_field=json_get_top_level_bool(j,n,"feature_acoustic_events",&acoustic_events);if(visualizer_field<0||acoustic_events_field<0||json_get_int(j,"schema_version",&schema)<1||schema!=1||json_get_int(j,"volume",&volume)<1||volume<0||volume>100||json_get_int(j,"microphone_gain",&gain)<1||gain<0||gain>100||json_get_bool(j,"microphone_muted",&muted)<1||json_get_int(j,"led_r",&r)<1||r<0||r>255||json_get_int(j,"led_g",&g)<1||g<0||g>255||json_get_int(j,"led_b",&b)<1||b<0||b>255||json_get_int(j,"led_brightness",&brightness)<1||brightness<0||brightness>100||json_get_string(j,"wake_word",wake,sizeof(wake))<1||json_get_int(j,"wake_sensitivity",&sensitivity)<1||sensitivity<0||sensitivity>100||json_get_string(j,"hostname",hostname,sizeof(hostname))<1||json_get_bool(j,"ssh",&ssh)<1||json_get_bool(j,"api_lan",&api_lan)<1||json_get_string(j,"button_short",short_action,sizeof(short_action))<1||json_get_string(j,"button_long",long_action,sizeof(long_action))<1||button_tones_field<0||button_action_field<0||button_action_brightness_field<0||button_mute_brightness_field<0||action_sounds_field<0||(action_sounds_field>0&&!button_sound_list_valid(action_sounds))||(button_action_field>0&&!button_action_valid(button_action))||button_action_long_field<0||(button_action_long_field>0&&!button_action_long_valid(button_action_long))||(button_action_brightness_field>0&&(button_action_brightness<0||button_action_brightness>100))||(button_mute_brightness_field>0&&(button_mute_brightness<0||button_mute_brightness>100))||json_get_bool(j,"privacy_local_only",&local_only)<1||json_get_bool(j,"privacy_audio_retention",&audio_retention)<1||json_get_bool(j,"privacy_telemetry",&telemetry)<1||json_get_bool(j,"privacy_crash_reports",&crash_reports)<1||json_get_int(j,"privacy_log_hours",&log_hours)<1||(log_hours!=24&&log_hours!=168&&log_hours!=720)||json_get_int(j,"integrations",&integrations)<1||integrations<0||integrations>127||feature_https_field<1||feature_simulation_field<1||mac_wifi_field<1||mac_bt_field<1||(mac_wifi_field>0&&mac_wifi[0]&&!mac_override_valid(mac_wifi,canon,sizeof(canon)))||(mac_bt_field>0&&mac_bt[0]&&!mac_override_valid(mac_bt,canon,sizeof(canon))))return LE_INVALID;if((rc=le_set_volume(c->backend,volume))||(rc=le_set_microphone_gain(c->backend,gain))||(rc=le_set_microphone_muted(c->backend,muted))||(rc=le_set_led_colour(c->backend,(uint8_t)r,(uint8_t)g,(uint8_t)b))||(rc=le_set_led_brightness(c->backend,brightness))||(rc=le_set_led_visualizer_enabled(c->backend,visualizer_enabled))||(rc=le_set_wake_word(c->backend,wake))||(rc=le_set_wake_word_sensitivity(c->backend,sensitivity))||(rc=le_set_hostname(c->backend,hostname))||(eq_request_any(&eq)&&(rc=eq_request_apply(c,&eq))))return rc;c->net_ssh=ssh;c->net_api_lan=api_lan;{int discoverable;if(json_get_bool(j,"discoverable",&discoverable)==1)c->discoverable=discoverable?1:0;if(json_get_bool(j,"nearest_answers",&discoverable)==1)c->nearest_answers=discoverable?1:0;}c->privacy_local_only=local_only;c->privacy_audio_retention=strcmp(mode,"none")!=0;snprintf(c->privacy_audio_mode,sizeof(c->privacy_audio_mode),"%s",mode);c->privacy_audio_retention_hours=retention_hours;c->privacy_audio_max_mb=max_mb;snprintf(c->privacy_audio_remote_url,sizeof(c->privacy_audio_remote_url),"%s",remote_url);c->privacy_telemetry=telemetry;c->privacy_crash_reports=crash_reports;c->privacy_log_hours=log_hours;/* An import never switches the voice mode: bit 1 follows the mode this device already has. */ensure_voice_pipeline_config(c);c->integrations=((unsigned)integrations&~LE_REMOVED_INTEGRATIONS&~1u)|(c->integrations&1u);if(c->integrations&1u)c->privacy_local_only=0;if(acoustic_events_field>0)c->feature_acoustic_events=acoustic_events;if(noise_suppression_field>0)c->voice_noise_suppression=noise_suppression?1:0;c->feature_https=feature_https;c->feature_simulation=feature_simulation;if(mac_wifi_field>0){if(!mac_wifi[0])c->mac_wifi[0]=0;else if(mac_override_valid(mac_wifi,canon,sizeof(canon)))snprintf(c->mac_wifi,sizeof(c->mac_wifi),"%s",canon);}if(mac_bt_field>0){if(!mac_bt[0])c->mac_bt[0]=0;else if(mac_override_valid(mac_bt,canon,sizeof(canon)))snprintf(c->mac_bt,sizeof(c->mac_bt),"%s",canon);}strcpy(c->button_short,short_action);strcpy(c->button_long,long_action);if(button_tones_field>0)c->button_tones=button_tones;if(button_action_field>0)strcpy(c->button_action,button_action);if(button_action_long_field>0)strcpy(c->button_action_long,button_action_long);if(button_action_brightness_field>0)c->button_action_brightness=(unsigned)button_action_brightness;if(button_mute_brightness_field>0)c->button_mute_brightness=(unsigned)button_mute_brightness;if(action_sounds_field>0)snprintf(c->button_action_sounds,sizeof(c->button_action_sounds),"%s",action_sounds);if(theme_field>0)strcpy(c->ui_theme,theme_in);if(cmode_field>0)strcpy(c->color_mode,cmode_in);if(room_field>0)snprintf(c->room,sizeof(c->room),"%s",room_in);return persist_configuration(c);}
-/* Settings copy (#449). The device the owner is on reads the values of the chosen groups and sends them to one paired device as a signed "settings-copy" packet (peer_settings.h lists the keys). The receiver validates every key before it changes anything, and applies only the keys it knows, so identity, network and secrets never move. */
-#define LE_SETTINGS_FANOUT_MS 3000
-enum { I_WAKE_SENS, I_VOLUME, I_GAIN, I_LED, I_ACTION_BRIGHT, I_MUTE_BRIGHT, I_COUNT };
-static const struct { const char *key; int lo, hi; int (*valid)(int); } settings_ints[I_COUNT] = {
-    [I_WAKE_SENS] = {"wake_sensitivity", 0, 100, NULL},
-    [I_VOLUME] = {"volume", 0, 100, NULL},
-    [I_GAIN] = {"microphone_gain", 0, 100, NULL},
-    [I_LED] = {"led_brightness", 0, 100, NULL},
-    [I_ACTION_BRIGHT] = {"button_action_brightness", 0, 100, NULL},
-    [I_MUTE_BRIGHT] = {"button_mute_brightness", 0, 100, NULL}
-};
-struct settings_copy { int has[I_COUNT], v[I_COUNT]; int has_wake, has_ha, has_vis, vis; char wake[64], ha[200]; struct eq_request eq; };
-static int settings_int_add(char *b, size_t cap, size_t *used, const char *key, int value)
-{
-    int n = snprintf(b + *used, cap - *used, "%s\"%s\":%d", *used > 1 ? "," : "", key, value);
-    if (n < 0 || (size_t)n >= cap - *used) return -1;
-    *used += (size_t)n;
-    return 0;
-}
-static int settings_text_add(char *b, size_t cap, size_t *used, const char *key, const char *value)
-{
-    char esc[512];
-    int n;
-    json_escape(esc, sizeof esc, value);
-    n = snprintf(b + *used, cap - *used, "%s\"%s\":\"%s\"", *used > 1 ? "," : "", key, esc);
-    if (n < 0 || (size_t)n >= cap - *used) return -1;
-    *used += (size_t)n;
-    return 0;
-}
-static int settings_bool_add(char *b, size_t cap, size_t *used, const char *key, int value)
-{
-    int n = snprintf(b + *used, cap - *used, "%s\"%s\":%s", *used > 1 ? "," : "", key, value ? "true" : "false");
-    if (n < 0 || (size_t)n >= cap - *used) return -1;
-    *used += (size_t)n;
-    return 0;
-}
-/* The owner equaliser and boost as flat copy keys (eq_preset, eq_bass..eq_treble, boost_db). */
-static int settings_eq_add(char *b, size_t cap, size_t *used, const struct le_audio_state *a)
-{
-    static const char *const keys[LE_EQ_BANDS] = {"eq_bass", "eq_low_mid", "eq_high_mid", "eq_treble"};
-    static const int flat[LE_EQ_BANDS] = {0, 0, 0, 0};
-    const int *h = le_eq_valid_halves(a->eq_halves) ? a->eq_halves : flat;
-    const char *preset = le_eq_canonical_preset(a->eq_preset[0] ? a->eq_preset : "flat", h);
-    char v[16];
-    int i, n;
-    if (!preset) preset = le_eq_is_flat(h) ? "flat" : "custom";
-    if (settings_text_add(b, cap, used, "eq_preset", preset)) return -1;
-    for (i = 0; i < LE_EQ_BANDS; i++) {
-        if (le_eq_format_db(v, sizeof v, h[i], 0) < 0) return -1;
-        n = snprintf(b + *used, cap - *used, ",\"%s\":%s", keys[i], v);
-        if (n < 0 || (size_t)n >= cap - *used) return -1;
-        *used += (size_t)n;
-    }
-    return settings_int_add(b, cap, used, "boost_db", le_boost_valid(a->boost_db) ? a->boost_db : 0);
-}
-/* Sender: the values this device holds for the chosen groups, as a flat JSON object ("{}" when none). Returns the length, or -1. */
-static int settings_copy_body(struct api_context *c, unsigned groups, char *b, size_t cap)
-{
-    struct le_audio_state a;
-    struct le_led_state l;
-    struct le_wake_word_state w;
-    size_t used = 1;
-    if (cap < 4) return -1;
-    b[0] = '{';
-    b[1] = 0;
-    if (groups & LE_SETTINGS_VOICE) {
-        if (le_get_wake_word_state(c->backend, &w)
-            || settings_text_add(b, cap, &used, "wake_word", w.wake_word)
-            || settings_int_add(b, cap, &used, "wake_sensitivity", w.sensitivity))
-            return -1;
-    }
-    if (groups & LE_SETTINGS_AUDIO) {
-        if (le_get_audio_state(c->backend, &a)
-            || settings_int_add(b, cap, &used, "volume", a.volume)
-            || settings_int_add(b, cap, &used, "microphone_gain", a.microphone_gain)
-            || settings_eq_add(b, cap, &used, &a))
-            return -1;
-    }
-    if ((groups & LE_SETTINGS_HA) && c->home_assistant_url[0]
-        && settings_text_add(b, cap, &used, "home_assistant_url", c->home_assistant_url))
-        return -1;
-    if (groups & LE_SETTINGS_LED) {
-        if (le_get_led_state(c->backend, &l)
-            || settings_int_add(b, cap, &used, "led_brightness", l.current.brightness)
-            || settings_bool_add(b, cap, &used, "led_visualizer_enabled", l.visualizer_enabled)
-            || settings_int_add(b, cap, &used, "button_action_brightness", c->button_action_brightness)
-            || settings_int_add(b, cap, &used, "button_mute_brightness", c->button_mute_brightness))
-            return -1;
-    }
-    if (used + 2 > cap) return -1;
-    b[used] = '}';
-    b[used + 1] = 0;
-    return (int)used + 1;
-}
-/* Receiver: every member is checked before anything is applied. Keys outside the copy list are ignored; a bad value for a listed key refuses the whole packet. */
-static int settings_parse(const char *body, size_t blen, struct settings_copy *s)
-{
-    struct json_member m[LE_SETTINGS_KEYS_MAX];
-    size_t count = 0, i, k;
-    char key[LE_SETTINGS_KEY_MAX];
-    memset(s, 0, sizeof *s);
-    if (json_object_members(body, blen, m, LE_SETTINGS_KEYS_MAX, &count) < 0) return -1;
-    for (i = 0; i < count; i++) {
-        const char *v = m[i].value;
-        size_t vl = m[i].value_len;
-        if (m[i].name_len >= sizeof key) continue;
-        memcpy(key, m[i].name, m[i].name_len);
-        key[m[i].name_len] = 0;
-        if (!le_settings_key_group(key)) continue;
-        if (!strcmp(key, "wake_word")) {
-            if (json_string_span(v, vl, s->wake, sizeof s->wake) < 1 || !s->wake[0]) return -1;
-            s->has_wake = 1;
-            continue;
-        }
-        if (!strcmp(key, "home_assistant_url")) {
-            if (json_string_span(v, vl, s->ha, sizeof s->ha) < 1 || !home_assistant_url_valid(s->ha)) return -1;
-            s->has_ha = 1;
-            continue;
-        }
-        if (!strcmp(key, "led_visualizer_enabled")) {
-            if (json_bool_span(v, vl, &s->vis) < 1) return -1;
-            s->has_vis = 1;
-            continue;
-        }
-        {
-            int eq = eq_flat_member(m[i].name, m[i].name_len, v, vl, &s->eq);
-            if (eq < 0) return -1;
-            if (eq > 0) continue;
-        }
-        for (k = 0; k < I_COUNT && strcmp(key, settings_ints[k].key); k++) ;
-        if (k == I_COUNT || json_int_span(v, vl, &s->v[k]) < 1) return -1;
-        if (settings_ints[k].valid ? !settings_ints[k].valid(s->v[k]) : (s->v[k] < settings_ints[k].lo || s->v[k] > settings_ints[k].hi)) return -1;
-        s->has[k] = 1;
-    }
-    return 0;
-}
-static int settings_ok(int rc) { return rc == LE_NOT_SUPPORTED ? LE_OK : rc; }
-static int settings_apply(struct api_context *c, const struct settings_copy *s)
-{
-    int rc = LE_OK;
-    if (s->has_wake && (rc = settings_ok(le_set_wake_word(c->backend, s->wake)))) return rc;
-    if (s->has[I_WAKE_SENS] && (rc = settings_ok(le_set_wake_word_sensitivity(c->backend, s->v[I_WAKE_SENS])))) return rc;
-    if (s->has[I_VOLUME] && (rc = settings_ok(le_set_volume(c->backend, s->v[I_VOLUME])))) return rc;
-    if (s->has[I_GAIN] && (rc = settings_ok(le_set_microphone_gain(c->backend, s->v[I_GAIN])))) return rc;
-    if (s->has[I_LED] && (rc = settings_ok(le_set_led_brightness(c->backend, s->v[I_LED])))) return rc;
-    if (s->has_vis && (rc = settings_ok(le_set_led_visualizer_enabled(c->backend, s->vis)))) return rc;
-    if (eq_request_any(&s->eq) && (rc = settings_ok(eq_request_apply(c, &s->eq)))) return rc;
-    if (s->has[I_ACTION_BRIGHT]) c->button_action_brightness = s->v[I_ACTION_BRIGHT];
-    if (s->has[I_MUTE_BRIGHT]) c->button_mute_brightness = s->v[I_MUTE_BRIGHT];
-    if (s->has_ha) snprintf(c->home_assistant_url, sizeof c->home_assistant_url, "%s", s->ha);
-    return persist_configuration(c);
-}
-/* Member side: a sealed "settings-copy" packet, verified, validated and applied once. */
-static void peer_settings(struct api_context *c, const struct api_request *q, struct api_response *r)
-{
-    const char *body = NULL;
-    size_t blen = 0;
-    struct settings_copy s;
-    int rc;
-    peer_key_ready(c);
-    if (!c->peer_key.set) {
-        out(r, 409, "{\"ok\":false,\"data\":null,\"error\":{\"code\":\"not_paired\",\"message\":\"This device is not paired with other devices\"}}");
-        return;
-    }
-    if (le_peer_open(&c->peer_key, &c->peer_replay, (long long)time(NULL), LE_GROUP_COMMAND_WINDOW_S, LE_SETTINGS_COPY_TYPE, q->body, q->body_len, &body, &blen) != LE_PEER_OK) {
-        api_log(c, "warning", "Refused a settings copy that did not verify");
-        out(r, 401, "{\"ok\":false,\"data\":null,\"error\":{\"code\":\"not_verified\",\"message\":\"The settings copy did not verify with this device's key\"}}");
-        return;
-    }
-    if (settings_parse(body, blen, &s)) {
-        err(r, 400, LE_INVALID, "The settings copy holds a value this device does not accept");
-        return;
-    }
-    rc = settings_apply(c, &s);
-    if (rc) {
-        err(r, rc == LE_INVALID ? 400 : 503, rc, "The settings could not be applied");
-        return;
-    }
-    api_log(c, "info", "Settings copied from a paired device");
-    ok(r, "{\"applied\":true}");
-}
-/* Owner side: POST /api/v1/network/settings/copy {"address","port","voice","audio","ha","led"}. */
-static void settings_copy_json(struct api_context *c, const struct api_request *q, struct api_response *r)
-{
-    static const char *names[] = {"voice", "audio", "ha", "led"};
-    char address[32], body[LE_SETTINGS_BODY_MAX], packet[LE_PEER_HEADER_MAX + LE_SETTINGS_BODY_MAX + 16], reply[1024], nonce[LE_PEER_NONCE_HEX + 1], list[32], data[256];
-    struct in_addr a;
-    int port = 0, flag = 0, status = 0, wire = 0, applied_here = 0, n;
-    unsigned groups = LE_SETTINGS_NONE;
-    size_t i, used = 0;
-    const char *result = "unreachable";
-    peer_key_ready(c);
-    if (!c->peer_key.set) {
-        err(r, 409, LE_BUSY, "Pair this device with the other device before copying settings");
-        return;
-    }
-    if (json_get_string(q->body, "address", address, sizeof address) < 1 || inet_pton(AF_INET, address, &a) != 1 || json_get_int(q->body, "port", &port) < 1 || port < 1 || port > 65535) {
-        err(r, 400, LE_INVALID, "A device needs an IPv4 address and a port");
-        return;
-    }
-    for (i = 0; i < sizeof names / sizeof names[0]; i++) {
-        int rc = json_get_bool(q->body, names[i], &flag);
-        if (rc < 0) {
-            err(r, 400, LE_INVALID, "Each settings group must be true or false");
-            return;
-        }
-        if (rc == 1 && flag) groups |= le_settings_group_from_name(names[i]);
-    }
-    if (!groups) {
-        err(r, 400, LE_INVALID, "Choose at least one settings group");
-        return;
-    }
-    if (own_ipv4(address) && port == c->http_port) {
-        err(r, 400, LE_INVALID, "Choose another device; this device already has these settings");
-        return;
-    }
-    if (settings_copy_body(c, groups, body, sizeof body) < 0) {
-        err(r, 503, LE_IO, "The settings could not be read");
-        return;
-    }
-    if (!strcmp(body, "{}")) {
-        err(r, 409, LE_INVALID, "The chosen groups have no settings to copy");
-        return;
-    }
-    if (le_peer_nonce(nonce) || (wire = le_peer_seal(&c->peer_key, LE_SETTINGS_COPY_TYPE, (long long)time(NULL), nonce, body, strlen(body), packet, sizeof packet)) <= 0) {
-        err(r, 503, LE_IO, "The settings copy could not be sent");
-        return;
-    }
-    if (!le_peer_post(address, (unsigned)port, "/api/v1/peer/settings", packet, (size_t)wire, LE_SETTINGS_FANOUT_MS, &status, reply, sizeof reply)) {
-        if (status == 200 && json_get_bool(reply, "applied", &applied_here) > 0 && applied_here) result = "applied";
-        else if (status == 401 || status == 404 || status == 409) result = "unpaired";
-        else result = "failed";
-    }
-    list[0] = 0;
-    for (i = 0; i < sizeof names / sizeof names[0]; i++) {
-        if (!(groups & le_settings_group_from_name(names[i]))) continue;
-        n = snprintf(list + used, sizeof list - used, "%s%s", used ? "," : "", names[i]);
-        if (n < 0 || (size_t)n >= sizeof list - used) break;
-        used += (size_t)n;
-    }
-    api_log(c, "info", "Settings copy sent to a paired device");
-    n = snprintf(data, sizeof data, "{\"result\":\"%s\",\"groups\":\"%s\",\"address\":\"%s\",\"port\":%d}", result, list, address, port);
-    if (n < 0 || (size_t)n >= sizeof data) {
-        err(r, 503, LE_IO, "The settings copy could not be reported");
-        return;
-    }
-    ok(r, data);
-}
-/* Broadcast (#412, first slice). The owner speaks a short text on every paired device, or on one chosen device, as a signed "announcement" packet (peer_announce.h). A member speaks it once the packet verifies; the text is the only thing it takes from the packet. */
-#define LE_BROADCAST_FANOUT_MS 3000
-#define LE_BROADCAST_TEXT_BYTES 512
-#define LE_BROADCAST_DATA_BYTES 8192
-/* This device's own announcement path, with the same result words as a remote device. */
-static const char *announce_here(struct api_context *c, const char *text)
-{
-    int rc = le_announce(c->backend, text);
-    return rc == LE_OK ? "applied" : rc == LE_NOT_SUPPORTED ? "not_supported" : "failed";
-}
-/* One signed announcement to one remote device. Returns applied, not_supported, unpaired, failed or unreachable. */
-static const char *announce_to(struct api_context *c, const char *address, unsigned port, const char *text, long long deadline)
-{
-    char packet[LE_PEER_HEADER_MAX + LE_ANNOUNCE_TEXT_MAX + 16], reply[512], nonce[LE_PEER_NONCE_HEX + 1];
-    int status = 0, wire = 0, spoken = 0;
-    long long left;
-    if (own_ipv4(address) && port == (unsigned)c->http_port) return announce_here(c, text);
-    left = deadline - group_now_ms();
-    if (left <= 0 || le_peer_nonce(nonce) || (wire = le_peer_seal(&c->peer_key, LE_ANNOUNCE_TYPE, (long long)time(NULL), nonce, text, strlen(text), packet, sizeof packet)) <= 0) return "unreachable";
-    if (le_peer_post(address, port, "/api/v1/peer/announce", packet, (size_t)wire, (int)left, &status, reply, sizeof reply)) return "unreachable";
-    if (status == 200 && json_get_bool(reply, "spoken", &spoken) > 0 && spoken) return "applied";
-    if (status == 501) return "not_supported";
-    if (status == 401 || status == 404 || status == 409) return "unpaired";
-    return "failed";
-}
-/* Member side: a sealed "announcement" packet, verified and spoken once. */
-static void peer_announce(struct api_context *c, const struct api_request *q, struct api_response *r)
-{
-    const char *body = NULL;
-    size_t blen = 0;
-    char text[LE_ANNOUNCE_TEXT_MAX + 1];
-    int rc;
-    peer_key_ready(c);
-    if (!c->peer_key.set) {
-        out(r, 409, "{\"ok\":false,\"data\":null,\"error\":{\"code\":\"not_paired\",\"message\":\"This device is not paired with other devices\"}}");
-        return;
-    }
-    if (le_peer_open(&c->peer_key, &c->peer_replay, (long long)time(NULL), LE_GROUP_COMMAND_WINDOW_S, LE_ANNOUNCE_TYPE, q->body, q->body_len, &body, &blen) != LE_PEER_OK) {
-        api_log(c, "warning", "Refused an announcement that did not verify");
-        out(r, 401, "{\"ok\":false,\"data\":null,\"error\":{\"code\":\"not_verified\",\"message\":\"The announcement did not verify with this device's key\"}}");
-        return;
-    }
-    if (!le_announce_body_valid(body, blen)) {
-        err(r, 400, LE_INVALID, "The announcement text is not valid");
-        return;
-    }
-    memcpy(text, body, blen);
-    text[blen] = 0;
-    rc = le_announce(c->backend, text);
-    if (rc) {
-        err(r, rc == LE_NOT_SUPPORTED ? 501 : 503, rc, "This device could not speak the announcement");
-        return;
-    }
-    api_log(c, "info", "Announcement from a paired device spoken");
-    ok(r, "{\"spoken\":true}");
-}
-/* Owner side: POST /api/v1/network/broadcast {"text", "address"?, "port"?}. With an address the text goes to that one device. Without one it goes to every paired device found on the LAN and is spoken here too. Devices of another house, and devices that are off, are skipped or reported. */
-static void broadcast_json(struct api_context *c, const struct api_request *q, struct api_response *r)
-{
-    char text[LE_BROADCAST_TEXT_BYTES], address[32], data[LE_BROADCAST_DATA_BYTES], name[160];
-    struct sockaddr_in dest;
-    struct le_peer list[LE_PEERS_MAX];
-    int self[LE_PEERS_MAX], trust[LE_PEERS_MAX], truncated = 0, have_dest, have_address, port = 0, cnt, n, sent = 0, applied = 0, skipped = 0;
-    size_t i, used = 0;
-    long long deadline;
-    const char *result;
-    struct in_addr a;
-    peer_key_ready(c);
-    if (!c->peer_key.set) {
-        err(r, 409, LE_BUSY, "Pair this device with the others before sending announcements");
-        return;
-    }
-    if (json_get_string(q->body, "text", text, sizeof text) < 1 || !le_announce_body_valid(text, strlen(text))) {
-        err(r, 400, LE_INVALID, "Announcement text must be 1 to 240 characters with no control characters");
-        return;
-    }
-    have_address = json_get_string(q->body, "address", address, sizeof address);
-    if (have_address < 0) {
-        err(r, 400, LE_INVALID, "The address is not valid");
-        return;
-    }
-    deadline = group_now_ms();
-    if (deadline < 0) {
-        err(r, 503, LE_IO, "The announcement could not be sent");
-        return;
-    }
-    deadline += LE_BROADCAST_FANOUT_MS;
-    if (have_address > 0) {
-        if (inet_pton(AF_INET, address, &a) != 1 || json_get_int(q->body, "port", &port) < 1 || port < 1 || port > 65535) {
-            err(r, 400, LE_INVALID, "A device needs an IPv4 address and a port");
-            return;
-        }
-        result = announce_to(c, address, (unsigned)port, text, deadline);
-        sent = 1;
-        applied = !strcmp(result, "applied");
-        n = snprintf(data, sizeof data, "{\"text_length\":%zu,\"this_device\":\"not_included\",\"devices\":[{\"address\":\"%s\",\"port\":%d,\"result\":\"%s\"}],\"sent\":%d,\"applied\":%d,\"skipped\":0,\"truncated\":false}", strlen(text), address, port, result, sent, applied);
-    } else {
-        have_dest = peers_destination(&dest);
-        cnt = le_peers_browse(have_dest ? &dest : NULL, LE_PEERS_BROWSE_MS, list, LE_PEERS_MAX, &truncated);
-        if (cnt < 0) {
-            err(r, 503, LE_IO, "The local network could not be searched");
-            return;
-        }
-        for (i = 0; i < (size_t)cnt; i++) self[i] = peer_is_self(c, &list[i]);
-        le_peer_verify_all(&c->peer_key, list, (size_t)cnt, self, LE_PEER_VERIFY_MS, trust);
-        result = announce_here(c, text);
-        n = snprintf(data, sizeof data, "{\"text_length\":%zu,\"this_device\":\"%s\",\"devices\":[", strlen(text), result);
-        if (n < 0 || (size_t)n >= sizeof data) goto overflow;
-        used = (size_t)n;
-        for (i = 0; i < (size_t)cnt; i++) {
-            if (self[i]) continue;
-            if (trust[i] != LE_PEER_TRUST_PAIRED) { skipped++; continue; }
-            result = announce_to(c, list[i].address, list[i].port, text, deadline);
-            sent++;
-            if (!strcmp(result, "applied")) applied++;
-            json_escape(name, sizeof name, list[i].name);
-            n = snprintf(data + used, sizeof data - used, "%s{\"name\":\"%s\",\"address\":\"%s\",\"port\":%u,\"result\":\"%s\"}", sent > 1 ? "," : "", name, list[i].address, list[i].port, result);
-            if (n < 0 || (size_t)n >= sizeof data - used) goto overflow;
-            used += (size_t)n;
-        }
-        n = snprintf(data + used, sizeof data - used, "],\"sent\":%d,\"applied\":%d,\"skipped\":%d,\"truncated\":%s}", sent, applied, skipped, truncated ? "true" : "false");
-    }
-    if (n < 0 || (size_t)n >= sizeof data) goto overflow;
-    api_log(c, "info", "Announcement sent to paired devices");
-    ok(r, data);
-    return;
-overflow:
-    err(r, 503, LE_IO, "The announcement could not be reported");
-}
 static int read_central_logs(char lines[LE_MAX_LOGS][LE_LOGD_MSG_MAX],size_t*count){FILE*f;char line[LE_LOGD_MSG_MAX],ordered[LE_MAX_LOGS][LE_LOGD_MSG_MAX];size_t next=0,total=0;if(!count)return 0;*count=0;f=fopen(LE_LOGD_FILE,"r");if(!f)return 0;while(fgets(line,sizeof(line),f)){size_t n=strlen(line);if(n&&line[n-1]=='\n')line[n-1]=0;memcpy(lines[next%LE_MAX_LOGS],line,sizeof(lines[0]));next++;if(total<LE_MAX_LOGS)total++;}fclose(f);if(total){size_t i,first=next-total;for(i=0;i<total;i++){memcpy(ordered[i],lines[(first+i)%LE_MAX_LOGS],sizeof(ordered[i]));}for(i=0;i<total;i++)memcpy(lines[i],ordered[i],sizeof(lines[i]));*count=total;}return *count>0;}
 static void logs_json(struct api_context*c,struct api_response*r){char central[LE_MAX_LOGS][LE_LOGD_MSG_MAX],message[256],escaped[512],level[16],service[32];size_t central_count=0,first,i,n=0;int timestamp,boot_seconds;int from_central=read_central_logs(central,&central_count);n+=(size_t)snprintf(r->body+n,sizeof(r->body)-n,"{\"ok\":true,\"data\":{\"entries\":[");if(from_central){for(i=0;i<central_count&&n<sizeof(r->body)-500;i++){timestamp=0;boot_seconds=0;level[0]=0;service[0]=0;message[0]=0;json_get_int(central[i],"ts",&timestamp);json_get_int(central[i],"boot_seconds",&boot_seconds);json_get_string(central[i],"level",level,sizeof(level));json_get_string(central[i],"service",service,sizeof(service));json_get_string(central[i],"msg",message,sizeof(message));if(service[0]&&strncmp(message,service,strlen(service))){char prefixed[256];snprintf(prefixed,sizeof(prefixed),"%s: %s",service,message);strncpy(message,prefixed,sizeof(message)-1);message[sizeof(message)-1]=0;}json_escape(escaped,sizeof(escaped),message);n+=(size_t)snprintf(r->body+n,sizeof(r->body)-n,"%s{\"timestamp\":%d,\"boot_seconds\":%d,\"level\":\"%s\",\"message\":\"%s\"}",i?",":"",timestamp,boot_seconds,level[0]?level:"INFO",escaped);}}else{first=c->log_next-c->log_count;for(i=0;i<c->log_count&&n<sizeof(r->body)-500;i++)n+=(size_t)snprintf(r->body+n,sizeof(r->body)-n,"%s%s",i?",":"",c->logs[(first+i)%LE_MAX_LOGS]);}n+=(size_t)snprintf(r->body+n,sizeof(r->body)-n,"],\"source\":\"%s\",\"bounded\":true,\"capacity\":%d},\"error\":null}",from_central?"central-file":"web-memory",LE_MAX_LOGS);r->status=200;strcpy(r->type,"application/json; charset=utf-8");r->length=n;}
 static void logs_stream_json(struct api_context*c,struct api_response*r){const char*prefix="event: logs\ndata: ",*suffix="\n\n";size_t prefix_len=strlen(prefix),suffix_len=strlen(suffix),n;logs_json(c,r);if(r->status!=200)return;if(r->length>sizeof(r->body)-prefix_len-suffix_len-1){err(r,503,LE_IO,"Log stream is too large");return;}n=r->length;memmove(r->body+prefix_len,r->body,n);memcpy(r->body,prefix,prefix_len);memcpy(r->body+prefix_len+n,suffix,suffix_len);r->length=prefix_len+n+suffix_len;r->body[r->length]=0;strcpy(r->type,"text/event-stream; charset=utf-8");}
@@ -2882,7 +2425,7 @@ static void voice_clips_clear_route(struct api_response*r){
     ok(r, data);
 }
 
-void api_handle(struct api_context*c,const struct api_request*q,struct api_response*r){const char*p=q->path;int rc=LE_OK,v;if(!security(c,q,r))return;if(!strcmp(p,"/api/v1/setup/vendor-import-force-next-boot")){if(changing(q->method)&&q->body_len&&!body_ok(q,r))return;setup_force_next_boot(c,q,r);return;}if((!strcmp(p,"/api/v1/buttons")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/privacy")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/integrations")&&strcmp(q->method,"GET"))||(!strcmp(p,"/api/v1/light")&&strcmp(q->method,"GET"))||(!strncmp(p,"/api/v1/integrations/",21)&&strncmp(p,"/api/v1/integrations/radio",26)&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/integrations/radio/play")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/integrations/radio/stop")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/integrations/radio")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/storage/usb/play")&&strcmp(q->method,"POST"))||(!strncmp(p,"/api/v1/storage/usb",19)&&(p[19]==0||p[19]=='?')&&strcmp(q->method,"GET"))||(!strcmp(p,"/api/v1/audio/sample")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/audio/noise")&&strcmp(q->method,"POST")&&strcmp(q->method,"DELETE"))){method_not_allowed(r);return;}if((!strcmp(p,"/api/v1/alarms")&&strcmp(q->method,"GET")&&strcmp(q->method,"POST"))||(!strncmp(p,"/api/v1/alarms/",15)&&strcmp(p,"/api/v1/alarms/snooze")&&strcmp(p,"/api/v1/alarms/sunrise")&&strcmp(q->method,"DELETE"))||(!strcmp(p,"/api/v1/alarms/snooze")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/alarms/sunrise")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))){method_not_allowed(r);return;}if((!strcmp(p,"/api/v1/timers")&&(strcmp(q->method,"GET")&&strcmp(q->method,"POST")))||(!strcmp(p,"/api/v1/timers/dismiss")&&strcmp(q->method,"POST"))||(!strncmp(p,"/api/v1/timers/",15)&&strcmp(p,"/api/v1/timers/dismiss")&&strcmp(q->method,"DELETE"))){method_not_allowed(r);return;}if(changing(q->method)&&q->body_len&&!peer_command_path(q)&&!body_ok(q,r))return;if(!strcmp(p,"/api/v1/auth/bootstrap")&&!strcmp(q->method,"POST")){auth_bootstrap_json(c,q,r);return;}if(!strcmp(p,"/api/v1/auth/login")&&!strcmp(q->method,"POST")){auth_login_json(c,q,r);return;}if(!strcmp(p,"/api/v1/auth/users")&& !strcmp(q->method,"GET")){auth_users_json(c,r);return;}if(!strcmp(p,"/api/v1/auth/users")&& !strcmp(q->method,"POST")){auth_add_user_json(c,q,r);return;}if(!strncmp(p,"/api/v1/auth/users/",strlen("/api/v1/auth/users/"))&& !strcmp(q->method,"DELETE")){auth_remove_user_json(c,q,r);return;}if((!strcmp(p,"/api/v1/auth/users")||!strncmp(p,"/api/v1/auth/users/",strlen("/api/v1/auth/users/")))&&strcmp(q->method,"GET")&&strcmp(q->method,"POST")&&strcmp(q->method,"DELETE")){method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/auth")&&!strcmp(q->method,"GET")){auth_current_json(c,q,r);return;}if(!strcmp(p,"/api/v1/auth/logout")&&!strcmp(q->method,"POST")){if(!strncmp(q->authorization,"Bearer ",7)){le_auth_logout(&c->auth,q->authorization+7);if(persist_auth_sessions(c)&&(le_auth_save_persisted_sessions(&c->auth,c->sessions_path)!=0)){err(r,503,LE_IO,"The session could not be saved after logout");return;}}ok(r,"{\"logged_out\":true}");return;}
+void api_handle(struct api_context*c,const struct api_request*q,struct api_response*r){const char*p=q->path;int rc=LE_OK,v;if(!security(c,q,r))return;if(!strcmp(p,"/api/v1/setup/vendor-import-force-next-boot")){if(changing(q->method)&&q->body_len&&!body_ok(q,r))return;setup_force_next_boot(c,q,r);return;}if((!strcmp(p,"/api/v1/buttons")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/privacy")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/integrations")&&strcmp(q->method,"GET"))||(!strcmp(p,"/api/v1/light")&&strcmp(q->method,"GET"))||(!strncmp(p,"/api/v1/integrations/",21)&&strncmp(p,"/api/v1/integrations/radio",26)&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/integrations/radio/play")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/integrations/radio/stop")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/integrations/radio")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/storage/usb/play")&&strcmp(q->method,"POST"))||(!strncmp(p,"/api/v1/storage/usb",19)&&(p[19]==0||p[19]=='?')&&strcmp(q->method,"GET"))||(!strcmp(p,"/api/v1/audio/sample")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/audio/noise")&&strcmp(q->method,"POST")&&strcmp(q->method,"DELETE"))){method_not_allowed(r);return;}if((!strcmp(p,"/api/v1/alarms")&&strcmp(q->method,"GET")&&strcmp(q->method,"POST"))||(!strncmp(p,"/api/v1/alarms/",15)&&strcmp(p,"/api/v1/alarms/snooze")&&strcmp(p,"/api/v1/alarms/sunrise")&&strcmp(q->method,"DELETE"))||(!strcmp(p,"/api/v1/alarms/snooze")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/alarms/sunrise")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))){method_not_allowed(r);return;}if((!strcmp(p,"/api/v1/timers")&&(strcmp(q->method,"GET")&&strcmp(q->method,"POST")))||(!strcmp(p,"/api/v1/timers/dismiss")&&strcmp(q->method,"POST"))||(!strncmp(p,"/api/v1/timers/",15)&&strcmp(p,"/api/v1/timers/dismiss")&&strcmp(q->method,"DELETE"))){method_not_allowed(r);return;}if(changing(q->method)&&q->body_len&&!body_ok(q,r))return;if(!strcmp(p,"/api/v1/auth/bootstrap")&&!strcmp(q->method,"POST")){auth_bootstrap_json(c,q,r);return;}if(!strcmp(p,"/api/v1/auth/login")&&!strcmp(q->method,"POST")){auth_login_json(c,q,r);return;}if(!strcmp(p,"/api/v1/auth/users")&& !strcmp(q->method,"GET")){auth_users_json(c,r);return;}if(!strcmp(p,"/api/v1/auth/users")&& !strcmp(q->method,"POST")){auth_add_user_json(c,q,r);return;}if(!strncmp(p,"/api/v1/auth/users/",strlen("/api/v1/auth/users/"))&& !strcmp(q->method,"DELETE")){auth_remove_user_json(c,q,r);return;}if((!strcmp(p,"/api/v1/auth/users")||!strncmp(p,"/api/v1/auth/users/",strlen("/api/v1/auth/users/")))&&strcmp(q->method,"GET")&&strcmp(q->method,"POST")&&strcmp(q->method,"DELETE")){method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/auth")&&!strcmp(q->method,"GET")){auth_current_json(c,q,r);return;}if(!strcmp(p,"/api/v1/auth/logout")&&!strcmp(q->method,"POST")){if(!strncmp(q->authorization,"Bearer ",7)){le_auth_logout(&c->auth,q->authorization+7);if(persist_auth_sessions(c)&&(le_auth_save_persisted_sessions(&c->auth,c->sessions_path)!=0)){err(r,503,LE_IO,"The session could not be saved after logout");return;}}ok(r,"{\"logged_out\":true}");return;}
  if(!strcmp(p,"/api/v1/config/export")&&!strcmp(q->method,"GET")){char config[4096];rc=configuration_json(c,config,sizeof(config));if(rc)err(r,501,rc,"Configuration export is unavailable for this backend");else ok(r,config);return;}if(!strcmp(p,"/api/v1/config/import")&&!strcmp(q->method,"POST")){rc=import_configuration(c,q->body,q->body_len);if(rc)err(r,rc==LE_INVALID?400:501,rc,rc==LE_INVALID?"Configuration file is invalid or incomplete":"Configuration restore is unavailable for this backend");else{api_log(c,"warning","Configuration restored from uploaded JSON");ok(r,"{\"restored\":true,\"schema_version\":1}");}return;}
  if((!strcmp(p,"/api/v1")||!strcmp(p,"/api/v1/"))&&!strcmp(q->method,"GET")){ok(r,"{\"name\":\"LibreEcho API\",\"version\":\"v1\",\"status\":\"/api/v1/status\",\"playback\":\"/api/v1/playback\",\"openapi\":\"/openapi.json\",\"swagger\":\"/swagger.html\"}");return;}if(!strcmp(p,"/api/v1/status")&&!strcmp(q->method,"GET")){status_json(c,r);return;}if(!strcmp(p,"/api/v1/playback")){if(!strcmp(q->method,"GET")){playback_json(c,r);return;}method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/playback/transport")){if(!strcmp(q->method,"POST")){playback_transport(c,q,r);return;}method_not_allowed(r);return;}if(sounds_handle(c,q,r))return;if(!strcmp(p,"/api/v1/timers")&&!strcmp(q->method,"GET")){timers_json(c,r);return;}if(!strcmp(p,"/api/v1/timers")&&!strcmp(q->method,"POST")){int seconds_result,label_result;long long seconds=0;char label[48]="";unsigned id=0;if(json_duplicate_key(q->body,q->body_len,"seconds")||json_duplicate_key(q->body,q->body_len,"label")){err(r,400,LE_INVALID,"Timer fields must not be duplicated");return;}if((seconds_result=json_get_int64_top_level(q->body,"seconds",&seconds))!=1||seconds<LE_TIMER_MIN_SECONDS||seconds>LE_TIMER_MAX_SECONDS){err(r,400,LE_INVALID,"Seconds is required or out of range");return;}label_result=json_get_string_top_level(q->body,"label",label,sizeof(label));if(label_result<0||!valid_utf8(label,strlen(label))){err(r,400,LE_INVALID,"Timer label is invalid or too long");return;}rc=le_add_timer(c->backend,seconds,label,&id);if(rc==LE_INVALID){err(r,400,LE_INVALID,"Timer length is out of range");return;}if(rc==LE_BUSY){err(r,409,LE_BUSY,"Timer capacity is full");return;}if(rc!=LE_OK){err(r,503,rc,"Timer service is unavailable");return;}out(r,201,"{\"ok\":true,\"data\":{\"id\":%u},\"error\":null}",id);return;}if(!strcmp(p,"/api/v1/timers/dismiss")&&!strcmp(q->method,"POST")){int stopped=0;rc=le_dismiss_timers(c->backend,&stopped);if(rc!=LE_OK){err(r,503,rc,"Timer service is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"dismissed\":%d},\"error\":null}",stopped);return;}if(!strncmp(p,"/api/v1/timers/",15)&&!strcmp(q->method,"DELETE")){unsigned id;if(!timer_id_from_path(p,&id)){err(r,404,LE_INVALID,"Timer was not found");return;}rc=le_cancel_timer(c->backend,id);if(rc==LE_INVALID){err(r,404,LE_INVALID,"Timer was not found");return;}if(rc!=LE_OK){err(r,503,rc,"Timer service is unavailable");return;}ok(r,"{\"cancelled\":true}");return;}if(!strcmp(p,"/api/v1/reminders")&&!strcmp(q->method,"POST")){reminder_create_json(c,q,r);return;}if(!strcmp(p,"/api/v1/reminders")){method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/alarms")&&!strcmp(q->method,"GET")){alarms_json(c,r);return;}if(!strcmp(p,"/api/v1/alarms")&&!strcmp(q->method,"POST")){alarm_create_json(c,q,r);return;}if(!strcmp(p,"/api/v1/alarms/sunrise")&&!strcmp(q->method,"GET")){int lead=0;rc=le_get_alarm_sunrise(c->backend,&lead);if(rc!=LE_OK){err(r,503,rc,"Alarm service is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"lead_minutes\":%d},\"error\":null}",lead);return;}if(!strcmp(p,"/api/v1/alarms/sunrise")&&!strcmp(q->method,"PUT")){long long lead=0;if(json_duplicate_key(q->body,q->body_len,"lead_minutes")||json_get_int64_top_level(q->body,"lead_minutes",&lead)!=1||(lead!=0&&(lead<5||lead>30))){err(r,400,LE_INVALID,"lead_minutes must be 0 (off) or from 5 to 30");return;}rc=le_set_alarm_sunrise(c->backend,(int)lead);if(rc==LE_INVALID){err(r,400,LE_INVALID,"lead_minutes must be 0 (off) or from 5 to 30");return;}if(rc!=LE_OK){err(r,503,rc,"Alarm service is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"lead_minutes\":%d},\"error\":null}",(int)lead);return;}if(!strcmp(p,"/api/v1/alarms/snooze")&&!strcmp(q->method,"POST")){int snoozed=0;rc=le_snooze_timers(c->backend,&snoozed);if(rc!=LE_OK){err(r,503,rc,"Timer service is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"snoozed\":%d},\"error\":null}",snoozed);return;}if(!strncmp(p,"/api/v1/alarms/",15)&&!strcmp(q->method,"DELETE")){alarm_cancel_json(c,p,r);return;}if(!strcmp(p,"/api/v1/device")&&!strcmp(q->method,"GET")){device_json(c,r);return;}if(!strcmp(p,"/api/v1/ui/preferences")){if(!strcmp(q->method,"GET")){out(r,200,"{\"ok\":true,\"data\":{\"ui_theme\":\"%s\",\"color_mode\":\"%s\"},\"error\":null}",c->ui_theme,c->color_mode);return;}if(!strcmp(q->method,"PUT")){struct json_member m[4];size_t count=0,k;char theme[16],mode[16],old_theme[sizeof(c->ui_theme)],old_mode[sizeof(c->color_mode)];int tf,mf;if(json_object_members(q->body,q->body_len,m,4,&count)||!count){err(r,400,LE_INVALID,"Send ui_theme and/or color_mode");return;}for(k=0;k<count;k++)if(!member_is(&m[k],"ui_theme")&&!member_is(&m[k],"color_mode")){err(r,400,LE_INVALID,"Only ui_theme and color_mode can be set");return;}if(json_duplicate_key(q->body,q->body_len,"ui_theme")||json_duplicate_key(q->body,q->body_len,"color_mode")){err(r,400,LE_INVALID,"Duplicate preference");return;}tf=json_get_string_top_level(q->body,"ui_theme",theme,sizeof(theme));mf=json_get_string_top_level(q->body,"color_mode",mode,sizeof(mode));if(tf<0||mf<0||(tf>0&&!ui_theme_valid(theme))||(mf>0&&mode[0]&&!color_mode_valid(mode))){err(r,400,LE_INVALID,"ui_theme must be classic or setup and color_mode dark, light or empty");return;}strcpy(old_theme,c->ui_theme);strcpy(old_mode,c->color_mode);if(tf>0)strcpy(c->ui_theme,theme);if(mf>0)strcpy(c->color_mode,mode);if(persist_configuration(c)){strcpy(c->ui_theme,old_theme);strcpy(c->color_mode,old_mode);err(r,500,LE_IO,"Appearance could not be saved");return;}out(r,200,"{\"ok\":true,\"data\":{\"ui_theme\":\"%s\",\"color_mode\":\"%s\"},\"error\":null}",c->ui_theme,c->color_mode);return;}method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/local-services")){if(!strcmp(q->method,"GET")){local_services_json(r);return;}if(!strcmp(q->method,"PUT")){int on;if(json_duplicate_key(q->body,q->body_len,"enabled")||json_get_top_level_bool(q->body,q->body_len,"enabled",&on)!=1){err(r,400,LE_INVALID,"enabled must be a single top-level boolean");return;}rc=local_services_set(on);if(rc==LE_BUSY){err(r,409,LE_BUSY,"/data/libreecho/local is not a plain directory; fix it over USB ADB first");return;}if(rc){err(r,500,LE_IO,"Local services could not be switched");return;}api_log(c,"info",on?"Local services enabled":"Local services disabled");local_services_json(r);return;}method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/device")&&!strcmp(q->method,"PUT")){char room[64],previous[sizeof(c->room)];int rf=json_get_string(q->body,"room",room,sizeof(room));if(rf==0){err(r,400,LE_INVALID,"room is required");return;}if(rf<0||!room_valid(room)){err(r,400,LE_INVALID,"room must be at most 48 bytes on one line, without quotes or backslashes");return;}snprintf(previous,sizeof(previous),"%s",c->room);snprintf(c->room,sizeof(c->room),"%s",room);if(persist_configuration(c)){snprintf(c->room,sizeof(c->room),"%s",previous);err(r,500,LE_IO,"Room could not be saved");return;}api_log(c,"info",room[0]?"Device room updated":"Device room cleared");event_bus_publish(&c->events,"device","{\"changed\":true}");device_json(c,r);return;}if(!strcmp(p,"/api/v1/config")&&!strcmp(q->method,"GET")){out(r,200,"{\"ok\":true,\"data\":{\"api_version\":1,\"csrf_token\":\"%s\",\"authentication\":\"%s\",\"bootstrap_required\":%s,\"user_count\":%zu,\"bind_policy\":\"%s\",\"max_request_body\":16384,\"ui_theme\":\"%s\",\"color_mode\":\"%s\"},\"error\":null}",c->csrf_token,api_bootstrap_required_internal(c)?"bootstrap-required":c->auth.enabled?"users":c->auth_token[0]?"bearer-token":"development-disabled",api_bootstrap_required_internal(c)?"true":"false",c->auth.user_count,c->allow_insecure_lan?"lan-development":"loopback-default",c->ui_theme,c->color_mode);return;}
  if(!strcmp(p,"/api/v1/audio")){if(!strcmp(q->method,"GET")){audio_json(c,r);return;}if(!strcmp(q->method,"PUT")){char voice[32],mix[16];/* Separate reply volume (#409): reply_volume sets the level; reply_volume_custom:false follows the master again. Validated strictly (integer 0-100, no fraction) before any setting is applied. */long long reply_level=0;int reply_custom=1,rv=json_get_int64_top_level(q->body,"reply_volume",&reply_level),rc2=json_get_bool(q->body,"reply_volume_custom",&reply_custom);if(rc2<0||(rc2>0&&reply_custom&&rv<=0)){err(r,400,LE_INVALID,"reply_volume_custom must be false, or true with reply_volume");return;}if(rv<0||(rv>0&&(reply_level<0||reply_level>100))){err(r,400,LE_INVALID,"reply_volume must be an integer 0-100");return;}/* Owner equaliser and speaker boost: validated whole before any setting is applied. */struct eq_request eq;memset(&eq,0,sizeof(eq));if(q->body&&(strstr(q->body,"\"eq\"")||strstr(q->body,"\"boost_db\""))){struct json_member m[64];size_t count=0,i;int seen_eq=0;if(json_object_members(q->body,q->body_len,m,sizeof(m)/sizeof(m[0]),&count)<0){err(r,400,LE_INVALID,"eq and boost_db need a JSON object body");return;}for(i=0;i<count;i++){if(m[i].name_len==2&&!memcmp(m[i].name,"eq",2)){if(seen_eq++||eq_object_parse(m[i].value,m[i].value_len,&eq)){err(r,400,LE_INVALID,"eq: bass, low_mid, high_mid and treble must be numbers -6 to 6 in steps of 0.5; preset must be flat, bass_boost, treble_boost, vocal, loudness, late_night, warm or custom");return;}}else if(m[i].name_len==8&&!memcmp(m[i].name,"boost_db",8)&&eq_boost_span(m[i].value,m[i].value_len,&eq)){err(r,400,LE_INVALID,"boost_db must be 0, 3 or 6");return;}}}if(json_get_int(q->body,"volume",&v)>0)rc=le_set_volume(c->backend,v);if(!rc&&json_get_int(q->body,"microphone_gain",&v)>0)rc=le_set_microphone_gain(c->backend,v);if(!rc&&json_get_bool(q->body,"microphone_muted",&v)>0)rc=le_set_microphone_muted(c->backend,v);if(!rc&&json_get_string(q->body,"tts_voice",voice,sizeof(voice))>0)rc=le_set_tts_voice(c->backend,voice);if(!rc&&json_get_string(q->body,"microphone_mix",mix,sizeof(mix))>0)rc=le_set_microphone_mix(c->backend,mix);if(!rc&&json_get_int(q->body,"microphone_lane",&v)>0)rc=le_set_microphone_lane(c->backend,v);if(!rc){int lv=json_get_bool(q->body,"volume_leveling",&v);if(lv<0){err(r,400,LE_INVALID,"volume_leveling must be boolean");return;}if(lv>0)rc=le_set_volume_leveling(c->backend,v);}if(!rc){if(rc2>0&&!reply_custom)rc=le_set_reply_volume(c->backend,0,0);else if(rv>0)rc=le_set_reply_volume(c->backend,1,(int)reply_level);}if(!rc&&eq_request_any(&eq))rc=eq_request_apply(c,&eq);if(rc){err(r,rc==LE_INVALID?400:501,rc,"Audio setting could not be applied");return;}api_log(c,"info","Audio settings updated");event_bus_publish(&c->events,"audio","{\"changed\":true}");audio_json(c,r);return;}}
@@ -3017,14 +2560,6 @@ if(!strcmp(p,"/api/v1/audio/test")&&!strcmp(q->method,"POST")){rc=le_play_test_t
  if(!strcmp(p,"/api/v1/led/night")){if(!strcmp(q->method,"PUT")){int en,st,e2;if(json_get_bool(q->body,"enabled",&en)<1||json_get_int(q->body,"start_minute",&st)<1||json_get_int(q->body,"end_minute",&e2)<1||st<0||st>1439||e2<0||e2>1439){err(r,400,LE_INVALID,"Night mode needs enabled, start_minute and end_minute (0-1439)");return;}rc=le_set_led_night(c->backend,en,st,e2);if(rc){err(r,rc==LE_NOT_SUPPORTED?501:503,rc,"Night mode could not be applied");return;}api_log(c,"info","Night mode updated");led_json(c,r);return;}method_not_allowed(r);return;}
  if(!strcmp(p,"/api/v1/led/profile")&&!strcmp(q->method,"PUT")){char name[24];struct le_led_profile profile;memset(&profile,0,sizeof(profile));if(json_get_string(q->body,"name",name,sizeof(name))<1||json_get_int(q->body,"r",&v)<1||v<0||v>255){err(r,400,LE_INVALID,"A valid LED profile and colour are required");return;}profile.r=(uint8_t)v;if(json_get_int(q->body,"g",&v)<1||v<0||v>255){err(r,400,LE_INVALID,"LED colour is invalid");return;}profile.g=(uint8_t)v;if(json_get_int(q->body,"b",&v)<1||v<0||v>255){err(r,400,LE_INVALID,"LED colour is invalid");return;}profile.b=(uint8_t)v;profile.brightness=100;if(json_get_int(q->body,"brightness",&v)>0){if(v<0||v>100){err(r,400,LE_INVALID,"LED brightness is invalid");return;}profile.brightness=v;}rc=le_set_led_profile(c->backend,name,&profile);if(rc){err(r,rc==LE_INVALID?400:501,rc,"LED profile could not be saved");return;}event_bus_publish(&c->events,"led","{\"changed\":true}");led_json(c,r);return;}
  if(!strcmp(p,"/api/v1/network/pairing")){pairing_handle(c,q,r);return;}
- if(!strncmp(p,"/api/v1/peer/proof",18)&&(p[18]==0||p[18]=='?')){peer_proof(c,q,r);return;}
- if(!strcmp(p,"/api/v1/peer/command")){if(!strcmp(q->method,"POST")){peer_command(c,q,r);return;}method_not_allowed(r);return;}
- if(!strcmp(p,"/api/v1/peer/settings")){if(!strcmp(q->method,"POST")){peer_settings(c,q,r);return;}method_not_allowed(r);return;}
- if(!strcmp(p,"/api/v1/peer/announce")){if(!strcmp(q->method,"POST")){peer_announce(c,q,r);return;}method_not_allowed(r);return;}
- if(!strcmp(p,"/api/v1/network/broadcast")){if(!strcmp(q->method,"POST")){broadcast_json(c,q,r);return;}method_not_allowed(r);return;}
- if(!strcmp(p,"/api/v1/network/settings/copy")){if(!strcmp(q->method,"POST")){settings_copy_json(c,q,r);return;}method_not_allowed(r);return;}
- if(!strcmp(p,"/api/v1/network/groups")||!strncmp(p,"/api/v1/network/groups/",23)){groups_handle(c,q,r);return;}
- if(!strcmp(p,"/api/v1/network/peers")){if(!strcmp(q->method,"GET")||!strcmp(q->method,"HEAD")){peers_json(c,r);return;}method_not_allowed(r);return;}
  if(!strcmp(p,"/api/v1/network")){if(!strcmp(q->method,"GET")){net_json(c,r);return;}if(!strcmp(q->method,"PUT")){char host[64];int changed=0;{char m[64],canon[24];int k;for(k=0;k<2;k++){const char*key=k?"bt_mac":"wifi_mac";int result=json_get_string(q->body,key,m,sizeof(m));if(result<0){err(r,400,LE_INVALID,"MAC override must be a string no longer than 63 bytes");return;}if(result>0&&m[0]&&!mac_override_valid(m,canon,sizeof(canon))){err(r,400,LE_INVALID,"MAC address must be six hex octets and must not be multicast");return;}}}if(json_get_string(q->body,"hostname",host,sizeof(host))>0){rc=le_set_hostname(c->backend,host);changed=1;if(rc){err(r,rc==LE_INVALID?400:501,rc,"Hostname could not be applied");return;}}if(json_get_bool(q->body,"ssh",&v)>0){c->net_ssh=v;changed=1;}if(json_get_bool(q->body,"api_lan",&v)>0){c->net_api_lan=v;changed=1;}if(json_get_bool(q->body,"discoverable",&v)>0){c->discoverable=v?1:0;changed=1;}if(json_get_bool(q->body,"nearest_answers",&v)>0){c->nearest_answers=v?1:0;changed=1;}{char m[64],canon[24];int k;for(k=0;k<2;k++){const char*key=k?"bt_mac":"wifi_mac";char*dst=k?c->mac_bt:c->mac_wifi;size_t cap=k?sizeof(c->mac_bt):sizeof(c->mac_wifi);int result=json_get_string(q->body,key,m,sizeof(m));if(result<0){err(r,400,LE_INVALID,"MAC override must be a string no longer than 63 bytes");return;}if(result==0)continue;if(!m[0]){dst[0]=0;changed=1;continue;}if(!mac_override_valid(m,canon,sizeof(canon))){err(r,400,LE_INVALID,"MAC address must be six hex octets and must not be multicast");return;}snprintf(dst,cap,"%s",canon);changed=1;}}if(!changed){err(r,400,LE_INVALID,"No supported network setting was supplied");return;}if(persist_configuration(c)){err(r,503,LE_IO,"Network settings could not be saved");return;}net_json(c,r);return;}}if(!strcmp(p,"/api/v1/network/wifi/scan")&&!strcmp(q->method,"GET")){struct le_wifi_scan s;rc=le_scan_wifi(c->backend,&s);if(rc){err(r,501,rc,"Wi-Fi scan failed");return;}if(wifi_scan_json(r,&s)<0){err(r,503,LE_IO,"Wi-Fi scan response is too large");return;}return;}
  if(!strcmp(p,"/api/v1/network/recovery")){
   if(!strcmp(q->method,"PUT")){
@@ -3376,7 +2911,7 @@ static int handle_home_assistant(struct api_context *c,const struct api_request 
         after_integration_change((c),(q),(r)); \
     } \
 } while (0)
-int api_request_authorize(struct api_context*c,const struct api_request*q,struct api_response*r){return security(c,q,r)&&(!changing(q->method)||!q->body_len||peer_command_path(q)||body_ok(q,r));}
+int api_request_authorize(struct api_context*c,const struct api_request*q,struct api_response*r){return security(c,q,r)&&(!changing(q->method)||!q->body_len||body_ok(q,r));}
 /* Owner-staged wake models (docs/OPERATIONS.md). Listing is read-only; upload
    is chunked because a model is megabytes and a request body is 16 KiB. */
 #define LE_WAKE_MODEL_PREFIX "/api/v1/wake-word/models"

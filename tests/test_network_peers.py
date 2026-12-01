@@ -1,7 +1,7 @@
-"""Device list (#413) through the real HTTP daemon and mock backend.
+"""mDNS advertisement (#413) and the nearest-answers switch through the real
+HTTP daemon and mock backend.
 
-GET /api/v1/network/peers browses a stand-in legacy-unicast mDNS responder on
-loopback (LIBREECHO_MDNS_QUERY_ADDR) and reports what it found. The daemon's
+The device list (GET /api/v1/network/peers) is removed. The daemon's
 own _libreecho._tcp lease is taken over a stand-in supervisor socket
 (LIBREECHO_MDNS_SOCKET): it registers only while discoverable is on and the
 listener is reachable from the LAN, re-registers when that is turned back on,
@@ -191,32 +191,10 @@ class NetworkPeers(unittest.TestCase):
             self.assertEqual(status, 200, body)
         return body
 
-    def test_lists_devices_and_marks_self(self):
+    def test_device_list_is_removed(self):
         self.start()
-        data = self.get('/api/v1/network/peers')['data']
-        self.assertTrue(data['discoverable'])
-        self.assertFalse(data['truncated'])
-        # Not paired (#450): nothing is checked and no key id is reported.
-        self.assertEqual((data['paired'], data['key_id']), (False, ''))
-        by_name = {d['name']: d for d in data['devices']}
-        self.assertEqual(sorted(by_name), ['hall-echo', 'libreecho-dev', 'libreecho-dev #2'])
-        hall = by_name['hall-echo']
-        self.assertEqual(hall, {'name': 'hall-echo', 'room': 'Hall "B" & co', 'version': '0.14.6',
-                                'address': '127.0.0.1', 'port': 8080, 'url': 'http://127.0.0.1:8080/',
-                                'self': False, 'trust': 'off'})
-        # Self is this device's address and HTTP port, not its hostname: the
-        # renamed own record is self, the other device on the same hostname is not.
-        self.assertTrue(by_name['libreecho-dev #2']['self'])
-        self.assertEqual(by_name['libreecho-dev #2']['room'], '')
-        self.assertFalse(by_name['libreecho-dev']['self'])
-        self.assertEqual(by_name['libreecho-dev']['address'], '192.0.2.30')
-        queries = self.responder.queries
-        # A second request inside the cache window does not browse again.
-        self.get('/api/v1/network/peers')
-        self.assertEqual(self.responder.queries, queries)
-        status, body = self.request('POST', '/api/v1/network/peers', {})
-        self.assertEqual(status, 405, body)
-        self.assertFalse(body['ok'])
+        status, body = self.request('GET', '/api/v1/network/peers')
+        self.assertEqual(status, 404, body)
 
     def test_advertises_only_while_discoverable_and_persists(self):
         self.start()
@@ -226,14 +204,12 @@ class NetworkPeers(unittest.TestCase):
                         message)
         self.assertTrue(message.endswith(' room=\n'))
         self.assertTrue(self.get('/api/v1/network')['data']['discoverable'])
-        self.assertTrue(self.get('/api/v1/network/peers')['data']['advertising'])
 
         status, body = self.request('PUT', '/api/v1/network', {'discoverable': False})
         self.assertEqual(status, 200, body)
         self.assertTrue(wait_for(lambda: self.supervisor.live == 0))
         self.assertFalse(self.get('/api/v1/network')['data']['discoverable'])
         self.assertFalse(json.loads(self.config.read_text())['discoverable'])
-        self.assertFalse(self.get('/api/v1/network/peers')['data']['advertising'])
 
         # A room change reaches the record once advertising is back on.
         status, body = self.request('PUT', '/api/v1/device', {'room': 'Hall'})
@@ -268,9 +244,7 @@ class NetworkPeers(unittest.TestCase):
         self.start(listen='127.0.0.1')
         time.sleep(2.5)
         self.assertEqual(self.supervisor.messages, [])
-        data = self.get('/api/v1/network/peers')['data']
-        self.assertTrue(data['discoverable'])
-        self.assertFalse(data['advertising'])
+        self.assertTrue(self.get('/api/v1/network')['data']['discoverable'])
 
 
 if __name__ == '__main__':
