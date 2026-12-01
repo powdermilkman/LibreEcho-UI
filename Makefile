@@ -272,6 +272,14 @@ test-sendspin-sdk:
 test-sendspin-interop:
 	SENDSPIN_PLATFORM_DIR="$(SENDSPIN_PLATFORM_DIR)" SENDSPIN_ARCHIVE_DIR="$(SENDSPIN_ARCHIVE_DIR)" SENDSPIN_SERVER_PYTHON="$(SENDSPIN_SERVER_PYTHON)" python3 -B tests/test_sendspin_interop.py
 
+# One player (real engine + sendspind) against the pinned aiosendspin server:
+# the companion's transport control command reaches the server as controller
+# commands, and its status follows the group's playback state. Opt-in, with the
+# same requirements as test-sendspin-interop.
+.PHONY: test-sendspin-transport
+test-sendspin-transport:
+	SENDSPIN_PLATFORM_DIR="$(SENDSPIN_PLATFORM_DIR)" SENDSPIN_ARCHIVE_DIR="$(SENDSPIN_ARCHIVE_DIR)" SENDSPIN_SERVER_PYTHON="$(SENDSPIN_SERVER_PYTHON)" python3 -B tests/test_sendspin_transport_interop.py
+
 .PHONY: test-sendspin-host test-sendspin-host-sanitize
 test-sendspin-host:
 	SENDSPIN_PLATFORM_DIR="$(SENDSPIN_PLATFORM_DIR)" SENDSPIN_ARCHIVE_DIR="$(SENDSPIN_ARCHIVE_DIR)" python3 -B tests/test_sendspin_sdk_host.py
@@ -324,6 +332,8 @@ test-sendspin-sink:
 	$(BUILD)/test-sendspin-control
 	$(CROSS_COMPILE)$(CXX) $(SENDPIN_CXXFLAGS) -Isrc/adapter/sendspin tests/test_sendspin_lead_policy.cpp $(SENDPIN_LDLIBS) -o $(BUILD)/test-sendspin-lead-policy
 	$(BUILD)/test-sendspin-lead-policy
+	$(CROSS_COMPILE)$(CXX) $(SENDPIN_CXXFLAGS) -Isrc/adapter/sendspin tests/test_sendspin_transport.cpp $(SENDPIN_LDLIBS) -o $(BUILD)/test-sendspin-transport
+	$(BUILD)/test-sendspin-transport
 	$(BUILD)/test-sendspin-late-credit
 	$(BUILD)/test-sendspin-sink
 	$(BUILD)/test-sendspin-lifecycle

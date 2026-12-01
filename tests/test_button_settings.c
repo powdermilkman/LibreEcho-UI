@@ -203,6 +203,14 @@ int main(void)
               "the sleep-sound toggle action is persisted for buttond");
     }
 
+    CHECK(request(&context, "PUT", "{\"action\":\"next\",\"action_long\":\"previous\"}",
+                  &response) == 200 &&
+          !strcmp(context.button_action, "next") &&
+          !strcmp(context.button_action_long, "previous"),
+          "the Music Assistant skip actions are accepted");
+    CHECK(request(&context, "PUT", "{\"action\":\"skip\"}", &response) == 400 &&
+          !strcmp(context.button_action, "next"),
+          "an unknown skip action is refused and changes nothing");
     CHECK(request(&context, "PUT", "{\"action\":\"playpause\",\"action_sounds\":\"doorbell,listen\"}",
                   &response) == 200,
           "listen and playpause actions remain accepted");

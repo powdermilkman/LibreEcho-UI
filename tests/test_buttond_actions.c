@@ -23,8 +23,8 @@ static char test_config_path[256];
 #include <sys/un.h>
 #include <sys/wait.h>
 
-enum { MOCK_LED, MOCK_AUDIO, MOCK_WAKE, MOCK_RADIO, MOCK_COUNT };
-static const char *mock_names[MOCK_COUNT] = {"led", "audio", "wake", "radio"};
+enum { MOCK_LED, MOCK_AUDIO, MOCK_WAKE, MOCK_RADIO, MOCK_SENDSPIN, MOCK_COUNT };
+static const char *mock_names[MOCK_COUNT] = {"led", "audio", "wake", "radio", "sendspin"};
 static pid_t mock_pids[MOCK_COUNT], fixture_owner;
 static char directory[] = "/tmp/libreecho-button-actions-XXXXXX";
 static char sockets[MOCK_COUNT][256], logs[MOCK_COUNT][256];
@@ -94,6 +94,57 @@ static void write_state(int muted, int noise, int playing, int paused)
     REQUIRE(fclose(f) == 0);
 }
 
+/*
+ * The Sendspin companion's state, in its own file: "connected playing" as two
+ * integers and then the controls the server offers, as the status JSON array.
+ */
+static char sendspin_state_path[256];
+
+static void write_sendspin(int connected, int playing, const char *controls)
+{
+    FILE *f = fopen(sendspin_state_path, "w");
+    REQUIRE(f != NULL);
+    fprintf(f, "%d %d %s\n", connected, playing, controls);
+    REQUIRE(fclose(f) == 0);
+}
+
+static void sendspin_response(const char *request, char *response, size_t size)
+{
+    char controls[128] = "[]";
+    int connected = 0, playing = 0;
+    FILE *f = fopen(sendspin_state_path, "r");
+
+    if (f) {
+        if (fscanf(f, "%d %d %127s", &connected, &playing, controls) != 3) {
+            connected = playing = 0;
+            strcpy(controls, "[]");
+        }
+        fclose(f);
+    }
+    if (strstr(request, "\"cmd\":\"status\"")) {
+        /* A server name that spells a control must not be read as one. */
+        snprintf(response, size,
+                 "{\"v\":1,\"id\":1,\"ok\":true,\"data\":{\"connected\":%s,"
+                 "\"server\":\"\\\"next\\\"\",\"streaming\":%s,\"playback\":%s,"
+                 "\"controls\":%s}}\n",
+                 connected ? "true" : "false", playing ? "true" : "false",
+                 !connected ? "null" : playing ? "\"playing\"" : "\"stopped\"",
+                 controls);
+        return;
+    }
+    if (strstr(request, "\"cmd\":\"transport\"")) {
+        if (!connected) {
+            snprintf(response, size, "{\"v\":1,\"id\":1,\"ok\":false,"
+                     "\"error\":\"no Sendspin server is connected\"}\n");
+            return;
+        }
+        if (strstr(request, "\"action\":\"toggle\""))
+            write_sendspin(connected, !playing, controls);
+        else if (strstr(request, "\"action\":\"play\""))
+            write_sendspin(connected, 1, controls);
+    }
+}
+
 static void mock_daemon(int listen_fd, int kind)
 {
     FILE *log = fopen(logs[kind], "a"); /* append: the test truncates it */
@@ -117,7 +168,9 @@ static void mock_daemon(int listen_fd, int kind)
         fflush(log);
         read_state(&muted, &noise, &playing, &paused);
         snprintf(response, sizeof(response), "{\"v\":1,\"id\":1,\"ok\":true,\"data\":{}}\n");
-        if (kind == MOCK_AUDIO && strstr(request, "\"cmd\":\"status\"")) {
+        if (kind == MOCK_SENDSPIN) {
+            sendspin_response(request, response, sizeof(response));
+        } else if (kind == MOCK_AUDIO && strstr(request, "\"cmd\":\"status\"")) {
             snprintf(response, sizeof(response),
                      "{\"v\":1,\"id\":1,\"ok\":true,\"data\":{\"volume\":50,\"muted\":%s,"
                      "\"noise_active\":%s,\"noise_source\":\"pink\",\"noise_bed\":\"rain\","
@@ -184,7 +237,9 @@ int main(void)
     REQUIRE(mkdtemp(directory) != NULL);
     snprintf(state_path, sizeof(state_path), "%s/state", directory);
     snprintf(test_config_path, sizeof(test_config_path), "%s/config.json", directory);
+    snprintf(sendspin_state_path, sizeof(sendspin_state_path), "%s/sendspin-state", directory);
     write_state(0, 0, 0, 0);
+    write_sendspin(0, 0, "[]");
     for (i = 0; i < MOCK_COUNT; ++i) {
         int fd;
         snprintf(sockets[i], sizeof(sockets[i]), "%s/%s.sock", directory, mock_names[i]);
@@ -331,6 +386,97 @@ int main(void)
     action_key(&ctx, 0, 30100);
     CHECK(count_in(MOCK_RADIO, "\"cmd\":\"pause\"") == 1);
 
+    /*
+     * Music Assistant over Sendspin. Until here no Sendspin daemon was
+     * configured at all, which is the unreachable case. From here the mock
+     * answers, at first with no server connected.
+     */
+    ctx.sendspin_sock = sockets[MOCK_SENDSPIN];
+    strcpy(ctx.action, "playpause");
+    strcpy(ctx.action_long, "same");
+    ctx.paused_source = PAUSED_NONE;
+    write_state(0, 0, 0, 0);
+    truncate_logs();
+    CHECK(action_play_pause(&ctx) == 0);
+    CHECK(count_in(MOCK_SENDSPIN, "\"cmd\":\"status\"") == 1);
+    CHECK(count_in(MOCK_SENDSPIN, "\"cmd\":\"transport\"") == 0);
+
+    /* Playing: the press asks the server to pause; the next one to play. */
+    write_sendspin(1, 1, "[\"play\",\"pause\",\"next\",\"previous\"]");
+    truncate_logs();
+    handle_key(&ctx, KEY_HELP, 1);
+    handle_key(&ctx, KEY_HELP, 0);
+    CHECK(count_in(MOCK_SENDSPIN, "\"action\":\"toggle\"") == 1);
+    CHECK(ctx.paused_source == PAUSED_SENDSPIN);
+    CHECK(count_in(MOCK_LED, "\"owner\":\"action\"") == 1);
+    CHECK(count_in(MOCK_AUDIO, "\"cmd\":\"cue\"") == 0);
+    handle_key(&ctx, KEY_HELP, 1);
+    handle_key(&ctx, KEY_HELP, 0);
+    CHECK(count_in(MOCK_SENDSPIN, "\"action\":\"play\"") == 1);
+    CHECK(count_in(MOCK_SENDSPIN, "\"action\":\"toggle\"") == 1);
+    CHECK(ctx.paused_source == PAUSED_NONE);
+
+    /* A playing radio is paused first; Music Assistant is left alone. */
+    write_state(0, 0, 1, 0);
+    truncate_logs();
+    CHECK(action_play_pause(&ctx) == 1);
+    CHECK(count_in(MOCK_RADIO, "\"cmd\":\"pause\"") == 1);
+    CHECK(count_in(MOCK_SENDSPIN, "\"cmd\":\"transport\"") == 0);
+    CHECK(ctx.paused_source == PAUSED_RADIO);
+
+    /* The queue this button paused resumes before a radio left paused. */
+    write_state(0, 0, 0, 1);
+    write_sendspin(1, 0, "[\"play\",\"pause\"]");
+    ctx.paused_source = PAUSED_SENDSPIN;
+    truncate_logs();
+    CHECK(action_play_pause(&ctx) == 2);
+    CHECK(count_in(MOCK_SENDSPIN, "\"action\":\"play\"") == 1);
+    CHECK(count_in(MOCK_RADIO, "\"cmd\":\"resume\"") == 0);
+    /* Otherwise the paused radio comes first. */
+    write_sendspin(1, 0, "[\"play\",\"pause\"]");
+    ctx.paused_source = PAUSED_NONE;
+    truncate_logs();
+    CHECK(action_play_pause(&ctx) == 2);
+    CHECK(count_in(MOCK_RADIO, "\"cmd\":\"resume\"") == 1);
+    CHECK(count_in(MOCK_SENDSPIN, "\"cmd\":\"transport\"") == 0);
+
+    /* A stopped queue whose server offers no play is not started. */
+    write_state(0, 0, 0, 0);
+    write_sendspin(1, 0, "[\"next\"]");
+    truncate_logs();
+    CHECK(action_play_pause(&ctx) == 0);
+    CHECK(count_in(MOCK_SENDSPIN, "\"cmd\":\"transport\"") == 0);
+
+    /* Next and previous track. */
+    strcpy(ctx.action, "next");
+    strcpy(ctx.action_long, "previous");
+    write_sendspin(1, 1, "[\"play\",\"pause\",\"next\",\"previous\"]");
+    truncate_logs();
+    action_key(&ctx, 1, 40000);
+    action_key(&ctx, 0, 40100);
+    CHECK(count_in(MOCK_SENDSPIN, "\"action\":\"next\"") == 1);
+    CHECK(count_in(MOCK_SENDSPIN, "\"action\":\"previous\"") == 0);
+    action_key(&ctx, 1, 50000);
+    action_long_poll(&ctx, 50000 + ACTION_LONG_PRESS_MS);
+    action_key(&ctx, 0, 50000 + 2 * ACTION_LONG_PRESS_MS);
+    CHECK(count_in(MOCK_SENDSPIN, "\"action\":\"previous\"") == 1);
+    CHECK(count_in(MOCK_SENDSPIN, "\"action\":\"next\"") == 1);
+    CHECK(count_in(MOCK_LED, "\"owner\":\"action\"") == 2);
+    CHECK(count_in(MOCK_AUDIO, "\"cmd\":\"cue\"") == 0);
+    /* A server that offers no skip, even one named "next": refused audibly. */
+    strcpy(ctx.action_long, "same");
+    write_sendspin(1, 1, "[\"play\",\"pause\"]");
+    truncate_logs();
+    handle_key(&ctx, KEY_HELP, 1);
+    handle_key(&ctx, KEY_HELP, 0);
+    CHECK(count_in(MOCK_SENDSPIN, "\"cmd\":\"transport\"") == 0);
+    CHECK(count_in(MOCK_AUDIO, "\"cmd\":\"cue\"") == 1);
+    /* No server connected: refused too. */
+    write_sendspin(0, 0, "[]");
+    truncate_logs();
+    CHECK(action_skip(&ctx, "next") == 0);
+    CHECK(count_in(MOCK_SENDSPIN, "\"cmd\":\"transport\"") == 0);
+
     /* The settings come from the web config; absent keeps the default. */
     { FILE *saved = fopen(test_config_path, "w");
       REQUIRE(saved != NULL);
@@ -350,6 +496,6 @@ int main(void)
         fprintf(stderr, "button actions: %d check(s) failed\n", failures);
         return 1;
     }
-    puts("button actions: start listening, play/pause and short/long press: ok");
+    puts("button actions: start listening, play/pause, Music Assistant transport and short/long press: ok");
     return 0;
 }
