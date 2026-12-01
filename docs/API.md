@@ -537,7 +537,11 @@ Update audio settings.
 }
 ```
 
-All fields are optional. `microphone_mix` chooses how the four speech
+All fields are optional. `volume` is kept across reboots however it was
+set (this API, the buttons, Home Assistant or Music Assistant): audiod saves
+the level about five seconds after it stops changing. `0` is not saved, so a
+device silenced before a reboot comes back at its last audible level.
+`microphone_mix` chooses how the four speech
 microphones become the mono voice stream: `beamformer` (the default; fixed
 beams, following the strongest talker), `average` (the mean of the four
 speech microphones) or `single` (the lowest-numbered speech microphone). It

@@ -245,6 +245,11 @@ struct audio_hw {
     int reference_ready;
     int volume_publish_pending;
     long long last_volume_retry_ms;
+    /* Volume kept across reboots: the level last written to
+     * LE_VOLUME_SAVE_PATH (0: none) and when a changed level is due to be
+     * written (0: nothing pending). */
+    int volume_saved;
+    long long volume_save_at_ms;
     char airplay_session[96];
     /* Fixed-size high-water mark: marker ctime orders sessions without an
      * ever-growing set of ended session IDs. */
@@ -966,6 +971,19 @@ static const char *control_name_or_default(const struct audio_control *control,
 static int flag_file_load(const char *path);
 static int volume_leveling_load(void);
 static int volume_leveling_apply(int enabled);
+/* Volume across reboots.  master.volume lives on tmpfs and web-config.json
+ * only records a level set through the web API, so a level chosen with the
+ * buttons, Home Assistant or Music Assistant was lost at power-off.  audiod
+ * keeps the last settled level here itself.  It is written once the level has
+ * stopped changing for LE_VOLUME_SAVE_DELAY_MS (a button ramp or a slider drag
+ * is one flash write, not twenty), never while an AirPlay sender owns the
+ * level, and never as 0: silence is how the device is muted, and a reboot
+ * should not come back mute. */
+#ifndef LE_VOLUME_SAVE_PATH
+#define LE_VOLUME_SAVE_PATH "/data/libreecho/config/volume"
+#endif
+#define LE_VOLUME_SAVE_DELAY_MS 5000
+static long long monotonic_millis(void);
 /* Separate reply volume (#409).  The owner's level for assistant replies,
  * announcements and chimes (the engine's system and announcement buses) is
  * persisted here as a decimal 0..100; a missing or invalid file means replies
@@ -1151,6 +1169,9 @@ static int audio_set_volume(struct audio_hw *audio, int volume)
     audio->requested_volume = volume;
     audio->volume_publish_pending = 0;
     audio->volume_guard_warned = 0;
+    /* Each change restarts the settle delay; back at the saved level, none. */
+    audio->volume_save_at_ms = volume > 0 && volume != audio->volume_saved
+        ? monotonic_millis() + LE_VOLUME_SAVE_DELAY_MS : 0;
     return 0;
 }
 
@@ -1248,6 +1269,61 @@ static int audio_load_logical_volume(struct audio_hw *audio)
     return 0;
 }
 
+static int parse_level_text(const char *text, int *value);
+
+/* 0 with *volume in 1..100 when a level was saved; -1 otherwise. */
+static int volume_saved_load(int *volume)
+{
+    char text[8];
+    int fd = open(LE_VOLUME_SAVE_PATH, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    ssize_t n;
+
+    if (fd < 0) return -1;
+    n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    text[n] = '\0';
+    return parse_level_text(text, volume) == 0 && *volume > 0 ? 0 : -1;
+}
+
+/* Atomic, fsynced 0600 write of the settled level. */
+static int volume_saved_write(int volume)
+{
+    char temp[sizeof(LE_VOLUME_SAVE_PATH) + 16], text[8];
+    int fd, length = snprintf(text, sizeof(text), "%d\n", volume);
+
+    if (snprintf(temp, sizeof(temp), "%s.tmp.XXXXXX", LE_VOLUME_SAVE_PATH) >=
+        (int)sizeof(temp)) return -1;
+    fd = mkstemp(temp);
+    if (fd < 0) return -1;
+    if (fchmod(fd, 0600) < 0 || write(fd, text, (size_t)length) != length ||
+        fsync(fd) < 0) { close(fd); unlink(temp); return -1; }
+    if (close(fd) < 0 || rename(temp, LE_VOLUME_SAVE_PATH) < 0) {
+        unlink(temp); return -1;
+    }
+    return 0;
+}
+
+/* Write a settled level once it is due; `force` writes a pending one now (exit).
+ * A failed write is not retried until the level changes again. */
+static void volume_save_poll(struct audio_hw *audio, long long now_ms, int force)
+{
+    if (!audio->volume_save_at_ms || (!force && now_ms < audio->volume_save_at_ms))
+        return;
+    if (airplay_media_active() || audio->airplay_restore_pending) {
+        /* The sender's level is not the owner's: look again later. */
+        if (!force) audio->volume_save_at_ms = now_ms + LE_VOLUME_SAVE_DELAY_MS;
+        return;
+    }
+    audio->volume_save_at_ms = 0;
+    if (audio->volume <= 0 || audio->volume == audio->volume_saved) return;
+    if (volume_saved_write(audio->volume) < 0) {
+        le_log_warn("audiod: volume %d could not be saved", audio->volume);
+        return;
+    }
+    audio->volume_saved = audio->volume;
+}
+
 static void apply_persisted_levels(struct audio_hw *audio)
 {
     int value;
@@ -1264,6 +1340,17 @@ static void apply_persisted_levels(struct audio_hw *audio)
     /* The runtime file is the last successful button/API choice. The config
      * environment is a boot fallback, not a restart-time override. */
     runtime_valid = audio_load_logical_volume(audio) == 0;
+    /* After a reboot the runtime file is gone: audiod's own saved level is
+     * the newest choice, ahead of the web config's. */
+    if (volume_saved_load(&value) == 0) {
+        audio->volume_saved = value;
+        if (!runtime_valid) {
+            audio->volume = audio->notification_volume = value;
+            audio->requested_volume = value;
+            le_log_info("audiod: selected saved volume %d", value);
+            return;
+        }
+    }
     if (!runtime_valid && level_from_environment("LE_AUDIO_VOLUME", &value)) {
         audio->volume = audio->notification_volume = value;
         audio->requested_volume = value;
@@ -3544,6 +3631,7 @@ int main(int argc, char **argv)
         /* Startup can beat the audio-engine directory or codec. Retry at the
          * bounded poll cadence; never override an outstanding AirPlay restore. */
         retry_startup_volume(&audio, monotonic_millis());
+        volume_save_poll(&audio, monotonic_millis(), 0);
         volume_leveling_reconcile(&audio, monotonic_millis());
         reply_volume_reconcile(&audio, monotonic_millis());
         owner_eq_reconcile(&audio, monotonic_millis());
@@ -3615,6 +3703,7 @@ int main(int argc, char **argv)
         close_client(&clients[i]);
     close(listen_fd);
     (void)unlink(socket_path);
+    volume_save_poll(&audio, monotonic_millis(), 1);
     audio_destroy(&audio);
     return EXIT_SUCCESS;
 }

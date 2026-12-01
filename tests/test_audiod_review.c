@@ -9,6 +9,7 @@
 #define LE_SOUND_DIR "/tmp/libreecho-audiod-review-sounds"
 #define LE_VOLUME_LEVELING_PATH "/tmp/libreecho-audiod-review-volume-leveling"
 #define LE_REPLY_VOLUME_PATH "/tmp/libreecho-audiod-review-reply-volume"
+#define LE_VOLUME_SAVE_PATH "/tmp/libreecho-audiod-review-volume"
 #define LE_REPLY_VOLUME_RUNTIME_PATH LE_MASTER_VOLUME_DIR "/reply.volume"
 #define LE_TONE_PATH "/tmp/libreecho-audiod-review-tone"
 #define LE_BOOST_PATH "/tmp/libreecho-audiod-review-speaker-boost"
@@ -136,6 +137,102 @@ static void test_startup_runtime_and_reference(void)
     require_condition(audio_set_volume(&audio, 40) == 0 && codec_writes == 2,
                       "known already-unity PCM needs no physical write");
     assert_published(40, "already-unity PCM publishes logical gain");
+}
+
+static int saved_volume_file(void)
+{
+    char text[8] = "";
+    FILE *f = fopen(LE_VOLUME_SAVE_PATH, "r");
+    int value = -1;
+    if (!f) return -1;
+    if (fgets(text, sizeof(text), f) && parse_level_text(text, &value) < 0) value = -2;
+    fclose(f);
+    return value;
+}
+
+/* Volume across reboots: settle delay, one write per ramp, no 0, not while an
+ * AirPlay sender owns the level, flush on exit, and boot precedence. */
+static void test_volume_survives_reboot(void)
+{
+    struct audio_hw audio;
+    long long now;
+    FILE *f;
+    memset(&audio, 0, sizeof(audio)); fixture_codec(&audio);
+    audio.have_card_info = 1;
+    unlink(LE_VOLUME_SAVE_PATH); unlink(LE_AIRPLAY_ACTIVE_PATH);
+    unsetenv("LE_AUDIO_VOLUME");
+    require_condition(audio_set_volume(&audio, 30) == 0 && audio.volume_save_at_ms > 0,
+                      "a new level schedules a save");
+    now = monotonic_millis();
+    volume_save_poll(&audio, now, 0);
+    require_condition(saved_volume_file() == -1, "level saved before it settled");
+    require_condition(audio_set_volume(&audio, 35) == 0 && audio_set_volume(&audio, 40) == 0,
+                      "ramp fixture");
+    require_condition(audio.volume_save_at_ms >= now + LE_VOLUME_SAVE_DELAY_MS,
+                      "each change restarts the settle delay");
+    volume_save_poll(&audio, audio.volume_save_at_ms - 1, 0);
+    require_condition(saved_volume_file() == -1, "ramp saved early");
+    volume_save_poll(&audio, audio.volume_save_at_ms, 0);
+    require_condition(saved_volume_file() == 40 && audio.volume_saved == 40 &&
+                      audio.volume_save_at_ms == 0, "settled level was not saved once");
+    /* Back at the saved level, or at 0: nothing to write. */
+    require_condition(audio_set_volume(&audio, 45) == 0 && audio_set_volume(&audio, 40) == 0 &&
+                      audio.volume_save_at_ms == 0, "returning to the saved level still schedules");
+    require_condition(audio_set_volume(&audio, 0) == 0 && audio.volume_save_at_ms == 0,
+                      "volume 0 schedules a save");
+    volume_save_poll(&audio, monotonic_millis() + 60000, 1);
+    require_condition(saved_volume_file() == 40, "volume 0 was saved");
+    /* An AirPlay sender's level is not saved; the owner's is, afterwards. */
+    require_condition(audio_set_volume(&audio, 80) == 0, "sender level fixture");
+    f = fopen(LE_AIRPLAY_ACTIVE_PATH, "w"); require_condition(f != NULL, "active fixture"); fclose(f);
+    now = audio.volume_save_at_ms;
+    volume_save_poll(&audio, now, 0);
+    require_condition(saved_volume_file() == 40 && audio.volume_save_at_ms == now + LE_VOLUME_SAVE_DELAY_MS,
+                      "level saved during an AirPlay session");
+    volume_save_poll(&audio, now, 1);
+    require_condition(saved_volume_file() == 40, "exit saved an AirPlay sender level");
+    unlink(LE_AIRPLAY_ACTIVE_PATH);
+    require_condition(audio_set_volume(&audio, 55) == 0, "owner level fixture");
+    /* Exit writes a pending level without waiting. */
+    volume_save_poll(&audio, 0, 1);
+    require_condition(saved_volume_file() == 55, "pending level lost at exit");
+    /* Boot: runtime file gone, saved level outranks the web config's. */
+    require_condition(setenv("LE_AUDIO_VOLUME", "70", 1) == 0, "config fixture");
+    unlink(LE_MASTER_VOLUME_PATH);
+    memset(&audio, 0, sizeof(audio)); fixture_codec(&audio);
+    audio.have_card_info = 1; audio.volume = 50;
+    apply_persisted_levels(&audio);
+    require_condition(audio.volume == 55 && audio.volume_saved == 55,
+                      "saved level not restored at boot");
+    /* Restart: the runtime file still outranks both. */
+    require_condition(audio_set_volume(&audio, 20) == 0, "runtime fixture");
+    audio.volume = 50; audio.volume_saved = 0;
+    apply_persisted_levels(&audio);
+    require_condition(audio.volume == 20 && audio.volume_saved == 55,
+                      "runtime level lost to the saved one on restart");
+    /* Malformed, zero or symlinked saves are ignored. */
+    unlink(LE_MASTER_VOLUME_PATH);
+    {
+        static const char *const bad[] = { "0\n", "101\n", "abc\n", "", "5 5\n" };
+        size_t k;
+        for (k = 0; k < sizeof(bad) / sizeof(bad[0]); ++k) {
+            f = fopen(LE_VOLUME_SAVE_PATH, "w"); require_condition(f != NULL, "bad fixture");
+            fputs(bad[k], f); fclose(f);
+            memset(&audio, 0, sizeof(audio)); fixture_codec(&audio);
+            audio.have_card_info = 1; audio.volume = 50;
+            apply_persisted_levels(&audio);
+            require_condition(audio.volume == 70 && audio.volume_saved == 0,
+                              "malformed saved volume was used");
+        }
+    }
+    unlink(LE_VOLUME_SAVE_PATH);
+    require_condition(symlink(LE_MASTER_VOLUME_DIR "/elsewhere", LE_VOLUME_SAVE_PATH) == 0, "symlink fixture");
+    f = fopen(LE_MASTER_VOLUME_DIR "/elsewhere", "w"); require_condition(f != NULL, "target fixture");
+    fputs("33\n", f); fclose(f);
+    audio.volume = 50; apply_persisted_levels(&audio);
+    require_condition(audio.volume == 70, "symlinked saved volume was followed");
+    unlink(LE_VOLUME_SAVE_PATH); unlink(LE_MASTER_VOLUME_DIR "/elsewhere");
+    unlink(LE_MASTER_VOLUME_PATH); unsetenv("LE_AUDIO_VOLUME");
 }
 
 static void test_restart_precedence(void)
@@ -1227,6 +1324,7 @@ int main(void)
     test_startup_runtime_and_reference();
     test_startup_retry_cadence();
     test_restart_precedence();
+    test_volume_survives_reboot();
     test_logical_restart_input();
     test_logical_master_status();
     test_volume_leveling();
