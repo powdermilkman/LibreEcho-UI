@@ -51,9 +51,9 @@ static void test_identity_and_secrets_never_copied(void)
     static const char *never[] = {
         "hostname", "mac_wifi", "mac_bt", "ssh", "api_lan", "discoverable", "room", "timezone",
         "privacy_local_only", "privacy_audio_retention", "privacy_audio_mode", "privacy_audio_remote_url",
-        "privacy_telemetry", "privacy_crash_reports", "privacy_active_ping", "privacy_log_hours",
+        "privacy_telemetry", "privacy_crash_reports", "privacy_log_hours",
         "privacy_audio_retention_hours", "privacy_audio_max_mb", "feature_https", "feature_simulation",
-        "feature_acoustic_events", "button_short", "button_long", "ui_theme", "color_mode", "news_enabled",
+        "feature_acoustic_events", "button_short", "button_long", "ui_theme", "color_mode",
         "esphome_noise_key", "password", "wifi_psk", "token", "csrf_token", "auth_token", "peer_key",
         "integrations", "led_r", "led_g", "led_b", "microphone_muted", "volume_leveling", "schema_version",
         "", "VOLUME", "volume ", "wake_word_extra"

@@ -49,10 +49,9 @@ assert "char tls_dir[320];" in api_h
 assert 'strcmp(q->path,"/api/v1/https/certificate")' in api
 assert 'strcmp(q->path,"/api/v1/https/private-ca")' in api
 # Outbound verification stays on: the bundle is the system roots plus the CA,
-# and news keeps --cacert (never --insecure).
+# and nothing passes --insecure.
 assert "trust-bundle.pem" in api
 assert "--insecure" not in api and '"-k"' not in api
-assert "news_ca_path(ca,sizeof(ca))" in api
 
 for init in ("init/libreecho-esphomed.init",):
     text = read(init)
