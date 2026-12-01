@@ -45,7 +45,8 @@
 #define WAKE_CLASSIFIER_FILE "alexa_v0.1.onnx"
 #define WAKE_SECOND_PATH_BYTES 1024U
 #define MAX_WAKE_SUBSCRIBERS 4U
-#define MAX_AUDIO_SUBSCRIBERS 2U
+/* esphomed, the control centre's live audio and soundd (sound events). */
+#define MAX_AUDIO_SUBSCRIBERS 3U
 /* Nearest-device answering (#408): the owner's switch is in the web config,
  * the house key beside it. Fixed paths, not arguments: the init script ships
  * in the ramdisk and must work with older waked payloads. */
