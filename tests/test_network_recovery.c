@@ -649,6 +649,90 @@ static void test_auto_cutoff(const char *tmpdir)
     CHECK(recovery.mode == LE_RECOVERY_MODE_CLIENT);
 }
 
+static void write_arp(const char *path, const char *rows)
+{
+    FILE *f = fopen(path, "w");
+    CHECK(f != NULL);
+    if (!f)
+        return;
+    fputs("IP address       HW type     Flags       HW address            Mask     Device\n", f);
+    fputs(rows, f);
+    fclose(f);
+}
+
+static void reach_auto_active(struct le_recovery *recovery,
+                              struct le_recovery_config *config)
+{
+    reset_fake();
+    config->auto_enabled = 1;
+    config->auto_timeout_ms = 120000;
+    init_fake(recovery, config, 0);
+    le_recovery_tick(recovery, 1000, 0);
+    le_recovery_tick(recovery, 121000, 0);
+    CHECK(recovery->mode == LE_RECOVERY_MODE_ARMED);
+    le_recovery_tick(recovery, 121001, 0);
+    le_recovery_tick(recovery, 122000, 0);
+    CHECK(recovery->mode == LE_RECOVERY_MODE_ACTIVE);
+    CHECK(recovery->trigger == LE_RECOVERY_TRIGGER_AUTO);
+}
+
+static void test_idle_auto_hotspot_retries_saved_network(const char *tmpdir)
+{
+    char dir[512];
+    struct le_recovery_config config;
+    struct le_recovery recovery;
+
+    snprintf(dir, sizeof(dir), "%s/auto-retry", tmpdir);
+    (void)mkdir(dir, 0700);
+    make_config(&config, dir);
+    snprintf(config.arp_path, sizeof(config.arp_path), "%s/arp", dir);
+
+    /* Nobody joined: after the retry window the hotspot hands the radio back
+     * to the saved Wi-Fi, and the auto window can open it again later. */
+    write_arp(config.arp_path, "");
+    reach_auto_active(&recovery, &config);
+    le_recovery_tick(&recovery, 122000 + LE_RECOVERY_AUTO_RETRY_MS - 1, 0);
+    CHECK(recovery.mode == LE_RECOVERY_MODE_ACTIVE);
+    le_recovery_tick(&recovery, 122000 + LE_RECOVERY_AUTO_RETRY_MS, 0);
+    CHECK(recovery.mode == LE_RECOVERY_MODE_STOPPED);
+    CHECK_STR_EQ(recovery.last_error, "auto-retry-saved-network");
+    le_recovery_tick(&recovery, 122000 + LE_RECOVERY_AUTO_RETRY_MS + 1, 0);
+    CHECK(recovery.auto_counting == 1);
+    le_recovery_tick(&recovery, 122000 + LE_RECOVERY_AUTO_RETRY_MS + 120001, 0);
+    CHECK(recovery.mode == LE_RECOVERY_MODE_ARMED);
+
+    /* A phone on the hotspot (resolved neighbour on wlan0) keeps it up;
+     * an incomplete entry or another interface does not count. */
+    write_arp(config.arp_path,
+              "192.168.4.23     0x1         0x2         aa:bb:cc:dd:ee:ff     *        wlan0\n");
+    reach_auto_active(&recovery, &config);
+    le_recovery_tick(&recovery, 122000 + 3 * LE_RECOVERY_AUTO_RETRY_MS, 0);
+    CHECK(recovery.mode == LE_RECOVERY_MODE_ACTIVE);
+    write_arp(config.arp_path,
+              "192.168.4.23     0x1         0x0         00:00:00:00:00:00     *        wlan0\n"
+              "10.0.0.2         0x1         0x2         aa:bb:cc:dd:ee:01     *        eth0\n");
+    le_recovery_tick(&recovery, 122000 + 5 * LE_RECOVERY_AUTO_RETRY_MS, 0);
+    CHECK(recovery.mode == LE_RECOVERY_MODE_STOPPED);
+
+    /* Portal use counts as activity. */
+    write_arp(config.arp_path, "");
+    reach_auto_active(&recovery, &config);
+    CHECK(le_recovery_rate_limit(&recovery, 122000 + LE_RECOVERY_AUTO_RETRY_MS - 10) == 0);
+    le_recovery_tick(&recovery, 122000 + LE_RECOVERY_AUTO_RETRY_MS, 0);
+    CHECK(recovery.mode == LE_RECOVERY_MODE_ACTIVE);
+
+    /* A button (physical) request is never handed back on its own. */
+    reset_fake();
+    config.auto_enabled = 0;
+    init_fake(&recovery, &config, 0);
+    CHECK(le_recovery_arm(&recovery, LE_RECOVERY_TRIGGER_PHYSICAL, 0) == 0);
+    le_recovery_tick(&recovery, 1, 0);
+    le_recovery_tick(&recovery, 1000, 0);
+    CHECK(recovery.mode == LE_RECOVERY_MODE_ACTIVE);
+    le_recovery_tick(&recovery, 1000 + 4 * LE_RECOVERY_AUTO_RETRY_MS, 0);
+    CHECK(recovery.mode == LE_RECOVERY_MODE_ACTIVE);
+}
+
 static void test_secret_gating(const char *tmpdir)
 {
     char dir[512];
@@ -1309,6 +1393,7 @@ int main(void)
     test_bounded_start_timeout(tmpdir);
     test_rate_limit(tmpdir);
     test_auto_cutoff(tmpdir);
+    test_idle_auto_hotspot_retries_saved_network(tmpdir);
     test_secret_gating(tmpdir);
     test_disabled_feature(tmpdir);
     test_net_helper_fails_closed(tmpdir);

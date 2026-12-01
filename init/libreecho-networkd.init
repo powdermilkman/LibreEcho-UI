@@ -39,7 +39,10 @@ RECOVERY_NET_UP=${RECOVERY_NET_UP:-/usr/local/sbin/libreecho-recovery-net-up}
 RECOVERY_NET_DOWN=${RECOVERY_NET_DOWN:-/usr/local/sbin/libreecho-recovery-net-down}
 RECOVERY_AP_ADDRESS=${RECOVERY_AP_ADDRESS:-192.168.4.1}
 LED_SOCKET=${LED_SOCKET:-/run/libreecho/led.sock}
-RECOVERY_AUTO=${RECOVERY_AUTO:-0}
+# Fork default: open the setup hotspot when saved Wi-Fi fails (networkd only
+# arms it on a device with a saved network; an owner choice saved from the
+# Network page still wins).
+RECOVERY_AUTO=${RECOVERY_AUTO:-1}
 RECOVERY_ENABLED=${RECOVERY_ENABLED:-1}
 RECOVERY_TIMEOUT_MS=${RECOVERY_TIMEOUT_MS:-120000}
 ARGS=${ARGS:---foreground --socket $SOCKET --interface $INTERFACE --wpa-ctrl $WPA_CTRL \

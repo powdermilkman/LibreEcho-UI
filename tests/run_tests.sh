@@ -231,6 +231,7 @@ node tests/test_privacy_disclosure_ui.js
 node tests/test_privacy_future_reporting_ui.js
 node tests/test_assistant_clock_format_ui.js
 node tests/test_assistant_pipeline_wait_ui.js
+node tests/test_ha_reconnect_ui.js
 node tests/test_stop_without_wake_ui.js
 node tests/test_chatgpt_auth_gate_ui.js
 node tests/test_home_location_lookup_ui.js
