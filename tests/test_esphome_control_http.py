@@ -90,7 +90,7 @@ with tempfile.TemporaryDirectory(prefix="test-esphome-http-", dir=SCRATCH) as di
             # Ordinary unrelated HTTP saves must retain all three HA wake states,
             # without replacing the independent Local/Custom selection.
             # The owner option esphome_server_wake (absent, true, false) must survive the same saves.
-            for index, selected in enumerate((None, "", "alexa_v0.1")):
+            for index, selected in enumerate((None, "", "alexa")):
                 server_wake = (None, True, False)[index]
                 stored = json.loads(config.read_text())
                 if selected is None:

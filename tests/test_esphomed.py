@@ -22,18 +22,39 @@ def pb_tag(field,wire):return pb_varint((field<<3)|wire)
 def pb_len(field,body):return pb_tag(field,2)+pb_varint(len(body))+body
 def pb_str(field,value):return pb_len(field,value.encode())
 def pb_uint(field,value):return pb_tag(field,0)+pb_varint(value)
-def onnx_model(inp,out,ops):
- graph=b''
- for i,op in enumerate(ops):
-  node=pb_str(1,inp)+pb_str(2,out if i==len(ops)-1 else f't{i}')+pb_str(4,op)
-  graph+=pb_len(1,node)
- graph+=pb_len(11,pb_str(1,inp))+pb_len(12,pb_str(1,out))
- return pb_len(8,pb_uint(2,13))+pb_len(7,graph)+pb_len(6,b'x'*1100)
+def tflite_model():
+ # A minimal microWakeWord-shaped TFLite FlatBuffer (int8 [1,3,40] in, uint8
+ # [1,1] out, one LOGISTIC operator), as tests/test_wake_model.c builds it.
+ b=bytearray()
+ def alloc(n):
+  while len(b)%4:b.append(0)
+  at=len(b);b.extend(bytes(n));return at
+ def u16(at,v):struct.pack_into('<H',b,at,v)
+ def u32(at,v):struct.pack_into('<I',b,at,v&0xffffffff)
+ def field(t,i,v):u32(t+4+4*i,v)
+ def offset(at,child):u32(at,child-at)
+ def end(t,present):
+  vt=alloc(4+2*len(present));u16(vt,4+2*len(present));u16(vt+2,4+4*len(present))
+  for i,on in enumerate(present):u16(vt+4+2*i,4+4*i if on else 0)
+  u32(t,t-vt)
+ def ints(values):
+  v=alloc(4+4*len(values));u32(v,len(values))
+  for i,x in enumerate(values):u32(v+4+4*i,x)
+  return v
+ def tables(n):v=alloc(4+4*n);u32(v,n);return v
+ def tensor(kind,dims):
+  t=alloc(12);offset(t+4,ints(dims));field(t,1,kind);end(t,[1,1]);return t
+ root=alloc(4);model=alloc(36);codes=tables(1);code=alloc(20);field(code,3,14);end(code,[0,0,0,1])
+ offset(codes+4,code);offset(model+8,codes);subgraphs=tables(1)
+ sub=alloc(20);tensors=tables(2);offset(tensors+4,tensor(9,[1,3,40]));offset(tensors+8,tensor(3,[1,1]))
+ offset(sub+4,tensors);offset(sub+8,ints([0]));offset(sub+12,ints([1]))
+ ops=tables(1);op=alloc(8);field(op,0,0);end(op,[1]);offset(ops+4,op);offset(sub+16,ops);end(sub,[1,1,1,1])
+ offset(subgraphs+4,sub);offset(model+12,subgraphs);end(model,[0,1,1,0,0,0,0,0]);u32(root,model)
+ b.extend(bytes(max(0,1200-len(b))));return bytes(b)
 def write_staged_wake_model(root,name):
  d=root/'wakeword-models'/name;d.mkdir(parents=True,exist_ok=True)
- (d/'melspectrogram.onnx').write_bytes(onnx_model('input','output',['Mel']))
- (d/'embedding_model.onnx').write_bytes(onnx_model('input_1','conv2d_19',['Conv']))
- (d/'alexa_v0.1.onnx').write_bytes(onnx_model('onnx::Flatten_0','13',['Flatten','Gemm','Relu','Sigmoid']))
+ (d/(name+'.tflite')).write_bytes(tflite_model())
+ (d/(name+'.json')).write_text(json.dumps({'type':'micro','version':2,'wake_word':name.replace('_',' ').title(),'model':name+'.tflite','micro':{'probability_cutoff':0.97,'sliding_window_size':5,'feature_step_size':10,'tensor_arena_size':26080}}))
  return d
 def recvvar(s):
  v=0
@@ -189,8 +210,8 @@ class Fixture(Daemon):
   self.assertEqual(len([r for r in self.adapters['audio'].calls if r['cmd']=='set_mute']),before)
   self.s.sendall(frame(115,num(1,0)+text(2,'fixture-timer')+text(3,'tea')+num(4,60)+num(5,45)+num(6,1)))
   self.assertEqual(self.wait_call('timer','remote_event')['args'],{'event_type':0,'timer_id':'fixture-timer','name':'tea','total_seconds':60,'seconds_left':45,'is_active':True})
-  self.s.sendall(frame(121));self.assertEqual(receive(self.s)[0],122);self.s.sendall(frame(123,text(1,'alexa_v0.1')));self.assertEqual(receive(self.s)[0],122)
-  self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'alexa_v0.1');self.assertFalse(any(r['cmd']=='set_word' for r in self.adapters['wake'].calls),'selection restarts the wake service instead of reloading its word')
+  self.s.sendall(frame(121));self.assertEqual(receive(self.s)[0],122);self.s.sendall(frame(123,text(1,'alexa')));self.assertEqual(receive(self.s)[0],122)
+  self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'alexa');self.assertFalse(any(r['cmd']=='set_word' for r in self.adapters['wake'].calls),'selection restarts the wake service instead of reloading its word')
  def test_owner_overlap_error_cleanup_and_negative_announcement(self):
   self.hello();self.s.sendall(frame(89,num(1,1)+num(2,4)));time.sleep(.05)
   other=self.connect();other.sendall(frame(1));self.assertEqual(receive(other)[0],2);other.sendall(frame(89,num(1,1)+num(2,4)));self.assertEqual(other.recv(1),b'')
@@ -335,13 +356,13 @@ class Fixture(Daemon):
   import signal
   saved=json.loads(self.config.read_text());saved['wake_word']='Local saved word';self.config.write_text(json.dumps(saved));self.hello();self.s.sendall(frame(123));self.assertEqual(receive(self.s)[0],122)
   saved=json.loads(self.config.read_text());self.assertEqual(saved.get('esphome_active_wake_word'),'');self.assertEqual(saved['wake_word'],'Local saved word');self.proc.send_signal(signal.SIGHUP);time.sleep(.1)
-  self.s=self.connect();self.hello();self.s.sendall(frame(121));t,b=receive(self.s);self.assertEqual(t,122);self.assertNotIn(text(2,'alexa_v0.1'),b)
+  self.s=self.connect();self.hello();self.s.sendall(frame(121));t,b=receive(self.s);self.assertEqual(t,122);self.assertNotIn(text(2,'alexa'),b)
   a=self.adapters['wake'];a.wait_streams();a.samples(0);a.wake(100);self.s.sendall(frame(7));self.assertEqual(receive(self.s),(8,b''))
-  self.s.sendall(frame(123,text(1,'alexa_v0.1')));self.assertEqual(receive(self.s)[0],122);self.assertFalse(any(r['cmd']=='set_word' for r in self.adapters['wake'].calls));self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'alexa_v0.1');self.assertEqual(json.loads(self.config.read_text())['wake_word'],'Local saved word')
+  self.s.sendall(frame(123,text(1,'alexa')));self.assertEqual(receive(self.s)[0],122);self.assertFalse(any(r['cmd']=='set_word' for r in self.adapters['wake'].calls));self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'alexa');self.assertEqual(json.loads(self.config.read_text())['wake_word'],'Local saved word')
  def test_wake_models_list_phrases_and_apply_selection(self):
   write_staged_wake_model(self.p,'ok_nabu');write_staged_wake_model(self.p,'hey_jarvis')
   self.hello();self.s.sendall(frame(121));t,b=receive(self.s);self.assertEqual(t,122)
-  self.assertIn(text(1,'alexa_v0.1'),b);self.assertIn(text(2,'Alexa'),b)
+  self.assertIn(text(1,'alexa'),b);self.assertIn(text(2,'Alexa'),b)
   self.assertIn(text(1,'ok_nabu'),b);self.assertIn(text(2,'Ok Nabu'),b)
   self.assertIn(text(1,'hey_jarvis'),b);self.assertIn(text(2,'Hey Jarvis'),b)
   self.s.sendall(frame(123,text(1,'ok_nabu')));self.assertEqual(receive(self.s)[0],122)
@@ -356,8 +377,8 @@ def test_vanished_selected_model_falls_back_to_stock(self):
   folder=write_staged_wake_model(self.p,'ok_nabu');self.hello();self.s.sendall(frame(123,text(1,'ok_nabu')));self.assertEqual(receive(self.s)[0],122)
   self.assertEqual((self.p/'wake-model').read_text().strip(),'ok_nabu')
   shutil.rmtree(folder);self.proc.send_signal(signal.SIGHUP);time.sleep(.3);self.s=self.connect();self.hello();self.s.sendall(frame(121));t,b=receive(self.s);self.assertEqual(t,122)
-  self.assertIn(text(2,'alexa_v0.1'),b);self.assertFalse((self.p/'wake-model').exists(),'a vanished selection file is dropped')
-  self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'alexa_v0.1')
+  self.assertIn(text(2,'alexa'),b);self.assertFalse((self.p/'wake-model').exists(),'a vanished selection file is dropped')
+  self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'alexa')
 def test_finite_chunked_wav_decodes_before_completion(self):
   wav=io.BytesIO()
   with wave.open(wav,'wb') as w:w.setnchannels(1);w.setsampwidth(2);w.setframerate(48000);w.writeframes(struct.pack('<h',1700)*1000)
