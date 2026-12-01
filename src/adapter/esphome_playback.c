@@ -66,6 +66,7 @@ static int dns_tick(struct esp_playback *p){unsigned char b[1024];ssize_t n=recv
  if(dns_name(b,(size_t)n,&z)||z+4>(size_t)n)return -1;z+=4;for(unsigned i=0;i<be16(b+6);i++){if(dns_name(b,(size_t)n,&z)||z+10>(size_t)n)return -1;unsigned t=be16(b+z),cl=be16(b+z+2),len=be16(b+z+8);z+=10;if(z+len>(size_t)n)return -1;if(t==1&&cl==1&&len==4){memcpy(&ip,b+z,4);close(p->dns_fd);p->dns_fd=-1;return connect_ip(p,ip);}z+=len;}return -1;
 }
 static void preroll(struct esp_playback *,uint64_t);
+static void levels_note(struct esp_playback *,unsigned);
 static int bus_open(struct esp_playback *p){struct stat st;if(p->bus_fd>=0)return 0;p->bus_fd=open(p->bus,O_WRONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);if(p->bus_fd<0)return -1;p->fifo=!fstat(p->bus_fd,&st)&&S_ISFIFO(st.st_mode);return 0;}
 int esp_playback_start(struct esp_playback *p,const char *url,const char *bus,const char *ca,uint64_t now){const char *s,*slash,*colon;size_t host_n;struct in_addr ip;char hostport[280];int warm=-1,clock;uint64_t origin,frames;
  if(p->state)return -1;
@@ -190,7 +191,33 @@ static int decode(struct esp_playback *p){short pcm[MINIMP3_MAX_SAMPLES_PER_FRAM
   channels=info.channels;rate=info.hz;if(rate<8000||rate>48000||channels<1||channels>2)return -1;}
  if(p->source_rate&&p->source_rate!=rate)return -1;p->source_rate=rate;p->input_frames+=(unsigned)frames;
  /* A tiny streamed block may not yet complete an output frame. */
- rc=le_radio_resample(&p->resampler,pcm,frames,channels,rate,p->output,8192);if(rc<0)return -1;p->output_len=(size_t)rc*4;p->output_sent=0;p->buffering=0;return 1;
+ rc=le_radio_resample(&p->resampler,pcm,frames,channels,rate,p->output,8192);if(rc<0)return -1;p->output_len=(size_t)rc*4;p->output_sent=0;p->buffering=0;levels_note(p,(unsigned)rc);return 1;
+}
+/* Speech level tap. The bus engine holds what it reads for about 100 ms before
+ * the speaker (see AUDIO_LEAD_MS above); the ring's own rise time is taken off
+ * that. Not measured on hardware yet: tune ESP_PLAY_LEVEL_DELAY_MS on a device. */
+#ifndef ESP_PLAY_LEVEL_DELAY_MS
+#define ESP_PLAY_LEVEL_DELAY_MS 60U
+#endif
+#define LEVEL_REF_FLOOR 0.02   /* about -34 dBFS: quieter than this is not stretched to full scale */
+#define LEVEL_REF_DECAY 0.998  /* per window: the reference halves in about 7 s */
+/* Newton square root for 0..1: keeps libm out of the units that include this file. */
+static double level_root(double x){double g=1.0;if(x<=0.0)return 0.0;for(unsigned i=0;i<24;i++)g=0.5*(g+x/g);return g;}
+/* One level per window of the block just decoded into p->output, which starts at
+ * frame p->frames. The fourth root of the power ratio is close to a 24 dB
+ * window in decibels: -24 dB maps to 0 and the voice's recent peak to 255. */
+static void levels_note(struct esp_playback *p,unsigned frames){
+ for(unsigned i=0;i<frames;i+=ESP_PLAY_LEVEL_FRAMES){unsigned n=frames-i<ESP_PLAY_LEVEL_FRAMES?frames-i:ESP_PLAY_LEVEL_FRAMES,slot;double sum=0.0,rms,x;
+  for(unsigned j=0;j<n;j++){double v=((double)p->output[2*(i+j)]+(double)p->output[2*(i+j)+1])*(0.5/32768.0);sum+=v*v;}
+  rms=level_root(sum/(double)n);p->lv_ref*=LEVEL_REF_DECAY;if(p->lv_ref<LEVEL_REF_FLOOR)p->lv_ref=LEVEL_REF_FLOOR;if(rms>p->lv_ref)p->lv_ref=rms;
+  x=(level_root(rms/p->lv_ref)-0.25)/0.75;if(x<0.0)x=0.0;if(x>1.0)x=1.0;
+  if(p->lv_n==ESP_PLAY_LEVELS){p->lv_head=(p->lv_head+1U)%ESP_PLAY_LEVELS;p->lv_n--;}
+  slot=(p->lv_head+p->lv_n++)%ESP_PLAY_LEVELS;p->lv[slot].frame=p->frames+i;p->lv[slot].level=(unsigned char)(x*255.0+0.5);}
+}
+int esp_playback_level(struct esp_playback *p,uint64_t now,unsigned *level){unsigned best=0;int due=0;
+ if(!p->clock)return 0;
+ while(p->lv_n&&p->origin+p->lv[p->lv_head].frame*1000/48000+ESP_PLAY_LEVEL_DELAY_MS<=now){if(p->lv[p->lv_head].level>best)best=p->lv[p->lv_head].level;p->lv_head=(p->lv_head+1U)%ESP_PLAY_LEVELS;p->lv_n--;due=1;}
+ if(due)*level=best;return due;
 }
 /* Never catch up a deficit: after a late tick or a stalled engine, real time
  * restarts from what was written, so the queue (and the reply) is not delayed. */

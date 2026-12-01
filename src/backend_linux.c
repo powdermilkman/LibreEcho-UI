@@ -1628,6 +1628,13 @@ static int led(struct le_backend *b, struct le_led_state *o)
     if (json_get_bool(response, "visualizer_enabled",
                       &o->visualizer_enabled) <= 0)
         o->visualizer_enabled = 1;
+    /* On by default, like the visualizer: an ledd that omits it has it on. */
+    if (json_get_bool(response, "speech_reactive", &o->speech_reactive) <= 0)
+        o->speech_reactive = 1;
+    if (json_get_string(response, "speech_style", o->speech_style,
+                        sizeof(o->speech_style)) <= 0 ||
+        (strcmp(o->speech_style, "bloom") && strcmp(o->speech_style, "drift")))
+        snprintf(o->speech_style, sizeof(o->speech_style), "glow");
     (void)json_get_string(response, "pattern", o->pattern, sizeof(o->pattern));
     (void)json_get_string(response, "visualizer_owner",
                           o->visualizer_owner, sizeof(o->visualizer_owner));
@@ -3424,6 +3431,28 @@ static int noise_start_ex(struct le_backend *b, const struct le_noise_request *r
     return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "noise_start", args);
 }
 
+static int led_speech_reactive(struct le_backend *b, int enabled)
+{
+    (void)b;
+    if (enabled != 0 && enabled != 1)
+        return LE_INVALID;
+    return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_speech_reactive",
+                                enabled ? "{\"enabled\":true}"
+                                        : "{\"enabled\":false}");
+}
+
+static int led_speech_style(struct le_backend *b, const char *style)
+{
+    char args[48];
+
+    (void)b;
+    if (!style || (strcmp(style, "glow") && strcmp(style, "bloom") &&
+                   strcmp(style, "drift")))
+        return LE_INVALID;
+    snprintf(args, sizeof(args), "{\"style\":\"%s\"}", style);
+    return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_speech_style", args);
+}
+
 static int led_idle_mode(struct le_backend *b, const char *mode, int auto_off)
 {
     char args[96];
@@ -3584,7 +3613,8 @@ static const struct le_backend_ops ops = {
     light,
     sound_sample,
     timers, timer_add, timer_cancel, timer_dismiss, timer_add_alarm,
-    noise_start_ex, led_idle_mode, led_sleep,
+    noise_start_ex, led_idle_mode, led_sleep, led_speech_reactive,
+    led_speech_style,
     recovery_configure, recovery_prepare, recovery_stop,
     network_portal,
     linux_reboot_bootloader,
