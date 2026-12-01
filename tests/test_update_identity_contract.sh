@@ -60,7 +60,7 @@ assert 'return (int)reported;' in reader
 # --- api.c publishes the whole check record from that one snapshot ----------
 assert '#include "update_identity.h"' in api
 body = api[api.index('static void update_status_json'):]
-body = body[:body.index('static const char*agent_socket_path')]
+body = body[:body.index('static int wifi_scan_json(')]
 assert api.count('update_record_read("/data/libreecho/update/check-status"') == 1, \
     'the check record must be read through one snapshot'
 # Every field of that record travels through the snapshot read: a field read on

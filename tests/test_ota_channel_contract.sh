@@ -19,7 +19,7 @@ assert 'json_get_string(q->body,"channel",channel,channel_size)' in fn
 
 # The HTTP route must use that parsed value, not re-scan the raw body.
 route = http[http.index('if(!strcmp(q.path,"/api/v1/system/update/channel")'):]
-route = route[:route.index('if(!strncmp(q.path,"/api/v1/baby-monitor/stream"')]
+route = route[:route.index('if(!strcmp(q.path,"/api/v1/diagnostics/kernel.log")')]
 assert 'api_update_channel_authorize(api,&q,&r,channel,sizeof(channel))' in route
 assert 'snprintf(action,sizeof(action),"set-channel-%s",channel)' in route
 assert 'json_get_string(q.body,"channel",channel,sizeof(channel))' not in route

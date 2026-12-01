@@ -20,8 +20,6 @@ rm -f "$CFG" "$CFG.bak" "$CFG.tmp" "$CFG.setup-complete"
 # them behind and test_api.sh expects none.
 rm -f ./build/radio-stations.json ./build/radio-stations.json.bak ./build/radio-stations.json.tmp
 cc -D_POSIX_C_SOURCE=200809L -std=c99 -Isrc tests/test_unit.c src/json.c src/config_store.c -o build/test-unit
-cc -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_news.c src/news.c src/json.c -o build/test-news
-./build/test-news
 cc -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_wifi_motion.c src/wifi_motion.c -o build/test-wifi-motion
 ./build/test-wifi-motion
 ./build/test-unit
@@ -46,7 +44,6 @@ python3 tests/test_setup_wifi_ui_contract.py
 sh tests/test_active_device_ping.sh
 sh tests/test_timezone_setup.sh
 sh tests/test_pycache_untracked.sh
-python3 tests/test_pr244_review_contract.py
 python3 tests/test_pr245_review_contract.py
 make build/test-network-health build/test-adapter-client-events build/test-gateway-probe build/test-networkd-health build/test-networkd-scan-security build/test-networkd-ap-scan build/test-nl80211-scan-transport build/test-bt-mgmt-events build/test-bt-pairing-events build/test-factory-reset
 ./build/test-networkd-scan-security
@@ -159,7 +156,6 @@ make build/test-sound-store build/test-event-sound
 ./build/test-buttond-gesture
 make build/test-wake-led-profile
 ./build/test-wake-led-profile
-sh tests/test_voice_listening_led_profile.sh
 sh tests/test_startup_animation.sh
 ./build/test-watchdog-policy
 make build/libreecho-watchdogd
@@ -196,21 +192,13 @@ make build/test-clap-detector
 ./build/test-clap-detector
 make build/test-smoke-alarm-detector
 ./build/test-smoke-alarm-detector
-sh tests/test_microphone_fanout_contract.sh
 sh tests/test_audio_retention_contract.sh
-python3 tests/test_baby_monitor_stream_contract.py
 python3 tests/test_startup_state_contract.py
 node tests/test_sidebar_status_startup.js
 python3 tests/test_wake_word_ui_contract.py
 node tests/test_wifi_security_interaction.js
-sh tests/test_local_llm_ui_contract.sh
-python3 tests/test_home_location_panel_contract.py
-python3 tests/test_weather_provider_contract.py
 python3 tools/test_virtual_echo.py
 python3 tests/test_now_playing_ui_contract.py
-make build/test-noise-playback
-./build/test-noise-playback
-node tests/test_noise_now_playing.js
 python3 tests/test_config_persist_contract.py
 python3 tests/test_web_ui_behaviour_contract.py
 node tests/test_reboot_reconnect.js
@@ -224,16 +212,10 @@ node tests/test_frontend_state_ui.js
 node tests/test_update_identity_ui.js
 node tests/test_device_name_ui.js
 node tests/test_timezone_ui.js
-node tests/test_baby_monitor_ui.js
 node tests/test_peer_pairing_ui.js
 node tests/test_voice_assistant_ha_mode_ui.js
 node tests/test_privacy_disclosure_ui.js
 node tests/test_privacy_future_reporting_ui.js
-node tests/test_assistant_clock_format_ui.js
-node tests/test_assistant_pipeline_wait_ui.js
-node tests/test_stop_without_wake_ui.js
-node tests/test_chatgpt_auth_gate_ui.js
-node tests/test_home_location_lookup_ui.js
 node tests/test_mute_lamp_ui.js
 node tests/test_reply_volume_ui.js
 node tests/test_eq_ui.js
@@ -266,7 +248,6 @@ sh tests/test_source_provenance.sh
 sh tests/test_ota_channel_contract.sh
 sh tests/test_update_failure_contract.sh
 sh tests/test_update_identity_contract.sh
-sh tests/test_stt_listening_config_contract.sh
 sh tests/test_pr95_followups_contract.sh
 sh tests/test_setup_connectivity_contract.sh
 sh tests/test_voice_pipeline_restart_contract.sh
@@ -289,23 +270,19 @@ make build/test-radiod-json
 ./build/test-radiod-json
 make build/test-radiod-mp3-frames
 ./build/test-radiod-mp3-frames
-# 0.14 feature batch: LED output/music core, sleep/nursery audio, private voice
+# 0.14 feature batch: LED output/music core, private voice
 # history, recovery AP lifecycle, and the optional pinned Opus decoder. The
 # Opus arm needs a complete static prefix; tests/test_feature_batch_build.sh
 # stages one from the host static development packages when OPUS_PREFIX is not
 # supplied.
 sh tests/test_led_core.sh
 sh tests/test_led_no_timer_fx.sh
-sh tests/run_sleep_audio_tests.sh
-sh tests/voice_history_harness.sh
-make build/libreecho-agentd build/libreecho-networkd
+make build/libreecho-networkd
 make build/test_network_recovery build/test-networkd-recovery
 ./build/test_network_recovery
 python3 tests/test_network_recovery_lifecycle.py
-python3 tests/test_history_worker_responsiveness.py
 sh tests/run_recovery_backend_integration.sh
 sh tests/test_feature_batch_api.sh
-sh tests/test_feature_batch_noise_heartbeat.sh
 node tests/test_feature_batch_ui.js
 node tests/test_theme_ui.js
 node tests/test_i18n_ui.js
@@ -381,48 +358,16 @@ cc -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -std=c99 -Wall -Wextra -Wpedantic
     -Isrc -Isrc/adapter tests/test_bt_media_resample.c src/adapter/radio_resample.c \
     -lm -o build/test-bt-media-resample
 ./build/test-bt-media-resample
-make build/test-voice-aec build/test-voice-reference build/test-voice-aec-guard build/test-spoken-time build/test-timezone
+make build/test-voice-aec build/test-voice-reference build/test-voice-aec-guard build/test-timezone
 ./build/test-voice-aec
-# #401: noise suppressor, and the local pipeline's off/on contract.
-make build/test-voice-ns build/test-voice-pipeline-noise
+# #401: noise suppressor.
+make build/test-voice-ns
 ./build/test-voice-ns
-./build/test-voice-pipeline-noise
 ./build/test-voice-reference
 ./build/test-voice-aec-guard
-./build/test-spoken-time
 ./build/test-timezone
-make build/test-voice-stream build/test-sttd build/test-llm-provider \
-    build/test-llm-http build/test-llm-store build/test-agentd
-make build/test-voice-reply build/test-voice-playback
-make build/test-voice-pipeline build/test-voice-whisper
-make build/test-voice-listening-feedback
+make build/test-voice-stream
 ./build/test-voice-stream
-./build/test-sttd
-./build/test-llm-provider
-./build/test-llm-http
-./build/test-llm-store
-./build/test-agentd
-# The voice-history clear/generation race: a clear during in-flight
-# recognition must not let the cleared transcript or failure reappear.
-make build/test-agentd-voice-history-race
-./build/test-agentd-voice-history-race
-./build/test-voice-reply
-./build/test-voice-playback
-# The silent-wake feedback regressions exist in the test-voice-listening-feedback
-# recipe, but the aggregate suite must actually execute them; a build-only line
-# let `make test` pass even when the Home Assistant path chirped again.
-./build/test-voice-listening-feedback
-python3 tests/test_voice_listening_callers.py
-make build/test-stop-intent
-./build/test-stop-intent
-python3 tests/test_stop_intent_integration.py
-./build/test-voice-whisper
-./build/test-voice-pipeline
-# Stop without the wake word (#405): the wake-free stop window in the pipeline,
-# then the real agent acting on it (timer, reply, chatter, remote STT guard).
-make build/test-voice-pipeline-stop-window build/mock-llm-curl
-./build/test-voice-pipeline-stop-window
-python3 tests/test_stop_without_wake.py
 make test-mdns
 make test-peer-auth
 make test-wake-arbiter
@@ -438,18 +383,12 @@ make test-esphome
 python3 tests/test_esphome_shipping.py
 python3 tests/test_ha_esphome_wiring.py
 python3 tests/test_ci_runtime_environment.py
-make test-wyoming-protocol
-python3 tests/test_wyoming_engines.py
 cc -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror \
     -Isrc -Isrc/adapter tests/test_ttsd.c \
     src/adapter/adapter_client.c src/adapter/adapter_server.c src/log.c \
     -o build/test-ttsd
 ./build/test-ttsd
 sh tests/test_timed.sh
-# GPT-Live: preroll ring indexing, the session state machine driven by the mock
-# transport, the delegation allow-list, and the whole daemon end-to-end against
-# a stand-in waked.
-make test-lived
 sh tests/test_timed_timeout.sh
 make build/libreecho-web
 # Owns its own port and private sound directory.
@@ -464,17 +403,6 @@ sh tests/test_setup_first_run.sh
 # First-boot provisioning drives the real daemon over loopback with the mock
 # backend and owns its own ports, so it runs outside the shared server above.
 python3 tests/test_provision_first_boot.py
-AGENT_SOCKET="$PWD/build/test-agent.sock"
-# Set the parent environment so the web daemon uses this fixture too, rather
-# than the production socket or an inherited socket from another test run.
-LIBREECHO_AGENT_SOCKET="$AGENT_SOCKET"
-export LIBREECHO_AGENT_SOCKET
-python3 tests/mock_agent_history.py "$AGENT_SOCKET" >./build/test-agent.log 2>&1 &
-agent_pid=$!
-i=0
-while [ ! -S "$AGENT_SOCKET" ]; do i=$((i+1)); [ "$i" -lt 30 ] || { cat ./build/test-agent.log; exit 1; }; sleep 0.1; done
-make build/test-timer-intent
-./build/test-timer-intent
 make build/test-timer-schedule
 ./build/test-timer-schedule
 make build/test-timer-json
@@ -487,11 +415,6 @@ make build/test-timer-persistence build/libreecho-audiod build/libreecho-timerd
 ./build/test-timer-persistence
 sh tests/test_timerd.sh
 sh tests/test_timerd_event_sound.sh
-make build/libreecho-agentd
-sh tests/test_agentd_startup_readiness_contract.sh
-sh tests/test_agentd_init_lifecycle_lock.sh
-NO_SETSID=1 sh tests/test_agentd_init_lifecycle_lock.sh
-sh tests/test_agentd_timers.sh
 # Wake clips are kept under a suite-private directory, never /data.
 LIBREECHO_VOICE_CLIP_DIR="$SUITE_TMP/voice-clips"
 export LIBREECHO_VOICE_CLIP_DIR
@@ -548,7 +471,6 @@ LIBREECHO_TEST_URL="$URL" sh tests/test_auth_bootstrap.sh
 kill "$pid"
 sh tests/test_ssh_status.sh
 sh tests/test_local_services_api.sh
-sh tests/test_news_api.sh
 wait "$pid" 2>/dev/null || true
 pid=0
 pid=0
@@ -569,9 +491,6 @@ curl -fsS "$URL/api/v1/privacy" | jq -e \
     '.data.local_only == false and .data.log_retention_hours == 168' >/dev/null
 curl -fsS "$URL/api/v1/integrations" | jq -e \
     '.data.items[] | select(.id == "home-assistant") | .enabled == true' \
-    >/dev/null
-curl -fsS "$URL/api/v1/spotify" | jq -e \
-    '.ok and .data.installed == true and .data.enabled == true and .data.status == "ready"' \
     >/dev/null
 curl -fsS "$URL/api/v1/config" | grep -q '"setup_completed":true'
 curl -fsS "$URL/" | grep -q 'LibreEcho Control Centre'

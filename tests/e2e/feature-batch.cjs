@@ -14,11 +14,9 @@
  * Covered here:
  *   - the page's real script list actually loads and executes (not a shim);
  *   - LED idle/sleep controls save, across the initial load and re-renders;
- *   - nursery sounds source/bed/tempo/fade/timer;
  *   - the USB .opus Play button appears only when the image advertises the
  *     decoder, from the real listing DOM;
- *   - recent voice list/detail/clear, including the generation-scoped stale
- *     guard that must not paint a superseded detail;
+ *   - the removed recent-voice history is neither rendered nor requested;
  *   - the owner-prepared recovery password: shown once, escaped, never cached
  *     or persisted to browser storage;
  *   - the login-only setup path: a configured owner is routed to sign-in, and
@@ -147,11 +145,11 @@ async function caseRealPageScriptList(browser) {
 
   const globals = await page.evaluate(() => ({
     ledPage: typeof window.ledPage,
-    voiceHistoryPanel: typeof window.voiceHistoryPanel,
+    simRun: typeof window.simRun,
     recoveryPanel: typeof window.recoveryPanel,
   }));
   checkEqual(globals.ledPage, 'function', 'the real app.js executed (ledPage is defined)');
-  checkEqual(globals.voiceHistoryPanel, 'function', 'the real app.js executed (voiceHistoryPanel is defined)');
+  checkEqual(globals.simRun, 'function', 'the real app.js executed (simRun is defined)');
   checkEqual(globals.recoveryPanel, 'function', 'the real app.js executed (recoveryPanel is defined)');
   check(failed.length === 0, `no page errors or failed script loads (${failed.join('; ')})`);
   await context.close();
@@ -216,60 +214,6 @@ async function caseLedSave(browser) {
   await context.close();
 }
 
-/* --------------------------------------------------------- case: nursery sounds */
-
-async function caseNurserySounds(browser) {
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  const requests = recordRequests(page);
-  /* Issue LibreEcho-Platform#253: sleep sounds live on the Nursery page, not Audio, and the old
-     /baby-monitor address still lands there. */
-  await page.goto(`${baseURL}/audio`);
-  await waitForPage(page, 'Audio');
-  checkEqual(await page.locator('#noise-colour').count(), 0, 'Audio page no longer carries the sleep-sounds panel');
-  await page.goto(`${baseURL}/baby-monitor`);
-  await waitForPage(page, 'Nursery');
-  check(new URL(page.url()).pathname === '/nursery', 'the old /baby-monitor address is rewritten to /nursery');
-
-  check(await page.locator('#noise-colour').count() === 1, 'Nursery page renders the sleep-sounds panel');
-  check(await page.locator('#noise-tempo').isHidden(), 'heart rate is hidden until Heartbeat is chosen');
-  check((await page.locator('#noise-tempo').getAttribute('min')) === '40' &&
-    (await page.locator('#noise-tempo').getAttribute('max')) === '100', 'tempo is bounded 40-100 bpm');
-
-  await page.selectOption('#noise-colour', 'heartbeat');
-  await page.selectOption('#noise-bed', 'brown');
-  await page.fill('#noise-tempo', '72');
-  await page.fill('#noise-level', '30');
-  await page.fill('#noise-fade', '120');
-  await page.selectOption('#noise-minutes', '60');
-  const startDisabled = await page.evaluate(() => document.querySelector('#noise-start').disabled);
-  check(!startDisabled, 'the nursery-sounds Start control is clickable');
-  await page.click('#noise-start');
-  await page.waitForResponse(r => r.url().includes('/api/v1/audio/noise') && r.request().method() === 'POST', { timeout: 5000 });
-  checkEqual(lastBody(requests, '/audio/noise', 'POST'),
-    JSON.stringify({ colour: 'heartbeat', source: 'heartbeat', bed: 'brown', level: 30, minutes: 60, fade_seconds: 120, tempo: 72 }),
-    'starting a heartbeat POSTs source/bed/tempo/fade/timer/level');
-
-  const audio = await (await context.request.get(serverGet('/api/v1/audio'))).json();
-  check(audio.data.noise && audio.data.noise.source === 'heartbeat' && audio.data.noise.bed === 'brown' &&
-    audio.data.noise.tempo === 72 && audio.data.noise.fade_seconds === 120,
-    'the device reflects the nursery source/bed/tempo/fade');
-
-  /* A fade longer than the timer is refused before any request leaves. */
-  const before = calls(requests, '/audio/noise', 'POST').length;
-  await page.selectOption('#noise-minutes', '15');
-  await page.fill('#noise-fade', '3000');
-  await page.evaluate(() => document.querySelector('#noise-start').click());
-  await page.waitForTimeout(250);
-  checkEqual(calls(requests, '/audio/noise', 'POST').length, before, 'a fade longer than the timer is rejected client-side');
-
-  /* Stop uses the same panel and issues a DELETE. */
-  await page.evaluate(() => document.querySelector('#noise-stop').click());
-  await page.waitForResponse(r => r.url().includes('/api/v1/audio/noise') && r.request().method() === 'DELETE', { timeout: 5000 });
-  checkEqual(calls(requests, '/audio/noise', 'DELETE').length, 1, 'Stop DELETEs the nursery-sounds endpoint');
-  await context.close();
-}
-
 /* -------------------------------------------------------- case: USB capability */
 
 async function caseUsbCapability(browser) {
@@ -318,117 +262,23 @@ async function caseUsbCapability(browser) {
 
 /* ------------------------------------------------------------ case: voice history */
 
-function voiceStamp(id) {
-  /* Matches the canonical voice_history.c serialization: ISO 8601 with a
-     numeric offset, e.g. 2026-09-30T21:00:12+00:00 (no milliseconds). */
-  return new Date(Date.UTC(2026, 8, 30, 21, 0, id)).toISOString().replace(/\.000Z$/, '+00:00');
-}
-function voiceTurns() {
-  const row = (id, status, preview) => ({
-    id, timestamp: voiceStamp(id), status,
-    transcript_preview: preview, response_preview: '',
-    transcript_truncated: false, response_truncated: false,
-    transcript_length: 0, response_length: 0, stt_ms: 0, assistant_ms: 0, tts_ms: 0, error: null,
-  });
-  /* Canonical status vocabulary (src/adapter/voice_history.c): a success turn
-     is `completed`; failures are `stt_failed`/`assistant_failed`/`tts_failed`/
-     `timed_out`; `cancelled` is neutral. The fixture must use these real values
-     so the success-styling rule is exercised against the API, not a lookalike. */
-  return [
-    row(6, 'completed', 'sixth'),
-    row(12, 'completed', 'twelfth'),
-    row(3, 'completed', 'third'),
-    row(11, 'assistant_failed', 'eleventh'),
-    row(1, 'completed', 'first'),
-    row(10, 'completed', 'tenth'),
-    row(2, 'completed', 'second'),
-    row(9, 'completed', 'ninth'),
-    row(4, 'completed', 'fourth'),
-    row(8, 'completed', 'eighth'),
-    row(5, 'completed', 'fifth'),
-    row(7, 'completed', 'seventh'),
-  ];
-}
-
+/* The on-device assistant kept the recent-voice history. Both are gone, so
+   the Simulation page must not render the panel or ask for the history. */
 async function caseVoiceHistory(browser) {
   const context = await browser.newContext();
   const page = await context.newPage();
   const requests = recordRequests(page);
-  const STALE = 'STALE-TRANSCRIPT-MARKER';
   await routeJson(page, '**/api/v1/system/features', () => ({
     simulation: true, https: false, usb_role_supported: false, usb_host: false,
     acoustic_events: false, acoustic_events_available: false,
   }));
-  await page.route('**/api/v1/assistant/history', async route => {
-    if (route.request().method() === 'DELETE') return route.fulfill({ contentType: 'application/json', body: envelope({}) });
-    return route.fulfill({ contentType: 'application/json', body: envelope({ history_generation: 4, capacity: 10, count: 12, preview_chars: 64, turns: voiceTurns() }) });
-  });
-  await page.route('**/api/v1/assistant/history/*', async route => {
-    const id = route.request().url().split('/').pop();
-    if (id === '3') await new Promise(resolve => setTimeout(resolve, 700));
-    /* The ring is newest-first capped at 10, so the rendered ids are
-       12,11,...,3; ids 1 and 2 fall outside the cap and are never painted. */
-    const transcript = id === '4' ? '<b>hello</b>' : (id === '3' ? STALE : 'transcript ' + id);
-    return route.fulfill({ contentType: 'application/json', body: envelope({ id: Number(id), transcript, response: 'reply ' + id, status: 'completed' }) });
-  });
-
   await page.goto(`${baseURL}/simulation`);
   await waitForPage(page, 'Simulation');
-  await page.waitForSelector('#voice-history .voice-turn', { timeout: 8000 });
-
-  const order = await page.$$eval('#voice-history .voice-turn', nodes => nodes.map(n => Number(n.dataset.id)));
-  checkEqual(order.length, 10, 'the recent-voice ring is capped at 10 rows');
-  checkEqual(order[0], 12, 'recent voice is newest-first');
-  check(order.includes(3) && !order.includes(2), 'only the newest 10 turns are painted (older turns are dropped)');
-  /* Prove the canonical ISO timestamp is actually rendered: a formatter that
-     only reads the legacy at_ms/at fields paints — for every canonical row. */
-  const times = await page.$$eval('#voice-history .voice-turn time', nodes => nodes.map(n => n.textContent.trim()));
-  checkEqual(times.length, 10, 'every canonical row renders a <time>');
-  check(times.every(v => v && v !== '—'), 'no canonical row shows the placeholder dash for a valid timestamp');
-  const newestTime = await page.locator('#voice-history .voice-turn[data-id="12"] time').innerText();
-  const expectedNewest = await page.evaluate(iso => new Date(iso).toLocaleTimeString(), voiceStamp(12));
-  checkEqual(newestTime, expectedNewest, 'the newest row shows its canonical ISO timestamp');
-  /* Only a canonical `completed` turn may be styled success. The failed turn
-     must carry the error class *and* render its own failure status text — the
-     old regex styling passed a lookalike `complete`/`error` vocabulary that the
-     real API never emits (regression caught by CI on a3be414). */
-  const failedStatus = page.locator('#voice-history .voice-turn[data-id="11"] .status');
-  checkEqual((await failedStatus.getAttribute('class')).trim(), 'status error',
-    'a failed turn is styled as an error, never success');
-  checkEqual((await failedStatus.innerText()).trim().toLowerCase(), 'assistant_failed',
-    'a failed turn renders its failure status text');
-  const successTexts = await page.$$eval('#voice-history .status.ok', nodes => nodes.map(n => n.textContent.trim()));
-  checkEqual(successTexts.length, 9, 'only the nine completed turns are styled success');
-  check(successTexts.every(v => v === 'completed'),
-    'no non-completed status is ever styled success');
-
-  /* Detail fetch and escaping (id 4 is inside the painted cap). */
-  await page.click('#voice-history .voice-turn[data-id="4"] .voice-detail');
-  await page.waitForResponse(r => r.url().includes('/api/v1/assistant/history/4'), { timeout: 5000 });
-  await page.waitForSelector('#voice-history .voice-turn[data-id="4"] .voice-detail-body dl', { timeout: 5000 });
-  const escaped = await page.evaluate(() => {
-    const body = document.querySelector('#voice-history .voice-turn[data-id="4"] .voice-detail-body');
-    return { text: body.textContent, hasElement: !!body.querySelector('b') };
-  });
-  check(escaped.text.includes('<b>hello</b>') && !escaped.hasElement, 'the transcript is shown as text, never injected as markup');
-
-  /* Stale guard: opening the delayed id-3 detail, then Clear bumps the
-     generation before that detail response lands — it must never paint. */
-  await page.click('#voice-history .voice-turn[data-id="3"] .voice-detail');
-  await page.click('#voice-clear');
-  await page.waitForResponse(r => r.url().includes('/api/v1/assistant/history') && r.request().method() === 'DELETE', { timeout: 5000 });
-  /* Regression (Codex review on bcfef3e): Clear sends a bodyless DELETE, and
-     the shared api() helper used to attach the CSRF header only when there was
-     a body, so the device refused it with 403. Assert the outbound header. */
-  const clearDelete = calls(requests, '/assistant/history', 'DELETE');
-  checkEqual(clearDelete.length, 1, 'Clear issues a DELETE for the voice history');
-  check(!!(clearDelete[0] && clearDelete[0].headers['x-libreecho-csrf']),
-    'the bodyless DELETE carries the CSRF header');
   await page.waitForTimeout(1200);
-  const afterClear = await page.locator('#voice-history').innerText();
-  check(afterClear.includes('No voice turns recorded yet'), 'Clear empties the recent-voice list');
-  check(!afterClear.includes(STALE), 'a detail response superseded by Clear never overwrites the list (stale guard)');
-  check(calls(requests, '/assistant/history', 'GET').length >= 1, 'the list is loaded from the collection endpoint');
+  checkEqual(await page.locator('#voice-history').count(), 0, 'the recent-voice panel is not rendered');
+  checkEqual(await page.locator('#voice-clear').count(), 0, 'there is no Clear control for a history that no longer exists');
+  checkEqual(await page.evaluate(() => typeof window.voiceHistoryPanel), 'undefined', 'the recent-voice renderer is not shipped');
+  checkEqual(calls(requests, '/assistant/history', 'GET').length, 0, 'the removed history endpoint is never requested');
   await context.close();
 }
 
@@ -590,15 +440,11 @@ async function main() {
     ['real page script list executes', caseRealPageScriptList],
     ['LED idle/sleep controls save', caseLedSave],
     ['USB .opus capability button', caseUsbCapability],
-    ['recent voice list/detail/clear stale guard', caseVoiceHistory],
+    ['recent voice history is removed', caseVoiceHistory],
     ['recovery owner prepare no-store / no storage', caseRecoverySecret],
     ['recovery settings save is usable', caseRecoverySave],
     ['login-only setup never reopens bootstrap', caseLoginOnlySetup],
     ['recovery expired session returns to sign-in', caseRecoveryExpiredSession],
-    /* Nursery sounds runs last: its POST /audio/noise currently aborts the mock
-       daemon (server-side buffer overflow owned by the server change), which
-       would otherwise knock the server out from under the cases above. */
-    ['nursery sounds source/fade/tempo', caseNurserySounds],
   ];
   for (const [name, run] of cases) {
     console.log('case: ' + name);

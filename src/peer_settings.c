@@ -12,9 +12,6 @@ struct settings_key {
 static const struct settings_key copyable[] = {
     {"wake_word", LE_SETTINGS_VOICE},
     {"wake_sensitivity", LE_SETTINGS_VOICE},
-    {"stt_max_utterance_ms", LE_SETTINGS_VOICE},
-    {"stt_end_silence_ms", LE_SETTINGS_VOICE},
-    {"stt_vad_floor_rms", LE_SETTINGS_VOICE},
     {"volume", LE_SETTINGS_AUDIO},
     {"microphone_gain", LE_SETTINGS_AUDIO},
     {"eq_preset", LE_SETTINGS_AUDIO},

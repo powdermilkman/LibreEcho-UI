@@ -45,7 +45,7 @@ echo "boundary: the init scripts still resolve their own identity"
 # The scripts keep `VAR=${VAR:-default}` -- that rule is what a caller's
 # environment used to win. Nothing here may pass another service's values;
 # that is the boundary's job, not theirs.
-for service in agentd sttd ttsd; do
+for service in ttsd; do
     script="init/libreecho-$service.init"
     for name in ARGS DAEMON PIDFILE LOGFILE; do
         expect "$(has "$name=\${$name:-" "$script")" \
@@ -54,10 +54,6 @@ for service in agentd sttd ttsd; do
 done
 
 echo "boundary: the fixture pins the shipped argv"
-expect "$(has_fixed '--socket $SOCKET --curl $CURL' init/libreecho-agentd.init)" \
-    "agentd's own argv"
-expect "$(has_fixed '--socket $SOCKET --model-dir $MODEL_ROOT --threads $THREADS' init/libreecho-sttd.init)" \
-    "sttd's own argv"
 expect "$(has_fixed '--foreground --socket $SOCKET --model-dir $MODEL_DIR --voice $VOICE' init/libreecho-ttsd.init)" \
     "ttsd's own argv"
 # ESPHome constructs quoted argv directly: no inherited ARGS string is used.
@@ -76,16 +72,8 @@ expect "$(has_fixed '--radio-socket "$RADIO_SOCKET" --timer-socket "$TIMER_SOCKE
     "ESPHome's control adapter argv"
 expect "$(has_fixed '--privacy-state "$PRIVACY_STATE" --idme-root "$IDME_ROOT"' init/libreecho-esphomed.init)" \
     "ESPHome's privacy and identity argv"
-expect "$(has_fixed 'RUNTIME_ROOT=${RUNTIME_ROOT:-/run/libreecho/features/assistant/root}' init/libreecho-agentd.init)" \
-    "agentd's runtime root"
-expect "$(has_fixed 'RUNTIME_ROOT=${RUNTIME_ROOT:-/run/libreecho/features/stt/root}' init/libreecho-sttd.init)" \
-    "sttd's runtime root"
 expect "$(has_fixed 'RUNTIME_ROOT=${RUNTIME_ROOT:-/run/libreecho/features/tts/root}' init/libreecho-ttsd.init)" \
     "ttsd's runtime root"
-expect "$(has_fixed '/run/libreecho/features/assistant/root/usr/local/sbin/libreecho-agentd' tests/test_voice_pipeline_env_isolation.c)" \
-    "the fixture expands agentd's DAEMON the same way"
-expect "$(has_fixed '/run/libreecho/features/stt/root/usr/local/sbin/libreecho-sttd' tests/test_voice_pipeline_env_isolation.c)" \
-    "the fixture expands sttd's DAEMON the same way"
 expect "$(has_fixed '/run/libreecho/features/tts/root/usr/local/sbin/libreecho-ttsd' tests/test_voice_pipeline_env_isolation.c)" \
     "the fixture expands ttsd's DAEMON the same way"
 expect "$(has_fixed 'PIDFILE=${PIDFILE:-/var/run/libreecho-esphomed.pid}' init/libreecho-esphomed.init)" \

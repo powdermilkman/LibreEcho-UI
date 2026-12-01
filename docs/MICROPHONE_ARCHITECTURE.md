@@ -46,12 +46,6 @@ line protocol:
 
 Only one capture stream is admitted at a time.
 
-The baby-monitor HTTP endpoint is a consumer of `micd`; it does not launch or
-own `tinycap`. When `libreecho-waked` is running, the endpoint subscribes to its
-shared, already-captured mono stream instead of opening a second ALSA capture.
-The raw `pcm_s24_3le` lane path remains available only when the wake service is
-absent.
-
 ## Geometry
 
 Measured on a Radar by scratching each port in turn (each port lit exactly one
@@ -86,7 +80,7 @@ unity, one per ALSA lane: the stock `libasp.so` applies `miccal.N` to lane N.
   -> fixed-beam beamformer (lanes 0, 1, 3, 4 by default)
   -> 80 Hz high-pass
   -> mono S16_LE at 16 kHz
-  -> consumers: wake word, baby monitor, voice assistant
+  -> consumers: wake word, voice assistant
 ```
 
 The beamformer (`src/adapter/mic_beamformer.c`) follows the shape of the stock

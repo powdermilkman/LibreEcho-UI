@@ -136,17 +136,17 @@ int main(void) {
     expect(request(&api,"GET","/api/v1/config",""),200,"\"setup_completed\":true");
     assert(api.setup_completed && !api.privacy_local_only && api.privacy_telemetry);
     assert(api.configured_wake_sensitivity==67 && !strcmp(api.auth_token,auth));
-    assert(api.integrations==86u); /* Setup-enabled AirPlay is visible in the parent. */
+    assert(api.integrations==71u); /* Setup keeps existing choices, enables no AirPlay, and Home Assistant owns voice unless local-only is chosen. */
     expect(request(&api,"GET","/",""),200,"LibreEcho Control Centre");
     finish(&api);
     expect(request(&api,"PUT","/api/v1/buttons","{\"tones\":false}"),200,NULL);
     assert(config_read(cfg,saved,sizeof(saved))>0);
     assert(strstr(saved,"\"privacy_local_only\": false") && strstr(saved,"\"button_tones\": false"));
-    assert(strstr(saved,"\"integrations\": 86"));
+    assert(strstr(saved,"\"integrations\": 71"));
     assert(api_init(&restarted,backend,1,0,token,NULL,csrf,cfg,NULL)==0);
     assert(refresh_setup_completed(&restarted)==0 && restarted.setup_completed);
     assert(!restarted.privacy_local_only && restarted.privacy_telemetry && !restarted.button_tones);
-    assert(restarted.integrations==86u);
+    assert(restarted.integrations==71u);
     puts("setup worker: completed state, subsequent writes and restart: ok");
     start=millis();fd=request(&api,"POST","/api/v1/network/wifi/connect","{\"ssid\":\"fixture\",\"security\":\"open\"}");
     assert(millis()-start<250);

@@ -1344,21 +1344,6 @@ static int audio(struct le_backend *b, struct le_audio_state *o)
     if (json_get_bool(response, "startup_sound", &v) > 0) { o->startup_sound = v; found = 1; }
     if (json_get_bool(response, "amplifier_on", &v) > 0) { o->amplifier_on = v; found = 1; }
     if (json_get_bool(response, "output_available", &v) > 0) { o->output_available = v; found = 1; }
-    strcpy(o->noise_colour, "white");
-    o->noise_remaining_seconds = -1;
-    if (json_get_bool(response, "noise_active", &v) > 0) { o->noise_active = v; found = 1; }
-    if (json_get_int(response, "noise_level", &v) > 0) o->noise_level = v;
-    if (json_get_int(response, "noise_remaining_seconds", &v) > 0) o->noise_remaining_seconds = v;
-    (void)json_get_string(response, "noise_colour", o->noise_colour, sizeof(o->noise_colour));
-    if (json_get_string(response, "noise_source", o->noise_source,
-                        sizeof(o->noise_source)) < 1)
-        copy_string(o->noise_source, sizeof(o->noise_source),
-                    o->noise_colour[0] ? o->noise_colour : "white");
-    if (json_get_string(response, "noise_bed", o->noise_bed,
-                        sizeof(o->noise_bed)) < 1)
-        strcpy(o->noise_bed, "none");
-    (void)json_get_int(response, "noise_tempo", &o->noise_tempo);
-    (void)json_get_int(response, "noise_fade_seconds", &o->noise_fade_seconds);
     {
         const char *path = getenv("LE_TTS_VOICE_FILE");
         FILE *voice_file;
@@ -2059,29 +2044,6 @@ static int radio_playing(struct le_backend *b, struct le_radio_status *o)
     if (json_get_bool(response, "opus", &v) > 0)
         o->opus = v;
     return LE_OK;
-}
-
-static int noise_start(struct le_backend *b, const char *colour, int level,
-                       int minutes)
-{
-    char args[128];
-
-    (void)b;
-    if (!colour || (strcmp(colour, "white") && strcmp(colour, "pink") &&
-                    strcmp(colour, "brown")))
-        return LE_INVALID;
-    if (level < 1 || level > 100 || minutes < 0 || minutes > 600)
-        return LE_INVALID;
-    snprintf(args, sizeof(args),
-             "{\"colour\":\"%s\",\"level\":%d,\"minutes\":%d}",
-             colour, level, minutes);
-    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "noise_start", args);
-}
-
-static int noise_stop(struct le_backend *b)
-{
-    (void)b;
-    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "noise_stop", NULL);
 }
 
 static int sensitivity(struct le_backend *b, int value)
@@ -2847,56 +2809,6 @@ static int airplay(struct le_backend *b, struct le_airplay_state *o)
     return LE_OK;
 }
 
-/*
- * Spotify Connect, served by a librespot-based daemon on the media bus.
- *
- * "installed" is answered by whether the daemon binary is in the image, not by
- * whether it is running: the device can legitimately have the feature switched
- * off, and a UI that cannot tell those apart offers a toggle that does nothing.
- * A device without the payload reports installed=0 and the page says so.
- */
-#define LE_SPOTIFY_DAEMON "/usr/local/sbin/libreecho-spotifyd"
-
-static int spotify(struct le_backend *b, struct le_spotify_state *o)
-{
-    char document[512];
-
-    (void)b;
-    memset(o, 0, sizeof(*o));
-    copy_string(o->status, sizeof(o->status), "unavailable");
-    copy_string(o->device_name, sizeof(o->device_name), "LibreEcho");
-    o->installed = access(LE_SPOTIFY_DAEMON, X_OK) == 0;
-    if (!o->installed)
-        return LE_OK;
-    copy_string(o->status, sizeof(o->status), "stopped");
-    if (adapter_command(LE_ADAPTER_SPOTIFY_SOCK, "status", NULL,
-                        document, sizeof(document)) == LE_OK) {
-        int value = 0;
-        if (json_get_bool(document, "enabled", &value) > 0)
-            o->enabled = value ? 1 : 0;
-        if (json_get_bool(document, "playing", &value) > 0)
-            o->playing = value ? 1 : 0;
-        (void)json_get_string(document, "device_name", o->device_name,
-                              sizeof(o->device_name));
-        copy_string(o->status, sizeof(o->status),
-                    o->playing ? "playing" : (o->enabled ? "ready" : "stopped"));
-    }
-    return LE_OK;
-}
-
-static int spotify_set(struct le_backend *b, int enabled)
-{
-    char args[32];
-
-    (void)b;
-    if (enabled != 0 && enabled != 1)
-        return LE_INVALID;
-    if (access(LE_SPOTIFY_DAEMON, X_OK) != 0)
-        return LE_NOT_SUPPORTED;
-    snprintf(args, sizeof(args), "{\"enabled\":%s}", enabled ? "true" : "false");
-    return adapter_json_command(LE_ADAPTER_SPOTIFY_SOCK, "set_enabled", args);
-}
-
 static int airplay_set(struct le_backend *b, int enabled)
 {
     char args[32];
@@ -3171,8 +3083,7 @@ static int linux_reboot_bootloader(struct le_backend *b)
  *    restarted with the rest when the reset refuses.
  *  - the daemons that own a reset-scoped file: btd
  *    (config/bluetooth.devices, config/bluetooth.keys), ledd
- *    (config/led-state.json), timerd (config/timers), agentd
- *    (config/agent.json, secrets/openai-codex.json) and waked
+ *    (config/led-state.json), timerd (config/timers) and waked
  *    (config/wake-dump-seconds and the capture audio it writes to
  *    config/wake-dump.raw).
  *  - networkd, the only component that can ask wpa_supplicant to SAVE_CONFIG,
@@ -3198,8 +3109,8 @@ static int linux_reboot_bootloader(struct le_backend *b)
  * reset stops the consumer before the producer and brings the pair back as a
  * unit, micd first -- the order the supervisor uses for the same two.
  *
- * timed, buttond, logd and the remaining voice, AirPlay and mDNS daemons (sttd,
- * ttsd, wyomingd, airplayd, mdnsd) are deliberately absent: they read the
+ * timed, buttond, logd and the remaining voice, AirPlay and mDNS daemons (ttsd,
+ * airplayd, mdnsd) are deliberately absent: they read the
  * persistent configuration or write only to /run, so none of them can recreate
  * reset-scoped state between the clear and the reboot.
  */
@@ -3209,7 +3120,6 @@ static const char *const factory_reset_services[] = {
     "/etc/init.d/libreecho-ledd.init",
     "/etc/init.d/libreecho-networkd.init",
     "/etc/init.d/libreecho-timerd.init",
-    "/etc/init.d/libreecho-agentd.init",
     "/etc/init.d/libreecho-waked.init",
     "/etc/init.d/libreecho-micd.init"
 };
@@ -3378,7 +3288,7 @@ static void destroy(struct le_backend *b)
 }
 
 /*
- * Extended noise. Only the fields the caller actually supplied are put on the
+ * Sleep light. Only the fields the caller actually supplied are put on the
  * wire: a negative number or an empty string means "not supplied", so the
  * daemon keeps its current value instead of being forced to a default. The
  * same discipline applies to sleep_light below.
@@ -3396,33 +3306,6 @@ static void destroy(struct le_backend *b)
             return LE_IO;                                                      \
         used += (size_t)n;                                                     \
     } while (0)
-
-static int noise_start_ex(struct le_backend *b, const struct le_noise_request *r)
-{
-    char args[320];
-    size_t used = 0;
-    int first = 1, n;
-
-    (void)b;
-    if (!r)
-        return LE_INVALID;
-    args[used++] = '{';
-    if (r->source[0])
-        LE_JSON_FIELD("\"source\":\"%s\"", r->source);
-    if (r->bed[0])
-        LE_JSON_FIELD("\"bed\":\"%s\"", r->bed);
-    if (r->level >= 0)
-        LE_JSON_FIELD("\"level\":%d", r->level);
-    if (r->minutes >= 0)
-        LE_JSON_FIELD("\"minutes\":%d", r->minutes);
-    if (r->tempo >= 0)
-        LE_JSON_FIELD("\"tempo\":%d", r->tempo);
-    if (r->fade_seconds >= 0)
-        LE_JSON_FIELD("\"fade_seconds\":%d", r->fade_seconds);
-    args[used++] = '}';
-    args[used] = '\0';
-    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "noise_start", args);
-}
 
 static int led_idle_mode(struct le_backend *b, const char *mode, int auto_off)
 {
@@ -3570,7 +3453,7 @@ static int speaker_boost(struct le_backend *b, int db)
 static const struct le_backend_ops ops = {
     destroy, status, device,
     audio, volume, gain, mute, tone, tts_voice, announce, stop_speech,
-    noise_start, noise_stop, simulate_audio, radio_play, radio_stop, radio_playing,
+    simulate_audio, radio_play, radio_stop, radio_playing,
     led, colour, brightness, visualizer_enabled, boot_led, led_profile, night,
     led_test,
     network, scan, connect_wifi, disconnect_wifi, hostname,
@@ -3580,11 +3463,10 @@ static const struct le_backend_ops ops = {
     bluetooth_discoverable, bluetooth_connectable, bluetooth_pairing_mode,
     airplay, airplay_set, playback,
     linux_reboot, linux_shutdown, factory_reset, tick, control,
-    spotify, spotify_set,
     light,
     sound_sample,
     timers, timer_add, timer_cancel, timer_dismiss, timer_add_alarm,
-    noise_start_ex, led_idle_mode, led_sleep,
+    led_idle_mode, led_sleep,
     recovery_configure, recovery_prepare, recovery_stop,
     network_portal,
     linux_reboot_bootloader,

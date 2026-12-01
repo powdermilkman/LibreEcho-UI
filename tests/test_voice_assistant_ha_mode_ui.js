@@ -40,7 +40,7 @@ const healthy={provider:'openai-compatible',provider_name:'Local LLM',base_url:'
   enabled:true,model:'local-model',prompt:'Be brief.',home_location:'Fixture',
   latitude:'51',longitude:'0',weather_provider:'open-meteo'};
 function voicePipeline(homeAssistant,overrides={}) {
-  return {mode:homeAssistant?'home-assistant':'local',stt:{},tts:{},
+  return {mode:homeAssistant?'home-assistant':'off',stt:{},tts:{},
     home_assistant:{protocol:'esphome',port:6053,ready:homeAssistant,connected:homeAssistant},
     restart:{state:'ready',error:''},...overrides};
 }
@@ -95,11 +95,9 @@ async function checkHaStatus(enabled,pipeline,status,okay=false) {
         'unready voice must not claim an active connection');
     }
   } else {
-    for(const id of ['use-local-provider','use-device-provider','save-wx'])
-      assert(html.includes('id="'+id+'"'),
-        'disabled HA must preserve '+id);
-    // GPT-Live is deferred from 0.14 and hidden unless LE_GPT_LIVE_UI is set.
-    assert(!html.includes('id="use-live-provider"'),'deferred GPT-Live option must stay hidden');
+    assert(html.includes('Turn on the Home Assistant integration below'),'disabled HA must say how to get voice back');
+    for(const id of ['use-local-provider','use-device-provider','use-live-provider','save-wx'])
+      assert(!html.includes('id="'+id+'"'),'removed assistant control rendered: '+id);
   }
   return html;
 }
@@ -140,7 +138,7 @@ async function checkHaStatus(enabled,pipeline,status,okay=false) {
       for(const pipeline of [null,undefined,{},new Error('Status unavailable'),
           voicePipeline(true,{home_assistant:{}}),voicePipeline(true,{restart:{}}),
           voicePipeline(true,{restart:{state:'unknown',error:''}}),
-          voicePipeline(true,{mode:'custom'}),voicePipeline(true,{mode:'local'}),
+          voicePipeline(true,{mode:'off'}),voicePipeline(true,{mode:'off'}),
           voicePipeline(true,{home_assistant:{ready:'true',connected:'true'}})]) {
         await checkHaStatus(true,pipeline,'Configured — status unavailable');
       }
@@ -153,7 +151,7 @@ async function checkHaStatus(enabled,pipeline,status,okay=false) {
       const escaped='&lt;img src=x onerror=&quot;alert(&#39;voice&#39;)&quot;&gt; &amp; rollback failed';
       for(const enabled of [true,false]) {
         const html=await checkHaStatus(enabled,voicePipeline(enabled,{
-          mode:enabled?'home-assistant':'custom',restart:{state:'failed',error}
+          mode:enabled?'home-assistant':'off',restart:{state:'failed',error}
         }),'Failed');
         assert(haIntegration(html).includes(escaped),'transition/rollback error must be escaped and visible');
         assert(!html.includes(error),'raw transition/rollback markup must not reach innerHTML');
@@ -211,24 +209,13 @@ async function checkHaStatus(enabled,pipeline,status,okay=false) {
     assert(html.includes('int-home-assistant'),'HA must remain disableable');
   }
   const local=await page(false,healthy);
-  for(const id of ['local-base-url','local-api-key','local-model','stt-wyoming-uri','tts-wyoming-uri','save-wx'])
-    assert(local.includes('id="'+id+'"'),'0.14 control lost: '+id);
-  // GPT-Live is deferred from 0.14: no provider panel, toggle or sign-in block.
-  assert(!local.includes('GPT-Live'),'deferred GPT-Live provider option must be hidden');
-  assert(!local.includes('id="use-live-provider"')&&!local.includes('id="live-auth-start"'),'deferred GPT-Live controls must be hidden');
+  for(const id of ['local-base-url','local-api-key','local-model','stt-wyoming-uri','tts-wyoming-uri','save-wx','use-local-provider','use-device-provider','use-live-provider','live-auth-start'])
+    assert(!local.includes('id="'+id+'"'),'removed assistant control rendered: '+id);
+  assert(!local.includes('GPT-Live')&&!local.includes('ChatGPT')&&!local.includes('Local LLM'));
   assert(!local.includes('Managed by Home Assistant'));
   assert(!local.includes('id="int-spotify"'),'uninstalled integration became actionable');
-  for(const mode of ['local','custom']) {
-    const html=await page(false,healthy,voicePipeline(false,{
-      mode,stt:{wyoming_uri:'tcp://fixture:10300',model:'saved-whisper'},
-      tts:{wyoming_uri:'tcp://fixture:10200',voice:'saved-piper'}
-    }));
-    for(const value of ['tcp://fixture:10300','saved-whisper','tcp://fixture:10200','saved-piper'])
-      assert(html.includes('value="'+value+'"'),mode+' lost saved Custom settings: '+value);
-    assert(/id="use-local-provider"[^>]*checked/.test(html),mode+' lost selected Local LLM');
-  }
   // Status rendering must not replace the targeted integration update with a
-  // mask-wide write, nor change the existing GPT-Live disarm on HA enable.
+  // mask-wide write, and it makes no other write.
   await page(true,healthy);
   const oldMutate=globalThis.mutate,oldApi=globalThis.api,writes=[];
   let mutation;
@@ -244,10 +231,9 @@ async function checkHaStatus(enabled,pipeline,status,okay=false) {
       assert.deepStrictEqual(mutation,{path:'/integrations/home-assistant',body:{enabled}},
         'HA toggle must preserve unrelated integration bits through its targeted update');
     }
-    assert.deepStrictEqual(writes,[{path:'/live',body:{enabled:false}}],
-      'enabling HA must keep its existing GPT-Live disarm and no other writes');
+    assert.deepStrictEqual(writes,[],'the HA toggle must make no write of its own');
   } finally {globalThis.mutate=oldMutate;globalThis.api=oldApi;}
   const down=await page(false,null);
-  assert(down.includes('Not supported')&&down.includes('Voice assistant service is unavailable'));
+  assert(!down.includes('Voice assistant service is unavailable')&&down.includes('int-home-assistant'));
   console.log('voice assistant effective-renderer mode and 0.14 preservation: ok');
 })().catch(error=>{console.error(error);process.exitCode=1;});

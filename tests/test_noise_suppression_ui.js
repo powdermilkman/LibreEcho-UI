@@ -65,8 +65,8 @@ async function audioHtml(pipeline){
 }
 
 (async () => {
-  const off = await audioHtml({mode:'local',listening:{max_utterance_ms:6000,
-    end_silence_ms:1000,vad_floor_rms:16,noise_suppression:false}});
+  const off = await audioHtml({mode:'off',listening:{
+    noise_suppression:false}});
   assert(/Noise suppression \(experimental\)/.test(off), 'switch missing');
   assert(/id="voice-ns" type="checkbox"  /.test(off), 'switch not off by default');
   assert(/save-voice-ns/.test(off), 'save button missing');
@@ -76,12 +76,12 @@ async function audioHtml(pipeline){
   assert.deepStrictEqual(puts[0], ['/voice-pipeline', {noise_suppression:true}],
     'saving did not PUT only noise_suppression to /voice-pipeline');
 
-  const on = await audioHtml({mode:'home-assistant',listening:{max_utterance_ms:6000,
-    end_silence_ms:1000,vad_floor_rms:16,noise_suppression:true}});
+  const on = await audioHtml({mode:'home-assistant',listening:{
+    noise_suppression:true}});
   assert(/id="voice-ns" type="checkbox" checked/.test(on), 'enabled state not shown');
 
-  const older = await audioHtml({mode:'local',listening:{max_utterance_ms:6000,
-    end_silence_ms:1000,vad_floor_rms:16}});
+  const older = await audioHtml({mode:'off',listening:{
+    }});
   assert(!/voice-ns/.test(older), 'switch shown for a pipeline that does not report it');
   const failed = await audioHtml(new Error('unavailable'));
   assert(!/voice-ns/.test(failed), 'switch shown when /voice-pipeline failed');

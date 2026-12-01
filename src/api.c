@@ -3,12 +3,10 @@
 #endif
 #include "version.h"
 #include "api.h"
-#include "news.h"
 #include "tls.h"
 #include "adapter/adapter.h"
 #include "adapter/timer_schedule.h"
 #include "adapter/voice_clip_store.h"
-#include "adapter/wyoming_client.h"
 #include "config_store.h"
 #include "feature_provenance.h"
 #include "authority_provenance.h"
@@ -282,11 +280,6 @@ static void update_status_json(struct api_context*c,struct api_response*r)
         (size_t)LE_UPDATE_MAX_BYTES,components,escaped_transaction_state,
         escaped_last_result,authority);
 }
-static const char*agent_socket_path(void){const char*p=getenv("LIBREECHO_AGENT_SOCKET");return p&&*p?p:LE_ADAPTER_AGENT_SOCK;}
-static int agent_command(const char*command,const char*args,char*output,size_t size){struct le_adapter*agent=le_adapter_connect(agent_socket_path(),15000);int rc;if(!agent)return LE_NOT_SUPPORTED;if(!strcmp(command,"respond"))le_adapter_set_io_timeout(agent,120000);rc=le_adapter_call(agent,command,args,output,size);le_adapter_close(agent);return rc==LE_ADAPTER_OK?LE_OK:rc==LE_ADAPTER_ERR_REJECTED?LE_INVALID:LE_IO;}
-static void agent_result(struct api_response*r,const char*command,const char*args){char data[LE_ADAPTER_MSG_MAX];int rc=agent_command(command,args,data,sizeof(data));if(rc)err(r,rc==LE_INVALID?400:rc==LE_NOT_SUPPORTED?503:502,rc,rc==LE_NOT_SUPPORTED?"Voice assistant service is unavailable":rc==LE_INVALID?data:"Voice assistant service request failed");else ok(r,data);}
-static int live_command(const char*command,const char*args,char*output,size_t size){struct le_adapter*live=le_adapter_connect(LE_ADAPTER_LIVE_SOCK,1000);int rc;if(!live)return LE_NOT_SUPPORTED;rc=le_adapter_call(live,command,args,output,size);le_adapter_close(live);return rc==LE_ADAPTER_OK?LE_OK:rc==LE_ADAPTER_ERR_REJECTED?LE_INVALID:LE_IO;}
-static void live_result(struct api_response*r,const char*command,const char*args){char data[LE_ADAPTER_MSG_MAX];int rc=live_command(command,args,data,sizeof(data));if(rc)err(r,rc==LE_INVALID?400:rc==LE_NOT_SUPPORTED?503:502,rc,rc==LE_NOT_SUPPORTED?"GPT-Live service is unavailable":rc==LE_INVALID?data:"GPT-Live service request failed");else ok(r,data);}
 static int wifi_scan_json(struct api_response*r,const struct le_wifi_scan*s){size_t i,n=0;char ssid[LE_TEXT*2],security[64],capabilities[256],band[64];int written;if(!r||!s)return -1;written=snprintf(r->body+n,sizeof(r->body)-n,"{\"ok\":true,\"data\":{\"networks\":[");if(written<0||(size_t)written>=sizeof(r->body)-n)return -1;n+=(size_t)written;for(i=0;i<s->count&&i<LE_MAX_WIFI;i++){json_escape(ssid,sizeof(ssid),s->networks[i].ssid);json_escape(security,sizeof(security),s->networks[i].security);json_escape(capabilities,sizeof(capabilities),s->networks[i].capabilities[0]?s->networks[i].capabilities:"unknown");json_escape(band,sizeof(band),s->networks[i].band[0]?s->networks[i].band:"unknown");written=snprintf(r->body+n,sizeof(r->body)-n,"%s{\"ssid\":\"%s\",\"security\":\"%s\",\"capabilities\":\"%s\",\"signal\":%d,\"rssi_dbm\":%d,\"frequency_mhz\":%d,\"channel\":%d,\"band\":\"%s\",\"wpa2_attempt\":%s}",i?",":"",ssid,security,capabilities,s->networks[i].signal,s->networks[i].rssi_dbm,s->networks[i].frequency_mhz,s->networks[i].channel,band,s->networks[i].wpa2_attempt?"true":"false");if(written<0||(size_t)written>=sizeof(r->body)-n)return -1;n+=(size_t)written;}written=snprintf(r->body+n,sizeof(r->body)-n,"]},\"error\":null}");if(written<0||(size_t)written>=sizeof(r->body)-n)return -1;r->status=200;strcpy(r->type,"application/json; charset=utf-8");r->length=n+(size_t)written;return 0;}
 static int persist_configuration(struct api_context*);
 static void radio_load(struct api_context*);
@@ -338,6 +331,9 @@ static int setup_wakeword_expected(void)
     return !strcmp(policy, "preserve") ||
            !strcmp(policy, "community-noncommercial");
 }
+/* AirPlay 2 (bit 16) and Spotify Connect (bit 32) were removed from this build. A saved
+ * configuration that still carries their bits loads with them cleared, so neither can start. */
+#define LE_REMOVED_INTEGRATIONS (16u|32u)
 static int setup_activate_installed_features(struct api_context *c)
 {
     struct le_airplay_state airplay;
@@ -360,19 +356,14 @@ static int setup_activate_installed_features(struct api_context *c)
     rc = le_set_wake_word_sensitivity(c->backend, c->configured_wake_sensitivity);
     if (rc && (rc != LE_NOT_SUPPORTED || setup_wakeword_expected()))
         return rc;
-    rc = le_set_airplay_enabled(c->backend, (c->integrations & 16u) != 0);
+    rc = le_set_airplay_enabled(c->backend, 0);
     if (rc)
         return rc;
     rc = le_get_airplay_state(c->backend, &airplay);
     if (rc || !airplay.available)
         return rc ? rc : LE_IO;
-    if (c->integrations & 16u) {
-        if (!airplay.enabled || !airplay.nqptp_running ||
-            !airplay.shairport_running)
-            return LE_IO;
-    } else if (airplay.enabled) {
+    if (airplay.enabled)
         return LE_IO;
-    }
     if (!ready || !ready[0])
         ready = "/run/libreecho/startup-ready";
     if (timeout_text && timeout_text[0]) {
@@ -389,12 +380,6 @@ static int setup_activate_installed_features(struct api_context *c)
     }
     return LE_IO;
 }
-#ifndef LE_INIT_AGENTD
-#define LE_INIT_AGENTD    "/etc/init.d/libreecho-agentd.init"
-#endif
-#ifndef LE_INIT_STTD
-#define LE_INIT_STTD      "/etc/init.d/libreecho-sttd.init"
-#endif
 #ifndef LE_INIT_TTSD
 #define LE_INIT_TTSD      "/etc/init.d/libreecho-ttsd.init"
 #endif
@@ -422,19 +407,6 @@ static int refresh_home_assistant_discovery(void)
         return LE_OK;
     return run_init_command(LE_INIT_MDNSD, "start");
 }
-static int valid_pipeline_token(const char *value)
-{
-    const unsigned char *p = (const unsigned char *)value;
-
-    if (!value || !value[0])
-        return 0;
-    while (*p) {
-        if (!isalnum(*p) && *p != '-' && *p != '_' && *p != '.')
-            return 0;
-        ++p;
-    }
-    return 1;
-}
 /* Home Assistant mode is served by libreecho-esphomed; its pidfile is one
    readiness signal for the ESPHome satellite. The wake socket, the waked
    daemon behind it, and the listening ESPHome port are the rest. */
@@ -460,8 +432,8 @@ static int voice_pipeline_restart_result = LE_OK;
  * unrelated API changes accepted while the tracked worker was running. */
 struct voice_transition_snapshot {
     struct api_context *context;
-    char mode[24],previous[24],stt_uri[320],stt_model[128],tts_uri[320],tts_voice[128];
-    unsigned ha_bit;int previous_valid,local_only,max_utterance,end_silence,vad_floor,noise_suppression;
+    char mode[24];
+    unsigned ha_bit;int local_only,noise_suppression;
 };
 static struct voice_transition_snapshot voice_transition;
 static int voice_pipeline_rolling_back;
@@ -472,16 +444,10 @@ static void voice_transition_capture(struct api_context *c)
 {
     voice_transition.context=c;
 #define CAPTURE(field,member) snprintf(voice_transition.field,sizeof(voice_transition.field),"%s",c->member)
-    CAPTURE(mode,voice_pipeline_mode);CAPTURE(previous,voice_pipeline_previous_mode);
-    CAPTURE(stt_uri,stt_wyoming_uri);CAPTURE(stt_model,stt_wyoming_model);
-    CAPTURE(tts_uri,tts_wyoming_uri);CAPTURE(tts_voice,tts_wyoming_voice);
+    CAPTURE(mode,voice_pipeline_mode);
 #undef CAPTURE
     voice_transition.ha_bit=c->integrations&1u;
-    voice_transition.previous_valid=c->voice_pipeline_previous_valid;
     voice_transition.local_only=c->privacy_local_only;
-    voice_transition.max_utterance=c->stt_max_utterance_ms;
-    voice_transition.end_silence=c->stt_end_silence_ms;
-    voice_transition.vad_floor=c->stt_vad_floor_rms;
     voice_transition.noise_suppression=c->voice_noise_suppression;
     voice_pipeline_rollback_failed=0;
 }
@@ -490,16 +456,10 @@ static void voice_transition_restore(void)
     struct api_context *c=voice_transition.context;
     if(!c)return;
 #define RESTORE(field,member) snprintf(c->member,sizeof(c->member),"%s",voice_transition.field)
-    RESTORE(mode,voice_pipeline_mode);RESTORE(previous,voice_pipeline_previous_mode);
-    RESTORE(stt_uri,stt_wyoming_uri);RESTORE(stt_model,stt_wyoming_model);
-    RESTORE(tts_uri,tts_wyoming_uri);RESTORE(tts_voice,tts_wyoming_voice);
+    RESTORE(mode,voice_pipeline_mode);
 #undef RESTORE
     c->integrations=(c->integrations&~1u)|voice_transition.ha_bit;
-    c->voice_pipeline_previous_valid=voice_transition.previous_valid;
     c->privacy_local_only=voice_transition.local_only;
-    c->stt_max_utterance_ms=voice_transition.max_utterance;
-    c->stt_end_silence_ms=voice_transition.end_silence;
-    c->stt_vad_floor_rms=voice_transition.vad_floor;
     c->voice_noise_suppression=voice_transition.noise_suppression;
 }
 
@@ -576,35 +536,25 @@ static const char *voice_pipeline_restart_error(void)
 }
 
 /*
- * Stop the voice daemons and bring them back for `mode`.
+ * Bring the voice daemons in line with `mode`: "home-assistant" runs the
+ * ESPHome satellite, "off" stops it. There is no on-device assistant.
  *
- * Every stop is attempted and the starts ALWAYS run, even when a stop
- * reported failure. That is the whole point: stop_service ends in
- * unmount_runtime, which returns non-zero whenever the payload mount is
- * busy, and the previous version treated that as fatal and returned before
- * starting anything. A single busy unmount therefore left agentd, sttd and
- * ttsd stopped with nothing to restart them, and the assistant stayed dead
- * until the device was rebooted. A failure to stop is a reason to report an
- * error, never a reason to skip the restart.
+ * ttsd is restarted in both modes because timers, alarms and the announce
+ * action speak through it; a ttsd that will not stop or start never blocks
+ * the satellite. A failed satellite stop is reported but the start is still
+ * attempted only when the stop succeeded, so two satellites never share the
+ * microphone path.
  */
 static int voice_pipeline_restart(const char *mode)
 {
-    int failed = 0, satellite_stop_failed = 0;
+    int failed = 0;
     const int ha = !strcmp(mode, "home-assistant");
 
-    if (access(LE_INIT_AGENTD,X_OK)==0 && run_init_command(LE_INIT_AGENTD, "stop"))
-        failed = 1;
-    if (access(LE_INIT_STTD,X_OK)==0 && run_init_command(LE_INIT_STTD, "stop"))
-        failed = 1;
-    /* Restarted in every mode: its engine follows the saved mode (a Custom
-       Wyoming client versus the local model), and in Home Assistant mode it
-       still speaks reminders and the announce action. In that mode a ttsd
-       that will not stop or start never blocks the satellite. */
-    if (access(LE_INIT_TTSD,X_OK)==0 && run_init_command(LE_INIT_TTSD, "stop") && !ha)
-        failed = 1;
+    if (access(LE_INIT_TTSD,X_OK)==0)
+        (void)run_init_command(LE_INIT_TTSD, "stop");
     if (access(LE_INIT_ESPHOMED, X_OK) == 0 &&
         run_init_command(LE_INIT_ESPHOMED, "stop"))
-        failed = satellite_stop_failed = 1;
+        failed = 1;
 
     if (ha) {
         unsigned tick;
@@ -624,14 +574,8 @@ static int voice_pipeline_restart(const char *mode)
         }
         return LE_IO;
     }
-    /* Never activate the local owner while HA may still own the audio path. */
-    if(satellite_stop_failed)return LE_IO;
-    if (run_init_command(LE_INIT_STTD, "start"))
-        failed = 1;
-    if (run_init_command(LE_INIT_TTSD, "start"))
-        failed = 1;
-    if (run_init_command(LE_INIT_AGENTD, "start"))
-        failed = 1;
+    if (access(LE_INIT_TTSD, X_OK) == 0)
+        (void)run_init_command(LE_INIT_TTSD, "start");
     (void)refresh_home_assistant_discovery();
     return failed ? LE_IO : LE_OK;
 }
@@ -660,10 +604,6 @@ static int apply_voice_pipeline_mode(const char *mode)
     if (!strcmp(mode, "home-assistant") &&
         access(LE_INIT_ESPHOMED, X_OK) < 0)
         return LE_NOT_SUPPORTED;
-    if (strcmp(mode,"home-assistant") &&
-        (access(LE_INIT_STTD, X_OK) < 0 || access(LE_INIT_TTSD, X_OK) < 0 ||
-         access(LE_INIT_AGENTD, X_OK) < 0))
-        return LE_NOT_SUPPORTED;
 
     child = fork();
     if (child < 0)
@@ -679,96 +619,35 @@ static int apply_voice_pipeline_mode(const char *mode)
     voice_pipeline_restart_result = LE_OK;
     return LE_BUSY;
 }
-static int pipeline_endpoint_reachable(const struct api_context *c,
-                                       const char *uri)
-{
-    int fd;
-
-    if (!uri[0] || strcmp(le_backend_mode(c->backend), "linux"))
-        return 0;
-    fd = le_wyoming_connect(uri, 500);
-    if (fd < 0)
-        return 0;
-    close(fd);
-    return 1;
-}
+/*
+ * Home Assistant is the only voice pipeline. The saved mode is either
+ * "home-assistant" or "off"; anything else -- no saved mode, or the "local"
+ * and "custom" modes of builds that still carried an on-device assistant --
+ * is read as Home Assistant. esphomed and watchdogd apply the same rule to
+ * the file. Integration bit 1 always follows the mode.
+ */
 static void ensure_voice_pipeline_config(struct api_context *c)
 {
     char saved[16384];
-    char value[320];
+    char value[32];
+    int off = 0;
 
     if (c->voice_pipeline_mode[0])
         return;
+    if (c->config_path[0] &&
+        config_read(c->config_path, saved, sizeof(saved)) > 0 &&
+        json_get_string(saved, "voice_pipeline_mode",
+                        value, sizeof(value)) == 1 && !strcmp(value, "off"))
+        off = 1;
     snprintf(c->voice_pipeline_mode, sizeof(c->voice_pipeline_mode),
-             "%s", "local");
-    snprintf(c->stt_wyoming_model, sizeof(c->stt_wyoming_model),
-             "%s", "whisper-small");
-    snprintf(c->tts_wyoming_voice, sizeof(c->tts_wyoming_voice),
-             "%s", "en_GB-alan-medium");
-    if (!c->config_path[0] ||
-        config_read(c->config_path, saved, sizeof(saved)) <= 0)
-        return;
-    if (json_get_string(saved, "voice_pipeline_mode",
-                        value, sizeof(value)) == 1 &&
-        (!strcmp(value, "local") || !strcmp(value, "custom") ||
-         !strcmp(value, "home-assistant")))
-        strcpy(c->voice_pipeline_mode, value);
-    if (json_get_string(saved, "voice_pipeline_previous_mode",
-                        value, sizeof(value)) == 1 &&
-        (!strcmp(value, "local") || !strcmp(value, "custom")) &&
-        strlen(value) < sizeof(c->voice_pipeline_previous_mode)) {
-        strcpy(c->voice_pipeline_previous_mode, value);
-        c->voice_pipeline_previous_valid = 1;
+             "%s", off ? "off" : "home-assistant");
+    if (off) {
+        c->integrations &= ~1u;
+    } else {
+        c->integrations |= 1u;
+        c->privacy_local_only = 0;
     }
-    if (json_get_string(saved, "stt_wyoming_uri",
-                        value, sizeof(value)) == 1 &&
-        (!value[0] || le_wyoming_uri_valid(value)))
-        snprintf(c->stt_wyoming_uri, sizeof(c->stt_wyoming_uri),
-                 "%s", value);
-    if (json_get_string(saved, "stt_wyoming_model",
-                        value, sizeof(value)) == 1 &&
-        valid_pipeline_token(value) &&
-        strlen(value) < sizeof(c->stt_wyoming_model))
-        strcpy(c->stt_wyoming_model, value);
-    if (json_get_string(saved, "tts_wyoming_uri",
-                        value, sizeof(value)) == 1 &&
-        (!value[0] || le_wyoming_uri_valid(value)))
-        snprintf(c->tts_wyoming_uri, sizeof(c->tts_wyoming_uri),
-                 "%s", value);
-    if (json_get_string(saved, "tts_wyoming_voice",
-                        value, sizeof(value)) == 1 &&
-        valid_pipeline_token(value) &&
-        strlen(value) < sizeof(c->tts_wyoming_voice))
-        strcpy(c->tts_wyoming_voice, value);
-    {unsigned integrations=0;
-     if((json_get_uint(saved,"integrations",&integrations)==1&&(integrations&1u))||
-        !strcmp(c->voice_pipeline_mode,"home-assistant")){
-        if(strcmp(c->voice_pipeline_mode,"home-assistant")&&!c->voice_pipeline_previous_valid){
-            snprintf(c->voice_pipeline_previous_mode,sizeof(c->voice_pipeline_previous_mode),"%s",c->voice_pipeline_mode);
-            c->voice_pipeline_previous_valid=1;
-        }
-        snprintf(c->voice_pipeline_mode,sizeof(c->voice_pipeline_mode),"home-assistant");
-        c->integrations|=1u;c->privacy_local_only=0;
-     }}
 }
-/*
- * Endpointing tunables for libreecho-sttd.  The ranges mirror the ones
- * stt_engine_wyoming.c enforces, so a value accepted here cannot be
- * silently rejected by the daemon and fall back to its own default.
- *
- * The defaults are deliberately not the daemon's: on this hardware the mic
- * path never goes truly quiet, so a low VAD floor means end-of-speech never
- * fires and every turn runs to the maximum length.  A higher floor and a
- * shorter cap keep a turn ending promptly after the speaker stops.
- *
- * End-of-speech is 1.5s rather than the daemon's 600ms because that is
- * about the length of an ordinary pause mid-sentence.  Cutting at 600ms
- * truncates anyone who pauses to think, which costs a whole retry; waiting
- * a natural beat is the cheaper error.
- */
-#define LE_STT_MAX_UTTERANCE_DEFAULT 6000
-#define LE_STT_END_SILENCE_DEFAULT 1000
-#define LE_STT_VAD_FLOOR_DEFAULT 16
 /*
  * The device has no zoneinfo database, so the timezone is a POSIX TZ string
  * such as "CST6CDT,M3.2.0,M11.1.0" rather than "America/Chicago".  It ends
@@ -856,9 +735,6 @@ static int timezone_put(struct api_context *c, const char *body, struct api_resp
     return 0;
 }
 
-static int stt_max_utterance_valid(int v){return v>=2000&&v<=20000;}
-static int stt_end_silence_valid(int v){return v>=200&&v<=3000;}
-static int stt_vad_floor_valid(int v){return v>=1&&v<=16384;}
 #define LE_AUDIO_RETENTION_DEFAULT_HOURS 24
 #define LE_AUDIO_RETENTION_DEFAULT_MAX_MB 64
 static int audio_retention_hours_valid(int v){return v==24||v==168||v==720;}
@@ -934,150 +810,46 @@ static const char *home_assistant_url(const struct api_context *c)
 static void voice_pipeline_json(struct api_context *c,
                                 struct api_response *r)
 {
-    char stt_uri[640], stt_model[256], tts_uri[640], tts_voice[256];
-    int custom;
     int home_assistant;
-    int stt_reachable;
-    int tts_reachable;
-    int satellite_ready;
     const char *restart_state;
 
     restart_state = voice_pipeline_restart_state();
     ensure_voice_pipeline_config(c);
-    custom = !strcmp(c->voice_pipeline_mode, "custom");
     home_assistant = !strcmp(c->voice_pipeline_mode, "home-assistant");
-    /* The saved stt/tts endpoints belong to the custom pipeline. Probe them
-       only in custom mode: in Home Assistant mode libreecho-esphomed is the
-       active ESPHome server and the local daemons are stopped, so probing the
-       dormant custom addresses reported unrelated custom-service health and
-       added two connection waits without checking the service that actually
-       serves the device. Surface the ESPHome satellite's own readiness
-       instead. */
-    stt_reachable = custom &&
-        pipeline_endpoint_reachable(c, c->stt_wyoming_uri);
-    tts_reachable = custom &&
-        pipeline_endpoint_reachable(c, c->tts_wyoming_uri);
-    satellite_ready = home_assistant && esphome_satellite_ready();
-
-    json_escape(stt_uri, sizeof(stt_uri), c->stt_wyoming_uri);
-    json_escape(stt_model, sizeof(stt_model), c->stt_wyoming_model);
-    json_escape(tts_uri, sizeof(tts_uri), c->tts_wyoming_uri);
-    json_escape(tts_voice, sizeof(tts_voice), c->tts_wyoming_voice);
     out(r, 200,
         "{\"ok\":true,\"data\":{\"mode\":\"%s\","
         "\"home_assistant\":{\"protocol\":\"esphome\",\"port\":6053,\"ready\":%s,\"connected\":%s},"
-        "\"stt\":{\"engine\":\"%s\",\"wyoming_uri\":\"%s\","
-        "\"model\":\"%s\",\"configured\":%s,\"reachable\":%s},"
-        "\"tts\":{\"engine\":\"%s\",\"wyoming_uri\":\"%s\","
-        "\"voice\":\"%s\",\"configured\":%s,\"reachable\":%s},"
         "\"wake_word\":{\"engine\":\"openwakeword\","
         "\"processing\":\"on-device\"},"
-        /* How long the device keeps listening after the wake word and how it
-           decides the speaker has stopped.  Surfaced so an owner can see and
-           tune them for a room with background conversation, where the VAD
-           stays active and end-of-speech would otherwise never fire. */
-        "\"listening\":{\"max_utterance_ms\":%d,"
-        "\"end_silence_ms\":%d,\"vad_floor_rms\":%d,"
-        "\"noise_suppression\":%s},"
+        "\"listening\":{\"noise_suppression\":%s},"
         "\"restart\":{\"state\":\"%s\",\"error\":\"%s\"}},\"error\":null}",
-        c->voice_pipeline_mode, satellite_ready ? "true" : "false",
+        c->voice_pipeline_mode,
+        home_assistant && esphome_satellite_ready() ? "true" : "false",
         home_assistant && esphome_satellite_connected() ? "true" : "false",
-        custom ? "wyoming" : "sherpa",
-        stt_uri, stt_model, c->stt_wyoming_uri[0] ? "true" : "false",
-        stt_reachable ? "true" : "false",
-        custom ? "wyoming" : "sherpa", tts_uri, tts_voice,
-        c->tts_wyoming_uri[0] ? "true" : "false",
-        tts_reachable ? "true" : "false",
-        c->stt_max_utterance_ms, c->stt_end_silence_ms,
-        c->stt_vad_floor_rms, c->voice_noise_suppression ? "true" : "false",
+        c->voice_noise_suppression ? "true" : "false",
         restart_state, voice_pipeline_restart_error());
 }
 static int voice_pipeline_update(struct api_context *c, const char *json)
 {
     char mode[sizeof(c->voice_pipeline_mode)];
-    char stt_uri[sizeof(c->stt_wyoming_uri)];
-    char stt_model[sizeof(c->stt_wyoming_model)];
-    char tts_uri[sizeof(c->tts_wyoming_uri)];
-    char tts_voice[sizeof(c->tts_wyoming_voice)];
-    int max_utterance = c->stt_max_utterance_ms;
-    int end_silence = c->stt_end_silence_ms;
-    int vad_floor = c->stt_vad_floor_rms;
     int noise_suppression = c->voice_noise_suppression;
+    int value;
+    int field;
 
     ensure_voice_pipeline_config(c);
     snprintf(mode, sizeof(mode), "%s", c->voice_pipeline_mode);
-    snprintf(stt_uri, sizeof(stt_uri), "%s", c->stt_wyoming_uri);
-    snprintf(stt_model, sizeof(stt_model), "%s", c->stt_wyoming_model);
-    snprintf(tts_uri, sizeof(tts_uri), "%s", c->tts_wyoming_uri);
-    snprintf(tts_voice, sizeof(tts_voice), "%s", c->tts_wyoming_voice);
-    if (json_get_string(json, "mode", mode, sizeof(mode)) < 0 ||
-        json_get_string(json, "stt_wyoming_uri",
-                        stt_uri, sizeof(stt_uri)) < 0 ||
-        json_get_string(json, "stt_model",
-                        stt_model, sizeof(stt_model)) < 0 ||
-        json_get_string(json, "tts_wyoming_uri",
-                        tts_uri, sizeof(tts_uri)) < 0 ||
-        json_get_string(json, "tts_voice",
-                        tts_voice, sizeof(tts_voice)) < 0)
+    if (json_get_string(json, "mode", mode, sizeof(mode)) < 0)
         return LE_INVALID;
-    /*
-     * Endpointing was readable but not writable, so the only way to change
-     * it was to rebuild the image -- and because persist_configuration()
-     * rewrites the file from this model, any value hand-edited into
-     * web-config.json was dropped on the next save.  Carry the three
-     * settings in the model so a PUT sticks across a reboot.
-     */
-    {
-        int value;
-        int field;
-
-        field = json_get_int(json, "max_utterance_ms", &value);
-        if (field < 0)
-            return LE_INVALID;
-        if (field == 1) {
-            if (!stt_max_utterance_valid(value))
-                return LE_INVALID;
-            max_utterance = value;
-        }
-        field = json_get_int(json, "end_silence_ms", &value);
-        if (field < 0)
-            return LE_INVALID;
-        if (field == 1) {
-            if (!stt_end_silence_valid(value))
-                return LE_INVALID;
-            end_silence = value;
-        }
-        field = json_get_int(json, "vad_floor_rms", &value);
-        if (field < 0)
-            return LE_INVALID;
-        if (field == 1) {
-            if (!stt_vad_floor_valid(value))
-                return LE_INVALID;
-            vad_floor = value;
-        }
-        /* Noise suppression on the assistant audio (#401). A boolean only:
-         * a non-boolean or repeated key is rejected rather than read as
-         * off. */
-        field = json_get_top_level_bool(json, strlen(json),
-                                        "noise_suppression", &value);
-        if (field < 0)
-            return LE_INVALID;
-        if (field == 1)
-            noise_suppression = value ? 1 : 0;
-    }
-    if (strcmp(mode, "local") && strcmp(mode, "custom") &&
-        strcmp(mode, "home-assistant"))
+    /* Noise suppression on the voice audio (#401). A boolean only: a
+     * non-boolean or repeated key is rejected rather than read as off. */
+    field = json_get_top_level_bool(json, strlen(json),
+                                    "noise_suppression", &value);
+    if (field < 0)
         return LE_INVALID;
-    if (!valid_pipeline_token(stt_model) ||
-        !valid_pipeline_token(tts_voice))
+    if (field == 1)
+        noise_suppression = value ? 1 : 0;
+    if (strcmp(mode, "off") && strcmp(mode, "home-assistant"))
         return LE_INVALID;
-    if (!strcmp(mode, "custom") &&
-        (!le_wyoming_uri_valid(stt_uri) ||
-         !le_wyoming_uri_valid(tts_uri)))
-        return LE_INVALID;
-    c->stt_max_utterance_ms = max_utterance;
-    c->stt_end_silence_ms = end_silence;
-    c->stt_vad_floor_rms = vad_floor;
     c->voice_noise_suppression = noise_suppression;
     snprintf(c->voice_pipeline_mode, sizeof(c->voice_pipeline_mode),
              "%s", mode);
@@ -1086,29 +858,17 @@ static int voice_pipeline_update(struct api_context *c, const char *json)
      * shared mDNS supervisor advertises the mDNS service from the integration
      * bit. Keep them in step, so a pipeline switch that stops the daemon can
      * never leave a stale ESPHome advertisement pointing at a closed port. */
-    if (!strcmp(mode, "home-assistant"))
+    if (!strcmp(mode, "home-assistant")) {
         c->integrations |= 1u;
-    else
+        c->privacy_local_only = 0;
+    } else {
         c->integrations &= ~1u;
-    snprintf(c->stt_wyoming_uri, sizeof(c->stt_wyoming_uri),
-             "%s", stt_uri);
-    snprintf(c->stt_wyoming_model, sizeof(c->stt_wyoming_model),
-             "%s", stt_model);
-    snprintf(c->tts_wyoming_uri, sizeof(c->tts_wyoming_uri),
-             "%s", tts_uri);
-    snprintf(c->tts_wyoming_voice, sizeof(c->tts_wyoming_voice),
-             "%s", tts_voice);
-    if (!strcmp(mode, "custom"))
-        c->privacy_local_only = 0;
-    else if (!strcmp(mode, "home-assistant"))
-        c->privacy_local_only = 0;
+    }
     return LE_OK;
 }
 int api_valid_hostname(const char*s){size_t i,n;if(!s)return 0;n=strlen(s);if(!n||n>63||s[0]=='-'||s[n-1]=='-')return 0;for(i=0;i<n;i++)if(!isalnum((unsigned char)s[i])&&s[i]!='-')return 0;return 1;}
 /* Legacy contract text retained for older host checks: security must be open or wpa2. */
 int api_valid_wifi_security(const char*s){return s&&(!strcmp(s,"open")||!strcmp(s,"wpa2"));}
-static int hex_digit(unsigned char c){if(c>='0'&&c<='9')return c-'0';if(c>='a'&&c<='f')return c-'a'+10;if(c>='A'&&c<='F')return c-'A'+10;return -1;}
-static int query_component_decode(char*outbuf,size_t out_size,const char*value,size_t value_len){size_t i=0,o=0;if(!outbuf||!out_size||!value)return -1;while(i<value_len){unsigned char c=(unsigned char)value[i++];if(c=='%'){int hi,lo;if(i+1>=value_len||(hi=hex_digit((unsigned char)value[i]))<0||(lo=hex_digit((unsigned char)value[i+1]))<0)return -1;c=(unsigned char)((hi<<4)|lo);i+=2;if(!c)return -1;}else if(c=='+')c=' ';if(o+1>=out_size)return -1;outbuf[o++]=(char)c;}outbuf[o]='\0';return 0;}
 static const char *vendor_status_path(void){const char*p=getenv("LIBREECHO_VENDOR_STATUS_PATH");return p&&*p?p:"/run/libreecho/vendor-import.status";}
 static const char *vendor_force_marker_path(void){const char*p=getenv("LIBREECHO_VENDOR_FORCE_MARKER");return p&&*p?p:"/data/libreecho/config/vendor-import-force-next-boot";}
 static const char *wlan0_path(void){const char*p=getenv("LIBREECHO_WLAN0_PATH");return p&&*p?p:"/sys/class/net/wlan0";}
@@ -1130,7 +890,7 @@ static void setup_force_next_boot(struct api_context*c,const struct api_request*
 enum setup_failure_stage{SETUP_STAGE_NONE,SETUP_STAGE_HOSTNAME,SETUP_STAGE_AUDIO,SETUP_STAGE_WAKE,SETUP_STAGE_NETWORK,SETUP_STAGE_PERSIST,SETUP_STAGE_FEATURES};
 /* setup failure responses use setup_failure_message(c) for the user-facing stage. */
 static const char*setup_failure_message(const struct api_context*c){switch(c->setup_failure_stage){case SETUP_STAGE_HOSTNAME:return "The device hostname could not be applied";case SETUP_STAGE_AUDIO:return "The initial audio volume could not be applied";case SETUP_STAGE_WAKE:return "The wake-word setting could not be applied";case SETUP_STAGE_NETWORK:return "The Wi-Fi connection could not be completed; check the access point and try again";case SETUP_STAGE_PERSIST:return "Setup settings could not be saved";case SETUP_STAGE_FEATURES:return "Installed feature services are not ready";default:return "Initial setup could not be completed";}}
-static int setup_apply(struct api_context*c,const char*j){struct le_wifi_credentials wifi;char hostname[LE_TEXT],wake[LE_TEXT],tz_raw[96],tz[64]="",tz_name[64]="";int tz_field,tz_name_field,volume,sensitivity,local_only,telemetry,crash_reports=-1,rc;memset(&wifi,0,sizeof(wifi));c->setup_failure_stage=SETUP_STAGE_NONE;if(c->setup_completed)return LE_BUSY;if(json_get_string(j,"hostname",hostname,sizeof(hostname))<1||!api_valid_hostname(hostname)||json_get_string(j,"ssid",wifi.ssid,sizeof(wifi.ssid))<1||!wifi.ssid[0]||json_get_string(j,"security",wifi.security,sizeof(wifi.security))<1||json_get_string(j,"password",wifi.password,sizeof(wifi.password))<1||json_get_int(j,"volume",&volume)<1||volume<0||volume>100||json_get_string(j,"wake_word",wake,sizeof(wake))<1||!wake[0]||json_get_int(j,"wake_sensitivity",&sensitivity)<1||sensitivity<0||sensitivity>100||json_get_bool(j,"local_only",&local_only)<1||json_get_bool(j,"diagnostic_telemetry",&telemetry)<1){memset(wifi.password,0,sizeof(wifi.password));return LE_INVALID;}/* crash_reports is optional for older setup clients; when present it must be a boolean. */if(json_get_bool(j,"crash_reports",&crash_reports)<0){memset(wifi.password,0,sizeof(wifi.password));return LE_INVALID;}/* timezone (POSIX) and timezone_name (IANA) are optional (#371): the wizard offers the browser's zone; older clients keep UTC. */tz_field=json_get_string(j,"timezone",tz_raw,sizeof(tz_raw));tz_name_field=json_get_string(j,"timezone_name",tz_name,sizeof(tz_name));if(tz_field<0||tz_name_field<0||(tz_field>0&&le_timezone_normalize(tz_raw,tz,sizeof(tz)))||(tz_name_field>0&&(!timezone_name_valid(tz_name)||tz_field<1))){memset(wifi.password,0,sizeof(wifi.password));return LE_INVALID;}if(strcmp(wifi.security,"open")&&strlen(wifi.password)<8){memset(wifi.password,0,sizeof(wifi.password));return LE_INVALID;}if(strcmp(wifi.security,"open")&&strcmp(wifi.security,"wpa2")){memset(wifi.password,0,sizeof(wifi.password));return LE_INVALID;}c->setup_failure_stage=SETUP_STAGE_HOSTNAME;if((rc=le_set_hostname(c->backend,hostname))){memset(wifi.password,0,sizeof(wifi.password));return rc;}c->setup_failure_stage=SETUP_STAGE_AUDIO;if((rc=le_set_volume(c->backend,volume))){memset(wifi.password,0,sizeof(wifi.password));return rc;}c->setup_failure_stage=SETUP_STAGE_WAKE;if((rc=le_set_wake_word(c->backend,wake))&&rc!=LE_NOT_SUPPORTED){memset(wifi.password,0,sizeof(wifi.password));return rc;}if((rc=le_set_wake_word_sensitivity(c->backend,sensitivity))&&rc!=LE_NOT_SUPPORTED){memset(wifi.password,0,sizeof(wifi.password));return rc;}c->setup_failure_stage=SETUP_STAGE_NETWORK;if((rc=le_connect_wifi(c->backend,&wifi))){memset(wifi.password,0,sizeof(wifi.password));return rc;}strncpy(c->configured_wake_word,wake,sizeof(c->configured_wake_word)-1);c->configured_wake_word[sizeof(c->configured_wake_word)-1]=0;c->configured_wake_sensitivity=sensitivity;c->configured_wake_valid=1;memset(wifi.password,0,sizeof(wifi.password));c->privacy_local_only=local_only;c->privacy_telemetry=telemetry;if(crash_reports>=0)c->privacy_crash_reports=crash_reports;if(tz_field>0){strcpy(c->timezone,tz);strcpy(c->timezone_name,tz_name);strcpy(c->timezone_source,"manual");}c->integrations|=16u;c->setup_completed=1;c->setup_failure_stage=SETUP_STAGE_PERSIST;rc=persist_configuration(c);if(!rc){snprintf(c->configured_wake_word,sizeof(c->configured_wake_word),"%s",wake);c->configured_wake_sensitivity=sensitivity;c->configured_wake_valid=1;c->setup_failure_stage=SETUP_STAGE_FEATURES;rc=setup_activate_installed_features(c);}if(!rc)rc=api_write_setup_marker(c,1);if(rc)c->setup_completed=0;else c->setup_failure_stage=SETUP_STAGE_NONE;return rc;}
+static int setup_apply(struct api_context*c,const char*j){struct le_wifi_credentials wifi;char hostname[LE_TEXT],wake[LE_TEXT],tz_raw[96],tz[64]="",tz_name[64]="";int tz_field,tz_name_field,volume,sensitivity,local_only,telemetry,crash_reports=-1,rc;memset(&wifi,0,sizeof(wifi));c->setup_failure_stage=SETUP_STAGE_NONE;if(c->setup_completed)return LE_BUSY;if(json_get_string(j,"hostname",hostname,sizeof(hostname))<1||!api_valid_hostname(hostname)||json_get_string(j,"ssid",wifi.ssid,sizeof(wifi.ssid))<1||!wifi.ssid[0]||json_get_string(j,"security",wifi.security,sizeof(wifi.security))<1||json_get_string(j,"password",wifi.password,sizeof(wifi.password))<1||json_get_int(j,"volume",&volume)<1||volume<0||volume>100||json_get_string(j,"wake_word",wake,sizeof(wake))<1||!wake[0]||json_get_int(j,"wake_sensitivity",&sensitivity)<1||sensitivity<0||sensitivity>100||json_get_bool(j,"local_only",&local_only)<1||json_get_bool(j,"diagnostic_telemetry",&telemetry)<1){memset(wifi.password,0,sizeof(wifi.password));return LE_INVALID;}/* crash_reports is optional for older setup clients; when present it must be a boolean. */if(json_get_bool(j,"crash_reports",&crash_reports)<0){memset(wifi.password,0,sizeof(wifi.password));return LE_INVALID;}/* timezone (POSIX) and timezone_name (IANA) are optional (#371): the wizard offers the browser's zone; older clients keep UTC. */tz_field=json_get_string(j,"timezone",tz_raw,sizeof(tz_raw));tz_name_field=json_get_string(j,"timezone_name",tz_name,sizeof(tz_name));if(tz_field<0||tz_name_field<0||(tz_field>0&&le_timezone_normalize(tz_raw,tz,sizeof(tz)))||(tz_name_field>0&&(!timezone_name_valid(tz_name)||tz_field<1))){memset(wifi.password,0,sizeof(wifi.password));return LE_INVALID;}if(strcmp(wifi.security,"open")&&strlen(wifi.password)<8){memset(wifi.password,0,sizeof(wifi.password));return LE_INVALID;}if(strcmp(wifi.security,"open")&&strcmp(wifi.security,"wpa2")){memset(wifi.password,0,sizeof(wifi.password));return LE_INVALID;}c->setup_failure_stage=SETUP_STAGE_HOSTNAME;if((rc=le_set_hostname(c->backend,hostname))){memset(wifi.password,0,sizeof(wifi.password));return rc;}c->setup_failure_stage=SETUP_STAGE_AUDIO;if((rc=le_set_volume(c->backend,volume))){memset(wifi.password,0,sizeof(wifi.password));return rc;}c->setup_failure_stage=SETUP_STAGE_WAKE;if((rc=le_set_wake_word(c->backend,wake))&&rc!=LE_NOT_SUPPORTED){memset(wifi.password,0,sizeof(wifi.password));return rc;}if((rc=le_set_wake_word_sensitivity(c->backend,sensitivity))&&rc!=LE_NOT_SUPPORTED){memset(wifi.password,0,sizeof(wifi.password));return rc;}c->setup_failure_stage=SETUP_STAGE_NETWORK;if((rc=le_connect_wifi(c->backend,&wifi))){memset(wifi.password,0,sizeof(wifi.password));return rc;}strncpy(c->configured_wake_word,wake,sizeof(c->configured_wake_word)-1);c->configured_wake_word[sizeof(c->configured_wake_word)-1]=0;c->configured_wake_sensitivity=sensitivity;c->configured_wake_valid=1;memset(wifi.password,0,sizeof(wifi.password));/* Local processing only means no microphone audio leaves the device, so it turns the Home Assistant voice mode off; otherwise Home Assistant owns voice. */c->privacy_local_only=local_only;snprintf(c->voice_pipeline_mode,sizeof(c->voice_pipeline_mode),"%s",local_only?"off":"home-assistant");c->integrations=local_only?c->integrations&~1u:c->integrations|1u;c->privacy_telemetry=telemetry;if(crash_reports>=0)c->privacy_crash_reports=crash_reports;if(tz_field>0){strcpy(c->timezone,tz);strcpy(c->timezone_name,tz_name);strcpy(c->timezone_source,"manual");}c->setup_completed=1;c->setup_failure_stage=SETUP_STAGE_PERSIST;rc=persist_configuration(c);if(!rc){snprintf(c->configured_wake_word,sizeof(c->configured_wake_word),"%s",wake);c->configured_wake_sensitivity=sensitivity;c->configured_wake_valid=1;c->setup_failure_stage=SETUP_STAGE_FEATURES;rc=setup_activate_installed_features(c);}if(!rc)rc=api_write_setup_marker(c,1);if(rc)c->setup_completed=0;else c->setup_failure_stage=SETUP_STAGE_NONE;return rc;}
 /*
  * Is this the real device?
  *
@@ -1276,17 +1036,22 @@ static int member_is(const struct json_member*m,const char*name){return m->name_
 /* A room is owner-set free text that is spoken into the assistant prompt and sent to Home Assistant, so it stays small and
    single-line: at most 48 bytes, no control characters, quotes or backslashes. Over-length or unsafe input is rejected, never trimmed. */
 static int room_valid(const char*room){size_t i;if(!room||strlen(room)>48)return 0;for(i=0;room[i];i++){unsigned char ch=(unsigned char)room[i];if(ch<0x20||ch==0x7f||ch=='"'||ch=='\\')return 0;}return 1;}
-int api_init(struct api_context*c,struct le_backend*b,int dev,int insecure,const char*token,const char*origin,const char*csrf,const char*config_path,const char*users_path){char saved[16384];int v;memset(c,0,sizeof(*c));strcpy(c->ui_theme,"classic");c->buttond_status_path="/run/libreecho/buttond-status";c->backend=b;c->dev_controls=dev;c->allow_insecure_lan=insecure;c->privacy_local_only=1;c->privacy_audio_retention=0;c->privacy_audio_retention_hours=LE_AUDIO_RETENTION_DEFAULT_HOURS;c->privacy_audio_max_mb=LE_AUDIO_RETENTION_DEFAULT_MAX_MB;strcpy(c->privacy_audio_mode,"none");c->privacy_audio_remote_url[0]=0;c->privacy_log_hours=24;c->privacy_active_ping=1;c->integrations=4u;c->stt_max_utterance_ms=LE_STT_MAX_UTTERANCE_DEFAULT;c->stt_end_silence_ms=LE_STT_END_SILENCE_DEFAULT;c->stt_vad_floor_rms=LE_STT_VAD_FLOOR_DEFAULT;strcpy(c->timezone,"UTC");strcpy(c->timezone_source,"manual");c->net_ssh=1;c->discoverable=1;c->discovery_fd=-1;c->button_tones=1;strcpy(c->button_action,"sound");strcpy(c->button_action_long,"same");strcpy(c->button_action_sounds,"action-1,action-2,action-3");c->button_action_brightness=70;c->button_mute_brightness=60;strcpy(c->button_short,"Start listening");strcpy(c->button_long,"Open pairing mode");if(token)strncpy(c->auth_token,token,sizeof(c->auth_token)-1);if(origin)strncpy(c->allowed_origin,origin,sizeof(c->allowed_origin)-1);if(!csrf||strlen(csrf)!=64)return -1;strncpy(c->csrf_token,csrf,sizeof(c->csrf_token)-1);if(config_path)strncpy(c->config_path,config_path,sizeof(c->config_path)-1);if(users_path){if(strlen(users_path)+strlen(".sessions")>=sizeof(c->sessions_path))return -1;strncpy(c->users_path,users_path,sizeof(c->users_path)-1);snprintf(c->sessions_path,sizeof(c->sessions_path),"%s.sessions",c->users_path);}if(c->users_path[0]&&!access(c->users_path,F_OK)&&le_auth_load(&c->auth,c->users_path)!=0){fprintf(stderr,"Unable to load LibreEcho users file: %s\n",c->users_path);return -1;}if(c->config_path[0]&&config_read(c->config_path,saved,sizeof(saved))>0){if(json_get_string(saved,"wake_word",c->configured_wake_word,sizeof(c->configured_wake_word))>0&&json_get_int(saved,"wake_sensitivity",&c->configured_wake_sensitivity)>0&&c->configured_wake_sensitivity>=0&&c->configured_wake_sensitivity<=100)c->configured_wake_valid=1;json_get_bool(saved,"privacy_local_only",&c->privacy_local_only);json_get_bool(saved,"privacy_audio_retention",&c->privacy_audio_retention);{char mode[16],url[256];int mode_rc=json_get_string(saved,"privacy_audio_mode",mode,sizeof(mode));if(mode_rc==1&&audio_retention_mode_valid(mode))strcpy(c->privacy_audio_mode,mode);else if(c->privacy_audio_retention)strcpy(c->privacy_audio_mode,"local");if(json_get_int(saved,"privacy_audio_retention_hours",&v)>0&&audio_retention_hours_valid(v))c->privacy_audio_retention_hours=v;if(json_get_int(saved,"privacy_audio_max_mb",&v)>0&&audio_retention_max_mb_valid(v))c->privacy_audio_max_mb=v;if(json_get_string(saved,"privacy_audio_remote_url",url,sizeof(url))==1&&audio_remote_url_valid(url))strcpy(c->privacy_audio_remote_url,url);{char ha_url[200];if(json_get_string(saved,"home_assistant_url",ha_url,sizeof(ha_url))==1&&home_assistant_url_valid(ha_url))strcpy(c->home_assistant_url,ha_url);}{char v[16];if(json_get_string(saved,"ui_theme",v,sizeof(v))==1&&ui_theme_valid(v))strcpy(c->ui_theme,v);if(json_get_string(saved,"color_mode",v,sizeof(v))==1&&color_mode_valid(v))strcpy(c->color_mode,v);}{char room[64];if(json_get_string(saved,"room",room,sizeof(room))==1&&room_valid(room))strcpy(c->room,room);}json_get_bool(saved,"news_enabled",&c->news_enabled);c->news_enabled=c->news_enabled?1:0;json_get_bool(saved,"do_not_disturb",&c->do_not_disturb);c->do_not_disturb=c->do_not_disturb?1:0;c->privacy_audio_retention=strcmp(c->privacy_audio_mode,"none")!=0;}json_get_bool(saved,"privacy_telemetry",&c->privacy_telemetry);json_get_bool(saved,"privacy_crash_reports",&c->privacy_crash_reports);json_get_bool(saved,"privacy_active_ping",&c->privacy_active_ping);if(json_get_int(saved,"privacy_log_hours",&v)>0)c->privacy_log_hours=v;if(json_get_int(saved,"stt_max_utterance_ms",&v)>0&&stt_max_utterance_valid(v))c->stt_max_utterance_ms=v;if(json_get_int(saved,"stt_end_silence_ms",&v)>0&&stt_end_silence_valid(v))c->stt_end_silence_ms=v;if(json_get_int(saved,"stt_vad_floor_rms",&v)>0&&stt_vad_floor_valid(v))c->stt_vad_floor_rms=v;if(json_get_bool(saved,"voice_noise_suppression",&v)>0)c->voice_noise_suppression=v?1:0;{char tzbuf[64];if(json_get_string(saved,"timezone",tzbuf,sizeof(tzbuf))>0&&timezone_valid(tzbuf))strcpy(c->timezone,tzbuf);if(json_get_string(saved,"timezone_name",tzbuf,sizeof(tzbuf))==1&&timezone_name_valid(tzbuf))strcpy(c->timezone_name,tzbuf);if(json_get_string(saved,"timezone_source",tzbuf,sizeof(tzbuf))==1&&timezone_source_valid(tzbuf))strcpy(c->timezone_source,tzbuf);}if(json_get_int(saved,"integrations",&v)>0)c->integrations=(unsigned)v;json_get_bool(saved,"feature_simulation",&c->feature_simulation);json_get_bool(saved,"feature_https",&c->feature_https);json_get_bool(saved,"feature_acoustic_events",&c->feature_acoustic_events);json_get_string(saved,"mac_wifi",c->mac_wifi,sizeof(c->mac_wifi));json_get_string(saved,"mac_bt",c->mac_bt,sizeof(c->mac_bt));json_get_bool(saved,"ssh",&c->net_ssh);json_get_bool(saved,"api_lan",&c->net_api_lan);json_get_bool(saved,"discoverable",&c->discoverable);c->discoverable=c->discoverable?1:0;json_get_bool(saved,"nearest_answers",&c->nearest_answers);c->nearest_answers=c->nearest_answers?1:0;json_get_string(saved,"button_short",c->button_short,sizeof(c->button_short));json_get_bool(saved,"button_tones",&c->button_tones);{char action[sizeof(c->button_action)],sounds[sizeof(c->button_action_sounds)];if(json_get_string(saved,"button_action",action,sizeof(action))==1&&button_action_valid(action))strcpy(c->button_action,action);if(json_get_string(saved,"button_action_long",action,sizeof(action))==1&&button_action_long_valid(action))strcpy(c->button_action_long,action);if(json_get_string(saved,"button_action_sounds",sounds,sizeof(sounds))==1&&button_sound_list_valid(sounds))strcpy(c->button_action_sounds,sounds);}{int v3;if(json_get_int(saved,"button_mute_brightness",&v3)>0&&v3>=0&&v3<=100)c->button_mute_brightness=v3;}{int v2;if(json_get_int(saved,"button_action_brightness",&v2)>0&&v2>=0&&v2<=100)c->button_action_brightness=v2;}json_get_string(saved,"button_long",c->button_long,sizeof(c->button_long));}/* Sessions are only kept across a restart when HTTPS is on. Persisting a
+int api_init(struct api_context*c,struct le_backend*b,int dev,int insecure,const char*token,const char*origin,const char*csrf,const char*config_path,const char*users_path){char saved[16384];int v,ping_off_needed=0;memset(c,0,sizeof(*c));strcpy(c->ui_theme,"classic");c->buttond_status_path="/run/libreecho/buttond-status";c->backend=b;c->dev_controls=dev;c->allow_insecure_lan=insecure;c->privacy_local_only=0;c->privacy_audio_retention=0;c->privacy_audio_retention_hours=LE_AUDIO_RETENTION_DEFAULT_HOURS;c->privacy_audio_max_mb=LE_AUDIO_RETENTION_DEFAULT_MAX_MB;strcpy(c->privacy_audio_mode,"none");c->privacy_audio_remote_url[0]=0;c->privacy_log_hours=24;c->integrations=5u;strcpy(c->timezone,"UTC");strcpy(c->timezone_source,"manual");c->net_ssh=1;c->discoverable=1;c->discovery_fd=-1;c->button_tones=1;strcpy(c->button_action,"sound");strcpy(c->button_action_long,"same");strcpy(c->button_action_sounds,"action-1,action-2,action-3");c->button_action_brightness=70;c->button_mute_brightness=60;strcpy(c->button_short,"Start listening");strcpy(c->button_long,"Open pairing mode");if(token)strncpy(c->auth_token,token,sizeof(c->auth_token)-1);if(origin)strncpy(c->allowed_origin,origin,sizeof(c->allowed_origin)-1);if(!csrf||strlen(csrf)!=64)return -1;strncpy(c->csrf_token,csrf,sizeof(c->csrf_token)-1);if(config_path)strncpy(c->config_path,config_path,sizeof(c->config_path)-1);if(users_path){if(strlen(users_path)+strlen(".sessions")>=sizeof(c->sessions_path))return -1;strncpy(c->users_path,users_path,sizeof(c->users_path)-1);snprintf(c->sessions_path,sizeof(c->sessions_path),"%s.sessions",c->users_path);}if(c->users_path[0]&&!access(c->users_path,F_OK)&&le_auth_load(&c->auth,c->users_path)!=0){fprintf(stderr,"Unable to load LibreEcho users file: %s\n",c->users_path);return -1;}if(c->config_path[0]&&config_read(c->config_path,saved,sizeof(saved))>0){if(json_get_string(saved,"wake_word",c->configured_wake_word,sizeof(c->configured_wake_word))>0&&json_get_int(saved,"wake_sensitivity",&c->configured_wake_sensitivity)>0&&c->configured_wake_sensitivity>=0&&c->configured_wake_sensitivity<=100)c->configured_wake_valid=1;json_get_bool(saved,"privacy_local_only",&c->privacy_local_only);json_get_bool(saved,"privacy_audio_retention",&c->privacy_audio_retention);{char mode[16],url[256];int mode_rc=json_get_string(saved,"privacy_audio_mode",mode,sizeof(mode));if(mode_rc==1&&audio_retention_mode_valid(mode))strcpy(c->privacy_audio_mode,mode);else if(c->privacy_audio_retention)strcpy(c->privacy_audio_mode,"local");if(json_get_int(saved,"privacy_audio_retention_hours",&v)>0&&audio_retention_hours_valid(v))c->privacy_audio_retention_hours=v;if(json_get_int(saved,"privacy_audio_max_mb",&v)>0&&audio_retention_max_mb_valid(v))c->privacy_audio_max_mb=v;if(json_get_string(saved,"privacy_audio_remote_url",url,sizeof(url))==1&&audio_remote_url_valid(url))strcpy(c->privacy_audio_remote_url,url);{char ha_url[200];if(json_get_string(saved,"home_assistant_url",ha_url,sizeof(ha_url))==1&&home_assistant_url_valid(ha_url))strcpy(c->home_assistant_url,ha_url);}{char v[16];if(json_get_string(saved,"ui_theme",v,sizeof(v))==1&&ui_theme_valid(v))strcpy(c->ui_theme,v);if(json_get_string(saved,"color_mode",v,sizeof(v))==1&&color_mode_valid(v))strcpy(c->color_mode,v);}{char room[64];if(json_get_string(saved,"room",room,sizeof(room))==1&&room_valid(room))strcpy(c->room,room);}json_get_bool(saved,"do_not_disturb",&c->do_not_disturb);c->do_not_disturb=c->do_not_disturb?1:0;c->privacy_audio_retention=strcmp(c->privacy_audio_mode,"none")!=0;}json_get_bool(saved,"privacy_telemetry",&c->privacy_telemetry);json_get_bool(saved,"privacy_crash_reports",&c->privacy_crash_reports);{int ping=1;if(json_get_bool(saved,"privacy_active_ping",&ping)!=1||ping)ping_off_needed=1;}if(json_get_int(saved,"privacy_log_hours",&v)>0)c->privacy_log_hours=v;if(json_get_bool(saved,"voice_noise_suppression",&v)>0)c->voice_noise_suppression=v?1:0;{char tzbuf[64];if(json_get_string(saved,"timezone",tzbuf,sizeof(tzbuf))>0&&timezone_valid(tzbuf))strcpy(c->timezone,tzbuf);if(json_get_string(saved,"timezone_name",tzbuf,sizeof(tzbuf))==1&&timezone_name_valid(tzbuf))strcpy(c->timezone_name,tzbuf);if(json_get_string(saved,"timezone_source",tzbuf,sizeof(tzbuf))==1&&timezone_source_valid(tzbuf))strcpy(c->timezone_source,tzbuf);}if(json_get_int(saved,"integrations",&v)>0)c->integrations=(unsigned)v&~LE_REMOVED_INTEGRATIONS;ensure_voice_pipeline_config(c);json_get_bool(saved,"feature_simulation",&c->feature_simulation);json_get_bool(saved,"feature_https",&c->feature_https);json_get_bool(saved,"feature_acoustic_events",&c->feature_acoustic_events);json_get_string(saved,"mac_wifi",c->mac_wifi,sizeof(c->mac_wifi));json_get_string(saved,"mac_bt",c->mac_bt,sizeof(c->mac_bt));json_get_bool(saved,"ssh",&c->net_ssh);json_get_bool(saved,"api_lan",&c->net_api_lan);json_get_bool(saved,"discoverable",&c->discoverable);c->discoverable=c->discoverable?1:0;json_get_bool(saved,"nearest_answers",&c->nearest_answers);c->nearest_answers=c->nearest_answers?1:0;json_get_string(saved,"button_short",c->button_short,sizeof(c->button_short));json_get_bool(saved,"button_tones",&c->button_tones);{char action[sizeof(c->button_action)],sounds[sizeof(c->button_action_sounds)];if(json_get_string(saved,"button_action",action,sizeof(action))==1&&button_action_valid(action))strcpy(c->button_action,action);if(json_get_string(saved,"button_action_long",action,sizeof(action))==1&&button_action_long_valid(action))strcpy(c->button_action_long,action);if(json_get_string(saved,"button_action_sounds",sounds,sizeof(sounds))==1&&button_sound_list_valid(sounds))strcpy(c->button_action_sounds,sounds);}{int v3;if(json_get_int(saved,"button_mute_brightness",&v3)>0&&v3>=0&&v3<=100)c->button_mute_brightness=v3;}{int v2;if(json_get_int(saved,"button_action_brightness",&v2)>0&&v2>=0&&v2<=100)c->button_action_brightness=v2;}json_get_string(saved,"button_long",c->button_long,sizeof(c->button_long));}/* Sessions are only kept across a restart when HTTPS is on. Persisting a
     bearer token extends the life of a credential, which is worth doing only
     when the transport carrying it is encrypted; over plain HTTP the token is
     * readable on the wire and a restart is the one thing that reliably clears
     * it. Sessions are loaded only after the HTTPS listener confirms it is active. */
- radio_load(c);event_bus_init(&c->events);api_log(c,"info","LibreEcho web daemon started");return 0;}
+ radio_load(c);event_bus_init(&c->events);
+ /* This build never sends the anonymous active-device ping. The sender that
+    Platform ships reads privacy_active_ping from the saved configuration, so
+    a configuration saved by an older build is rewritten once with it off. */
+ if(ping_off_needed&&persist_configuration(c))api_log(c,"warn","The saved configuration could not be rewritten with the active-device ping off");
+ api_log(c,"info","LibreEcho web daemon started");return 0;}
 static enum le_log_level api_log_level(const char*level){if(level&&!strcmp(level,"error"))return LE_LOG_ERROR;if(level&&(!strcmp(level,"warning")||!strcmp(level,"warn")))return LE_LOG_WARNING;if(level&&!strcmp(level,"debug"))return LE_LOG_DEBUG;return LE_LOG_INFO;}
 void api_log(struct api_context*c,const char*level,const char*message){char escaped[180],line[256];time_t t=time(0);struct timespec mono;long boot_seconds=0;if(clock_gettime(CLOCK_MONOTONIC,&mono)==0)boot_seconds=(long)mono.tv_sec;json_escape(escaped,sizeof(escaped),message);snprintf(line,sizeof(line),"{\"timestamp\":%ld,\"boot_seconds\":%ld,\"level\":\"%s\",\"message\":\"%s\"}",(long)t,boot_seconds,level,escaped);snprintf(c->logs[c->log_next%LE_MAX_LOGS],sizeof(c->logs[0]),"%s",line);c->log_next++;if(c->log_count<LE_MAX_LOGS)c->log_count++;event_bus_publish(&c->events,"log",line);le_log(api_log_level(level),"%s",message);}
 static int cpu_json(const struct le_system_status*s,char*outbuf,size_t size){size_t i,used=0;int n;if(!size)return -1;n=snprintf(outbuf,size,"{\"count\":%zu,\"cores\":[",s->cpu_count);if(n<0||(size_t)n>=size)return -1;used=(size_t)n;for(i=0;i<s->cpu_count&&i<LE_MAX_CPUS;i++){n=snprintf(outbuf+used,size-used,"%s{\"id\":%zu,\"online\":%s,\"utilization_percent\":%d,\"frequency_khz\":%d}",i?",":"",i,s->cpus[i].online?"true":"false",s->cpus[i].utilization,s->cpus[i].frequency_khz);if(n<0||(size_t)n>=size-used)return -1;used+=(size_t)n;}n=snprintf(outbuf+used,size-used,"]}");return n<0||(size_t)n>=size-used?-1:(int)(used+(size_t)n);}
 static void status_json(struct api_context*c,struct api_response*r){struct le_system_status s;char cpus[768],storage_percent[24],storage_used[24],storage_total[24];int rc=le_get_system_status(c->backend,&s);if(rc){err(r,503,rc,"System status is unavailable");return;}if(cpu_json(&s,cpus,sizeof(cpus))<0){err(r,503,LE_IO,"CPU status is unavailable");return;}snprintf(storage_percent,sizeof(storage_percent),s.storage_available?"%d":"null",s.storage);snprintf(storage_used,sizeof(storage_used),s.storage_available?"%d":"null",s.storage_used_mb);snprintf(storage_total,sizeof(storage_total),s.storage_total_mb>=0?"%d":"null",s.storage_total_mb);out(r,200,"{\"ok\":true,\"data\":{\"backend\":\"%s\",\"simulated\":%s,\"uptime_seconds\":%.0f,\"cpu_percent\":%d,\"cpus\":%s,\"memory_percent\":%d,\"memory_used_mb\":%d,\"memory_total_mb\":%d,\"storage_percent\":%s,\"storage_used_mb\":%s,\"storage_total_mb\":%s,\"storage_available\":%s,\"storage_state\":\"%s\",\"temperature_c\":%d,\"light_lux\":%d,\"device_state\":\"%s\"},\"error\":null}",le_backend_mode(c->backend),!strcmp(le_backend_mode(c->backend),"mock")?"true":"false",s.uptime,s.cpu,cpus,s.memory,s.memory_used_mb,s.memory_total_mb,storage_percent,storage_used,storage_total,s.storage_available?"true":"false",s.storage_state,s.temperature,s.light_lux,s.device_state);}
-static void device_json(struct api_context*c,struct api_response*r){struct le_device_info d;char n[LE_TEXT*2],h[LE_TEXT*2],model[LE_TEXT*2],serial[LE_TEXT*2],os[64],kernel[128],revision[64],backend[32],fmac[48],msrc[64];int rc=le_get_device_info(c->backend,&d);if(rc){err(r,503,rc,"Device information is unavailable");return;}json_escape(n,sizeof(n),d.name);json_escape(h,sizeof(h),d.hostname);json_escape(model,sizeof(model),d.model);json_escape(serial,sizeof(serial),d.serial);json_escape(os,sizeof(os),d.os_version);json_escape(kernel,sizeof(kernel),d.kernel);json_escape(revision,sizeof(revision),d.hardware_revision);json_escape(backend,sizeof(backend),d.backend);json_escape(fmac,sizeof(fmac),d.factory_mac);json_escape(msrc,sizeof(msrc),d.mac_source);out(r,200,"{\"ok\":true,\"data\":{\"name\":\"%s\",\"hostname\":\"%s\",\"room\":\"%s\",\"model\":\"%s\",\"serial\":\"%s\",\"os_version\":\"%s\",\"kernel\":\"%s\",\"hardware_revision\":\"%s\",\"backend\":\"%s\",\"factory_mac\":\"%s\",\"mac_source\":\"%s\",\"audio\":{\"capture\":{\"rate_hz\":16000,\"raw_channels\":9,\"microphones\":7,\"transport_channels\":2,\"format\":\"pcm_s24_3le\",\"valid_bits\":16,\"beamforming\":\"12 fixed superdirective beams on mics 0, 1, 3 and 4 with SNR-based beam selection\",\"high_pass_hz\":80,\"digital_gain\":\"4.0x\",\"response\":\"flat within 0.5 dB, 200 Hz to 7 kHz\",\"noise_floor_dbfs\":-65.3,\"thd_n_percent_max\":0.2,\"clipping_from_input_amplitude\":16000},\"output\":{\"rate_hz\":48000,\"channels\":2,\"format\":\"pcm_s16_le\",\"mixer_volume_range\":\"0-175, unity at 127\",\"buses\":[\"media\",\"system\",\"announcement\",\"alarm\"]},\"streaming\":{\"decoders\":[],\"available\":[\"airplay2\",\"bluetooth-a2dp\"],\"note\":\"no compressed-audio decoder on this image; AirPlay 2 and Bluetooth A2DP provide streaming playback\"}}},\"error\":null}",n,h,c->room,model,serial,os,kernel,revision,backend,fmac,msrc);}
+static void device_json(struct api_context*c,struct api_response*r){struct le_device_info d;char n[LE_TEXT*2],h[LE_TEXT*2],model[LE_TEXT*2],serial[LE_TEXT*2],os[64],kernel[128],revision[64],backend[32],fmac[48],msrc[64];int rc=le_get_device_info(c->backend,&d);if(rc){err(r,503,rc,"Device information is unavailable");return;}json_escape(n,sizeof(n),d.name);json_escape(h,sizeof(h),d.hostname);json_escape(model,sizeof(model),d.model);json_escape(serial,sizeof(serial),d.serial);json_escape(os,sizeof(os),d.os_version);json_escape(kernel,sizeof(kernel),d.kernel);json_escape(revision,sizeof(revision),d.hardware_revision);json_escape(backend,sizeof(backend),d.backend);json_escape(fmac,sizeof(fmac),d.factory_mac);json_escape(msrc,sizeof(msrc),d.mac_source);out(r,200,"{\"ok\":true,\"data\":{\"name\":\"%s\",\"hostname\":\"%s\",\"room\":\"%s\",\"model\":\"%s\",\"serial\":\"%s\",\"os_version\":\"%s\",\"kernel\":\"%s\",\"hardware_revision\":\"%s\",\"backend\":\"%s\",\"factory_mac\":\"%s\",\"mac_source\":\"%s\",\"audio\":{\"capture\":{\"rate_hz\":16000,\"raw_channels\":9,\"microphones\":7,\"transport_channels\":2,\"format\":\"pcm_s24_3le\",\"valid_bits\":16,\"beamforming\":\"12 fixed superdirective beams on mics 0, 1, 3 and 4 with SNR-based beam selection\",\"high_pass_hz\":80,\"digital_gain\":\"4.0x\",\"response\":\"flat within 0.5 dB, 200 Hz to 7 kHz\",\"noise_floor_dbfs\":-65.3,\"thd_n_percent_max\":0.2,\"clipping_from_input_amplitude\":16000},\"output\":{\"rate_hz\":48000,\"channels\":2,\"format\":\"pcm_s16_le\",\"mixer_volume_range\":\"0-175, unity at 127\",\"buses\":[\"media\",\"system\",\"announcement\",\"alarm\"]},\"streaming\":{\"decoders\":[],\"available\":[\"sendspin\",\"bluetooth-a2dp\"],\"note\":\"no compressed-audio decoder on this image; Sendspin and Bluetooth A2DP provide streaming playback\"}}},\"error\":null}",n,h,c->room,model,serial,os,kernel,revision,backend,fmac,msrc);}
 /*
  * Internet radio stations.
  *
@@ -1546,9 +1311,6 @@ static int radio_apply(struct api_context *c, const char *j)
     return LE_OK;
 }
 
-/* The colour arrives from audiod. Map it onto the known set rather than
-   interpolating the daemon's string straight into the response. */
-static const char*noise_colour_name(const struct le_audio_state*a){if(!strcmp(a->noise_colour,"pink"))return "pink";if(!strcmp(a->noise_colour,"brown"))return "brown";return "white";}
 /* Owner equaliser and speaker boost (owner_eq.h). One request shape for PUT
    /api/v1/audio ("eq" object, "boost_db"), configuration import and the
    settings copy (flat eq_preset/eq_bass/../boost_db keys). Every value is
@@ -1568,7 +1330,7 @@ static int eq_flat_member(const char*name,size_t name_len,const char*v,size_t vl
 static int eq_request_apply(struct api_context*c,const struct eq_request*e){int rc=LE_OK,i,halves[LE_EQ_BANDS],any_band=0;char requested[LE_EQ_PRESET_MAX];for(i=0;i<LE_EQ_BANDS;i++)any_band|=e->has_band[i];if(any_band||e->has_preset){struct le_audio_state a;int index;if((rc=le_get_audio_state(c->backend,&a)))return rc;memcpy(halves,a.eq_halves,sizeof(halves));snprintf(requested,sizeof(requested),"%s",e->has_preset?e->preset:any_band?"custom":(a.eq_preset[0]?a.eq_preset:"flat"));index=le_eq_preset_index(requested);if(e->has_preset&&index>=0&&index<LE_EQ_PRESET_COUNT)(void)le_eq_preset(index,halves);for(i=0;i<LE_EQ_BANDS;i++)if(e->has_band[i])halves[i]=e->halves[i];if((rc=le_set_owner_eq(c->backend,requested,halves)))return rc;}if(e->has_boost)rc=le_set_speaker_boost(c->backend,e->boost_db);return rc;}
 /* The "eq" object of an audio state; an out-of-range state reads as flat. */
 static int eq_state_json(const struct le_audio_state*a,char*out,size_t size){static const int flat[LE_EQ_BANDS]={0,0,0,0};const int*h=le_eq_valid_halves(a->eq_halves)?a->eq_halves:flat;const char*preset=le_eq_canonical_preset(a->eq_preset[0]?a->eq_preset:"flat",h);if(!preset)preset=le_eq_is_flat(h)?"flat":"custom";return le_eq_json(out,size,preset,h);}
-static void audio_json(struct api_context*c,struct api_response*r){struct le_audio_state a;char nsrc[40],nbed[24],eq[160];int rc=le_get_audio_state(c->backend,&a);if(rc==LE_NOT_SUPPORTED){out(r,200,"{\"ok\":true,\"data\":{\"available\":false,\"unavailable\":true,\"message\":\"Audio hardware backend is not available\"},\"error\":null}");return;}if(rc){err(r,503,rc,"Audio hardware backend status is unavailable");return;}json_escape(nsrc,sizeof(nsrc),a.noise_source[0]?a.noise_source:noise_colour_name(&a));json_escape(nbed,sizeof(nbed),a.noise_bed[0]?a.noise_bed:"none");if(eq_state_json(&a,eq,sizeof(eq))<0){err(r,503,LE_IO,"Audio hardware backend status is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"volume\":%d,\"microphone_gain\":%d,\"notification_volume\":%d,\"microphone_muted\":%s,\"startup_sound\":%s,\"amplifier_on\":%s,\"output_available\":%s,\"noise\":{\"active\":%s,\"colour\":\"%s\",\"source\":\"%s\",\"bed\":\"%s\",\"level\":%d,\"tempo\":%d,\"fade_seconds\":%d,\"remaining_seconds\":%ld},\"volume_leveling\":%s,\"reply_volume\":%d,\"reply_volume_custom\":%s,\"eq\":%s,\"boost_db\":%d,\"microphone_mix\":\"%s\",\"microphone_lane\":%d,\"tts_voice\":\"%s\",\"tts_voices\":[{\"id\":\"southern-female\",\"name\":\"Southern English — female\"},{\"id\":\"northern-male\",\"name\":\"Northern English — male\"}]},\"error\":null}",a.volume,a.microphone_gain,a.notification_volume,a.muted?"true":"false",a.startup_sound?"true":"false",a.amplifier_on?"true":"false",a.output_available?"true":"false",a.noise_active?"true":"false",noise_colour_name(&a),nsrc,nbed,a.noise_level,a.noise_tempo,a.noise_fade_seconds,a.noise_remaining_seconds,a.volume_leveling?"true":"false",a.reply_volume_custom?a.reply_volume:a.volume,a.reply_volume_custom?"true":"false",eq,le_boost_valid(a.boost_db)?a.boost_db:0,a.microphone_mix[0]?a.microphone_mix:"beamformer",a.microphone_lane,a.tts_voice[0]?a.tts_voice:"southern-female");}
+static void audio_json(struct api_context*c,struct api_response*r){struct le_audio_state a;char eq[160];int rc=le_get_audio_state(c->backend,&a);if(rc==LE_NOT_SUPPORTED){out(r,200,"{\"ok\":true,\"data\":{\"available\":false,\"unavailable\":true,\"message\":\"Audio hardware backend is not available\"},\"error\":null}");return;}if(rc){err(r,503,rc,"Audio hardware backend status is unavailable");return;}if(eq_state_json(&a,eq,sizeof(eq))<0){err(r,503,LE_IO,"Audio hardware backend status is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"volume\":%d,\"microphone_gain\":%d,\"notification_volume\":%d,\"microphone_muted\":%s,\"startup_sound\":%s,\"amplifier_on\":%s,\"output_available\":%s,\"volume_leveling\":%s,\"reply_volume\":%d,\"reply_volume_custom\":%s,\"eq\":%s,\"boost_db\":%d,\"microphone_mix\":\"%s\",\"microphone_lane\":%d,\"tts_voice\":\"%s\",\"tts_voices\":[{\"id\":\"southern-female\",\"name\":\"Southern English — female\"},{\"id\":\"northern-male\",\"name\":\"Northern English — male\"}]},\"error\":null}",a.volume,a.microphone_gain,a.notification_volume,a.muted?"true":"false",a.startup_sound?"true":"false",a.amplifier_on?"true":"false",a.output_available?"true":"false",a.volume_leveling?"true":"false",a.reply_volume_custom?a.reply_volume:a.volume,a.reply_volume_custom?"true":"false",eq,le_boost_valid(a.boost_db)?a.boost_db:0,a.microphone_mix[0]?a.microphone_mix:"beamformer",a.microphone_lane,a.tts_voice[0]?a.tts_voice:"southern-female");}
 /*
  * Internet radio is folded into the playback answer here rather than in the
  * backend, because the station's display name comes from the configured list
@@ -1593,27 +1355,20 @@ static int playback_radio(struct api_context*c,struct le_playback_state*p,char*s
  * only, and the Bluetooth stack here is an AVRCP *target*, which answers
  * transport commands and cannot send them. Neither can be paused from here.
  */
-/* audiod owns sleep-source liveness. Rebuild labels on every answer, never
-   from the selected-but-stopped colour. Named integrations and real metadata
-   win over noise if multiple producers share the media bus. */
-static void playback_noise(struct api_context*c,struct le_playback_state*p){struct le_audio_state a;const char*source,*title;if((strcmp(p->state,"idle")&&strcmp(p->state,"playing"))||(p->source[0]&&strcmp(p->source,"media"))||p->metadata_available||p->title[0]||p->artist[0]||p->album[0])return;if(le_get_audio_state(c->backend,&a)!=LE_OK||!a.noise_active)return;source=a.noise_source[0]?a.noise_source:a.noise_colour;if(!strcmp(source,"white"))title="White Noise";else if(!strcmp(source,"pink"))title="Pink Noise";else if(!strcmp(source,"brown"))title="Brown Noise";else if(!strcmp(source,"heartbeat"))title="Heartbeat";else return;snprintf(p->state,sizeof(p->state),"playing");snprintf(p->source,sizeof(p->source),"noise");snprintf(p->title,sizeof(p->title),"%s",title);p->media_active=1;p->metadata_available=1;}
 static int transport_station(struct api_context*c){size_t i;if(!c->radio_last_word[0])return -1;for(i=0;i<c->radio_count;i++)if(!strcmp(c->radio[i].word,c->radio_last_word))return c->radio[i].enabled?(int)i:-1;return -1;}
-static void transport_json(struct api_context*c,const struct le_playback_state*p,int radio_playing,char*out_buf,size_t size){const char*reason;int can_play=0,can_stop=0;if(radio_playing){can_stop=1;reason="A live radio stream can be stopped but not paused; starting it again rejoins the broadcast where it is now.";}else if(!strcmp(p->source,"noise")){reason="Sleep audio is controlled from the Audio page; use its Stop control.";}else if(!strcmp(p->source,"airplay2")){reason="AirPlay playback is controlled from the device that started it; LibreEcho is the speaker.";}else if(!strcmp(p->source,"bluetooth")){reason="Bluetooth playback is controlled from the connected device; LibreEcho is an AVRCP target and cannot send transport commands.";}else if(transport_station(c)>=0){can_play=1;reason="Internet radio is the only source LibreEcho starts and stops; a live stream cannot be paused.";}else{reason="Nothing here can be started: internet radio is the only source LibreEcho controls, and no station has been started in this session.";}snprintf(out_buf,size,"{\"play\":%s,\"pause\":false,\"stop\":%s,\"reason\":\"%s\"}",can_play?"true":"false",can_stop?"true":"false",reason);}
-static void playback_json(struct api_context*c,struct api_response*r){struct le_playback_state p;char state[48],source[80],title[LE_MEDIA_TEXT*2+2],artist[LE_MEDIA_TEXT*2+2],album[LE_MEDIA_TEXT*2+2],station[LE_MEDIA_TEXT*2+2],source_json[96],title_json[LE_MEDIA_TEXT*2+8],artist_json[LE_MEDIA_TEXT*2+8],album_json[LE_MEDIA_TEXT*2+8],station_json[LE_MEDIA_TEXT*2+8],transport[512];char station_raw[LE_MEDIA_TEXT+1];int rc=le_get_playback_state(c->backend,&p),radio_playing;if(rc){err(r,503,rc,"Playback status is unavailable");return;}radio_playing=playback_radio(c,&p,station_raw,sizeof(station_raw));if(!radio_playing)playback_noise(c,&p);transport_json(c,&p,radio_playing,transport,sizeof(transport));json_escape(state,sizeof(state),p.state);json_escape(source,sizeof(source),p.source);json_escape(title,sizeof(title),p.title);json_escape(artist,sizeof(artist),p.artist);json_escape(album,sizeof(album),p.album);json_escape(station,sizeof(station),station_raw);if(source[0])snprintf(source_json,sizeof(source_json),"\"%s\"",source);else strcpy(source_json,"null");if(title[0])snprintf(title_json,sizeof(title_json),"\"%s\"",title);else strcpy(title_json,"null");if(artist[0])snprintf(artist_json,sizeof(artist_json),"\"%s\"",artist);else strcpy(artist_json,"null");if(album[0])snprintf(album_json,sizeof(album_json),"\"%s\"",album);else strcpy(album_json,"null");if(station[0])snprintf(station_json,sizeof(station_json),"\"%s\"",station);else strcpy(station_json,"null");out(r,200,"{\"ok\":true,\"data\":{\"state\":\"%s\",\"source\":%s,\"buses\":{\"media\":%s,\"system\":%s,\"announcement\":%s,\"alarm\":%s},\"metadata\":{\"available\":%s,\"title\":%s,\"artist\":%s,\"album\":%s,\"station\":%s},\"transport\":%s},\"error\":null}",state,source_json,p.media_active?"true":"false",p.system_active?"true":"false",p.announcement_active?"true":"false",p.alarm_active?"true":"false",p.metadata_available?"true":"false",title_json,artist_json,album_json,station_json,transport);}
+static void transport_json(struct api_context*c,const struct le_playback_state*p,int radio_playing,char*out_buf,size_t size){const char*reason;int can_play=0,can_stop=0;if(radio_playing){can_stop=1;reason="A live radio stream can be stopped but not paused; starting it again rejoins the broadcast where it is now.";}else if(!strcmp(p->source,"airplay2")){reason="AirPlay playback is controlled from the device that started it; LibreEcho is the speaker.";}else if(!strcmp(p->source,"bluetooth")){reason="Bluetooth playback is controlled from the connected device; LibreEcho is an AVRCP target and cannot send transport commands.";}else if(transport_station(c)>=0){can_play=1;reason="Internet radio is the only source LibreEcho starts and stops; a live stream cannot be paused.";}else{reason="Nothing here can be started: internet radio is the only source LibreEcho controls, and no station has been started in this session.";}snprintf(out_buf,size,"{\"play\":%s,\"pause\":false,\"stop\":%s,\"reason\":\"%s\"}",can_play?"true":"false",can_stop?"true":"false",reason);}
+static void playback_json(struct api_context*c,struct api_response*r){struct le_playback_state p;char state[48],source[80],title[LE_MEDIA_TEXT*2+2],artist[LE_MEDIA_TEXT*2+2],album[LE_MEDIA_TEXT*2+2],station[LE_MEDIA_TEXT*2+2],source_json[96],title_json[LE_MEDIA_TEXT*2+8],artist_json[LE_MEDIA_TEXT*2+8],album_json[LE_MEDIA_TEXT*2+8],station_json[LE_MEDIA_TEXT*2+8],transport[512];char station_raw[LE_MEDIA_TEXT+1];int rc=le_get_playback_state(c->backend,&p),radio_playing;if(rc){err(r,503,rc,"Playback status is unavailable");return;}radio_playing=playback_radio(c,&p,station_raw,sizeof(station_raw));transport_json(c,&p,radio_playing,transport,sizeof(transport));json_escape(state,sizeof(state),p.state);json_escape(source,sizeof(source),p.source);json_escape(title,sizeof(title),p.title);json_escape(artist,sizeof(artist),p.artist);json_escape(album,sizeof(album),p.album);json_escape(station,sizeof(station),station_raw);if(source[0])snprintf(source_json,sizeof(source_json),"\"%s\"",source);else strcpy(source_json,"null");if(title[0])snprintf(title_json,sizeof(title_json),"\"%s\"",title);else strcpy(title_json,"null");if(artist[0])snprintf(artist_json,sizeof(artist_json),"\"%s\"",artist);else strcpy(artist_json,"null");if(album[0])snprintf(album_json,sizeof(album_json),"\"%s\"",album);else strcpy(album_json,"null");if(station[0])snprintf(station_json,sizeof(station_json),"\"%s\"",station);else strcpy(station_json,"null");out(r,200,"{\"ok\":true,\"data\":{\"state\":\"%s\",\"source\":%s,\"buses\":{\"media\":%s,\"system\":%s,\"announcement\":%s,\"alarm\":%s},\"metadata\":{\"available\":%s,\"title\":%s,\"artist\":%s,\"album\":%s,\"station\":%s},\"transport\":%s},\"error\":null}",state,source_json,p.media_active?"true":"false",p.system_active?"true":"false",p.announcement_active?"true":"false",p.alarm_active?"true":"false",p.metadata_available?"true":"false",title_json,artist_json,album_json,station_json,transport);}
 /*
  * POST /api/v1/playback/transport. "pause" is accepted and refused with the
  * reason rather than rejected as a bad action: a client that asks deserves to
  * be told why the device cannot do it.
  */
 static void playback_transport(struct api_context*c,const struct api_request*q,struct api_response*r){struct le_playback_state p;struct le_radio_status radio;char action[16];int station,rc;if(json_get_string(q->body,"action",action,sizeof(action))<1){err(r,400,LE_INVALID,"Action must be \"play\", \"pause\" or \"stop\"");return;}if(!strcmp(action,"pause")){err(r,501,LE_NOT_SUPPORTED,"A live radio stream cannot be paused, and AirPlay and Bluetooth playback is controlled from the device that started it");return;}if(strcmp(action,"play")&&strcmp(action,"stop")){err(r,400,LE_INVALID,"Action must be \"play\", \"pause\" or \"stop\"");return;}if(le_radio_playing(c->backend,&radio)!=LE_OK){err(r,501,LE_NOT_SUPPORTED,"Stream playback is not available on this image");return;}if(!strcmp(action,"stop")){if(!radio.playing){if(le_get_playback_state(c->backend,&p)==LE_OK&&(!strcmp(p.source,"airplay2")||!strcmp(p.source,"bluetooth"))){err(r,409,LE_BUSY,"That source is controlled from the device that started it; LibreEcho cannot stop it");return;}err(r,409,LE_BUSY,"Nothing is playing that LibreEcho can stop");return;}rc=le_radio_stop(c->backend);if(rc){err(r,503,rc,"Playback could not be stopped");return;}api_log(c,"info","Playback stopped from the transport control");playback_json(c,r);return;}if(radio.playing){err(r,409,LE_BUSY,"A stream is already playing");return;}station=transport_station(c);if(station<0){err(r,409,LE_BUSY,"No station has been started in this session, so there is nothing to start again");return;}rc=le_radio_play(c->backend,c->radio[station].url);if(rc){err(r,rc==LE_NOT_SUPPORTED?501:503,rc,rc==LE_NOT_SUPPORTED?"Stream playback is not available on this image":"The station could not be played");return;}api_log(c,"info","Playback started from the transport control");playback_json(c,r);return;}
-static int miccal_read(int values[7],int present[7]){int i,v,count=0;char path[64];FILE*f;for(i=0;i<7;i++){values[i]=16384;present[i]=0;snprintf(path,sizeof(path),"/proc/idme/miccal.%d",i);f=fopen(path,"r");if(f){if(fscanf(f,"%d",&v)==1&&v>=0&&v<=65535){values[i]=v;present[i]=1;count++;}fclose(f);}}if(!count){f=fopen("/proc/idme/miccal","r");if(f){for(i=0;i<7;i++)if(fscanf(f,"%d",&v)==1&&v>=0&&v<=65535){values[i]=v;present[i]=1;count++;}fclose(f);}}return count;}
-static void baby_monitor_local_json(struct api_context*c,struct api_response*r){FILE*f;char line[512],name[256],sources[30000],calibration[1024];int values[7],present[7],i,calibrated=miccal_read(values,present),available=0,simulated=!strcmp(le_backend_mode(c->backend),"mock");sources[0]='\0';calibration[0]='\0';for(i=0;i<7;i++)snprintf(calibration+strlen(calibration),sizeof(calibration)-strlen(calibration),"%s%d",i?",":"",values[i]);f=fopen("/proc/asound/pcm","r");if(f){while(fgets(line,sizeof(line),f)){unsigned card,device;if(sscanf(line,"%u-%u: %255[^\n]",&card,&device,name)!=3)continue;if(card!=0||device!=24||!strstr(name,"Capture"))continue;{char pcm[64],escaped[512];snprintf(pcm,sizeof(pcm),"/dev/snd/pcmC%uD%uc",card,device);if(!access(pcm,R_OK)){json_escape(escaped,sizeof(escaped),name);snprintf(sources,sizeof(sources),"{\"id\":\"0:24\",\"card\":0,\"device\":24,\"name\":\"%s\",\"rate\":16000,\"channels\":9,\"bits\":24,\"valid_bits\":16,\"encoding\":\"pcm_s24_3le\",\"microphones\":[{\"channel\":0,\"name\":\"Array microphone 1\"},{\"channel\":1,\"name\":\"Array microphone 2\"},{\"channel\":2,\"name\":\"Array microphone 3\"},{\"channel\":3,\"name\":\"Array microphone 4\"},{\"channel\":4,\"name\":\"Array microphone 5\"},{\"channel\":5,\"name\":\"Array microphone 6\"},{\"channel\":6,\"name\":\"Array microphone 7\"}]}",escaped);available=1;}}}fclose(f);}if(!available&&simulated){strcpy(sources,"{\"id\":\"0:0\",\"card\":0,\"device\":0,\"name\":\"Mock microphone\",\"rate\":16000,\"channels\":1,\"bits\":16,\"valid_bits\":16,\"encoding\":\"pcm_s16le\",\"microphones\":[{\"channel\":0,\"name\":\"Microphone 1\"}]}");available=1;}out(r,200,"{\"ok\":true,\"data\":{\"available\":%s,\"simulated\":%s,\"sources\":[%s],\"raw_channels\":9,\"active_microphone_channels\":7,\"inactive_transport_channels\":[7,8],\"logical_channels\":7,\"calibration\":{\"q14\":[%s],\"fallback\":16384,\"source\":\"/proc/idme/miccal\",\"values_found\":%d,\"complete\":%s,\"selected_logical_mics\":[0,1,3,4],\"applied_to_raw_stream\":false,\"mapping\":\"measured; lane n is physical microphone n, no lane skew\"}},\"error\":null}",available?"true":"false",simulated?"true":"false",sources,calibration,calibrated,calibrated==7?"true":"false");}
 /* Live beam powers from micd, for the direction-of-arrival preview.  The mock
    backend has no array, so it reports a simulated talker circling the device
    once every 20 s, marked simulated, so the page can be exercised. */
 static void microphone_beams_mock(struct api_response*r){struct timespec t;char beams[1600];size_t used=0;int b;long doa10;double best=-1e9;clock_gettime(CLOCK_MONOTONIC,&t);/* tenths of a degree, 18 deg/s; no libm in this binary */doa10=(long)((t.tv_sec%20)*180+t.tv_nsec/5555556L)%3600;beams[0]=0;for(b=0;b<12;b++){long d=labs((b*300L-doa10+5400L)%3600L-1800L);double db=-30.0-9.0*(double)d/1800.0;int n;if(db>best)best=db;n=snprintf(beams+used,sizeof(beams)-used,"%s{\"deg\":%d,\"power_db\":%.1f,\"snr_db\":%.1f}",b?",":"",b*30,db,db+40.0);if(n<0||(size_t)n>=sizeof(beams)-used)break;used+=(size_t)n;}out(r,200,"{\"ok\":true,\"data\":{\"running\":true,\"simulated\":true,\"age_ms\":0,\"hops\":0,\"hop_ms\":8,\"switches\":0,\"reference\":\"0 deg front (volume down), clockwise viewed from above\",\"selected_deg\":%ld,\"locked\":false,\"doa_deg\":%.1f,\"peak_db\":%.1f,\"contrast_db\":4.5,\"beams\":[%s]},\"error\":null}",((doa10+150)/300)%12*30,(double)doa10/10.0,best,beams);}
 static void microphone_beams_json(struct api_context*c,struct api_response*r){struct le_adapter*a;char data[4096];int rc;if(!strcmp(le_backend_mode(c->backend),"mock")){microphone_beams_mock(r);return;}a=le_adapter_connect(LE_ADAPTER_MIC_SOCK,500);if(!a){err(r,503,LE_NOT_SUPPORTED,"Microphone service is unavailable");return;}rc=le_adapter_call(a,"beams","{}",data,sizeof(data));le_adapter_close(a);if(rc!=LE_ADAPTER_OK){err(r,503,LE_IO,"Beam state is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":%s,\"error\":null}",data);}
-static void baby_monitor_json(struct api_context*c,struct api_response*r){struct le_adapter*a;char data[30000];int rc;if(!strcmp(le_backend_mode(c->backend),"mock")){baby_monitor_local_json(c,r);return;}a=le_adapter_connect(LE_ADAPTER_MIC_SOCK,1000);if(!a){err(r,503,LE_NOT_SUPPORTED,"Microphone service is unavailable");return;}rc=le_adapter_call(a,"status","{}",data,sizeof(data));le_adapter_close(a);if(rc!=LE_ADAPTER_OK){err(r,503,LE_IO,"Microphone service status is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":%s,\"error\":null}",data);}
 static void led_json(struct api_context*c,struct api_response*r){struct le_led_state l;char owner[64],mood[32],mg[32],me[32],sm[16];size_t n=0,i;int rc=le_get_led_state(c->backend,&l);if(rc==LE_NOT_SUPPORTED){out(r,200,"{\"ok\":true,\"data\":{\"available\":false,\"unavailable\":true,\"message\":\"LED hardware backend is not available\"},\"error\":null}");return;}if(rc){err(r,503,rc,"LED hardware backend status is unavailable");return;}json_escape(owner,sizeof(owner),l.visualizer_owner);json_escape(mood,sizeof(mood),l.visualizer_mood[0]?l.visualizer_mood:"idle");json_escape(sm,sizeof(sm),l.sleep_light.mode[0]?l.sleep_light.mode:"off");json_escape(mg,sizeof(mg),l.music.grammar[0]?l.music.grammar:"none");json_escape(me,sizeof(me),l.music.effect[0]?l.music.effect:"none");n+=(size_t)snprintf(r->body+n,sizeof(r->body)-n,"{\"ok\":true,\"data\":{\"colour\":{\"r\":%u,\"g\":%u,\"b\":%u},\"brightness\":%d,\"animation_active\":%s,\"animation_profile\":\"%s\",\"pattern_active\":%s,\"pattern\":\"%s\",\"visualizer_enabled\":%s,\"visualizer_active\":%s,\"visualizer_owner\":\"%s\",\"visualizer_mood\":\"%s\",\"visualizer_levels\":[",l.current.r,l.current.g,l.current.b,l.current.brightness,l.animation_active?"true":"false",l.animation_profile==0?"listening":l.animation_profile==1?"thinking":l.animation_profile==2?"error":l.animation_profile==3?"dnd":"none",l.pattern_active?"true":"false",l.pattern[0]?l.pattern:"none",l.visualizer_enabled?"true":"false",l.visualizer_active?"true":"false",owner,mood);for(i=0;i<LE_LED_PIXELS&&n<sizeof(r->body);i++)n+=(size_t)snprintf(r->body+n,sizeof(r->body)-n,"%s%u",i?",":"",l.visualizer_levels[i]);n+=(size_t)snprintf(r->body+n,sizeof(r->body)-n,"],\"pixels\":[");for(i=0;i<LE_LED_PIXELS&&n<sizeof(r->body);i++)n+=(size_t)snprintf(r->body+n,sizeof(r->body)-n,"%s{\"r\":%u,\"g\":%u,\"b\":%u}",i?",":"",l.pixels[i].r,l.pixels[i].g,l.pixels[i].b);n+=(size_t)snprintf(r->body+n,sizeof(r->body)-n,"],\"boot_profile\":{\"r\":%u,\"g\":%u,\"b\":%u,\"brightness\":%d},\"profiles\":{\"listening\":{\"r\":%u,\"g\":%u,\"b\":%u,\"brightness\":%d},\"thinking\":{\"r\":%u,\"g\":%u,\"b\":%u,\"brightness\":%d},\"error\":{\"r\":%u,\"g\":%u,\"b\":%u,\"brightness\":%d},\"dnd\":{\"r\":%u,\"g\":%u,\"b\":%u,\"brightness\":%d},\"night\":{\"r\":%u,\"g\":%u,\"b\":%u,\"brightness\":%d}},\"night\":{\"enabled\":%s,\"active\":%s,\"start_minute\":%d,\"end_minute\":%d},\"idle_mode\":\"%s\",\"idle_auto_off_minutes\":%d,\"idle_asleep\":%s,\"sleep_light\":{\"mode\":\"%s\",\"active\":%s,\"brightness\":%d,\"period_ms\":%d,\"timer_minutes\":%d,\"remaining_ms\":%d,\"restore_on_boot\":%s},\"output\":{\"effective_brightness\":%d,\"frame_load\":%d,\"max_load\":%d,\"limited\":%s,\"slew_limited\":%s},\"music\":{\"active\":%s,\"grammar\":\"%s\",\"effect\":\"%s\",\"session\":%u}},\"error\":null}",l.boot.r,l.boot.g,l.boot.b,l.boot.brightness,l.listening.r,l.listening.g,l.listening.b,l.listening.brightness,l.thinking.r,l.thinking.g,l.thinking.b,l.thinking.brightness,l.error.r,l.error.g,l.error.b,l.error.brightness,l.dnd.r,l.dnd.g,l.dnd.b,l.dnd.brightness,l.night.r,l.night.g,l.night.b,l.night.brightness,l.night_enabled?"true":"false",l.night_active?"true":"false",l.night_start_minute,l.night_end_minute,l.idle_mode==2?"always":l.idle_mode==1?"indicator":"off",l.idle_auto_off_minutes,l.idle_asleep?"true":"false",sm,l.sleep_light.active?"true":"false",l.sleep_light.brightness,l.sleep_light.period_ms,l.sleep_light.timer_minutes,l.sleep_light.remaining_ms,l.sleep_light.restore_on_boot?"true":"false",l.output.effective_brightness,l.output.frame_load,l.output.max_load,l.output.limited?"true":"false",l.output.slew_limited?"true":"false",l.music.active?"true":"false",mg,me,l.music.session);if(n>=sizeof(r->body)){err(r,503,LE_IO,"LED status response is too large");return;}r->status=200;strcpy(r->type,"application/json; charset=utf-8");r->length=n;}/*
  * SSH runtime state (#24), from the Platform supervisor's status file. The
  * switch in web-config only says what the owner asked for; this says whether the
@@ -1638,48 +1393,6 @@ static void local_services_json(struct api_response*r){char text[4096],*line,*sa
 static int local_services_set(int on){char marker[400],dir[400];int fd;if(!local_root_safe())return LE_BUSY;snprintf(marker,sizeof(marker),"%s/enabled",local_root());if(!on){if(unlink(marker)&&errno!=ENOENT)return LE_IO;return LE_OK;}if(mkdir(local_root(),0700)&&errno!=EEXIST)return LE_IO;if(!local_root_safe())return LE_BUSY;snprintf(dir,sizeof(dir),"%s/services",local_root());if(mkdir(dir,0700)&&errno!=EEXIST)return LE_IO;
  /* Switching on re-arms the boot-loop guard: the owner has dealt with whatever tripped it. */
  snprintf(dir,sizeof(dir),"%s/.boot-guard",local_root());(void)unlink(dir);fd=open(marker,O_WRONLY|O_CREAT|O_CLOEXEC|O_NOFOLLOW,0600);if(fd<0)return LE_IO;close(fd);return LE_OK;}
-/*
- * LibreEcho News (#121). A small curated public file (news-v1.json) is fetched
- * only when the dashboard asks for news, at most every 12 hours (1 hour after a
- * failure, 5 minutes for a manual refresh), from the release mirror first and
- * GitHub release assets second -- never the rate-limited GitHub API, and with no
- * cookies, query strings or device identifiers. The fetch runs in a detached
- * child so the HTTP loop never waits on the network. Only a document that passes
- * le_news_parse() replaces the last good copy; the cache and status are plain
- * files under /data/libreecho/update, which the userdata contract allows.
- */
-#define LE_NEWS_INTERVAL 43200L
-#define LE_NEWS_RETRY 3600L
-#define LE_NEWS_MANUAL 300L
-#define LE_NEWS_STALE_REFRESH 120L
-static const char*news_env(const char*k,const char*d){const char*v=getenv(k);return v&&*v?v:d;}
-static void news_path(char*out,size_t n,const char*name){snprintf(out,n,"%s/%s",news_env("LIBREECHO_NEWS_DIR","/data/libreecho/update"),name);}
-/* Owner-added private CAs are appended to the system roots in trust-bundle.pem
-   (see https_private_ca below). The bundle is used in addition to the system
-   roots, never instead of them, and verification stays on either way. */
-static char news_trust_dir[320]="/data/libreecho/config";
-static const char*news_ca_path(char*buf,size_t size){const char*env=getenv("LIBREECHO_NEWS_CA");int n;if(env&&*env)return env;n=snprintf(buf,size,"%s/trust-bundle.pem",news_trust_dir);if(n>0&&(size_t)n<size&&!access(buf,R_OK))return buf;return "/etc/ssl/certs/ca-certificates.crt";}
-static int news_supported(void){char ca[384];return !access(news_env("LIBREECHO_NEWS_CURL","/usr/bin/curl"),X_OK)&&!access(news_ca_path(ca,sizeof(ca)),R_OK);}
-struct news_status{long long attempt,success,refreshing;char result[16];};
-static void news_status_read(struct news_status*st){char path[512],text[512],*line,*save=NULL;memset(st,0,sizeof(*st));news_path(path,sizeof(path),"news-status");if(config_read(path,text,sizeof(text))<=0)return;for(line=strtok_r(text,"\n",&save);line;line=strtok_r(NULL,"\n",&save)){if(!strncmp(line,"last_attempt=",13))st->attempt=atoll(line+13);else if(!strncmp(line,"last_success=",13))st->success=atoll(line+13);else if(!strncmp(line,"refreshing_since=",17))st->refreshing=atoll(line+17);else if(!strncmp(line,"result=",7)){size_t i;snprintf(st->result,sizeof(st->result),"%s",line+7);for(i=0;st->result[i];i++)if(!(st->result[i]>='a'&&st->result[i]<='z')&&st->result[i]!='_'){st->result[0]=0;break;}}}}
-static void news_status_write(const struct news_status*st){char path[512],text[256];int n;news_path(path,sizeof(path),"news-status");n=snprintf(text,sizeof(text),"schema=1\nlast_attempt=%lld\nlast_success=%lld\nrefreshing_since=%lld\nresult=%s\n",st->attempt,st->success,st->refreshing,st->result);if(n>0&&(size_t)n<sizeof(text))(void)config_write_atomic(path,text,(size_t)n);}
-static int news_refreshing(const struct news_status*st,long long now){return st->refreshing>0&&now-st->refreshing<LE_NEWS_STALE_REFRESH;}
-/* Runs in the detached grandchild: try each source until one validates. */
-static void news_fetch(void){char ca[384],sources[1024],*src,*save=NULL,tmp[512],cache[512],doc[LE_NEWS_MAX_BYTES+2];struct news_status st;struct le_news_item items[LE_NEWS_MAX_ITEMS];size_t count;int ok=0;news_status_read(&st);st.refreshing=(long long)time(NULL);st.attempt=st.refreshing;news_status_write(&st);news_path(tmp,sizeof(tmp),"news-download.tmp");news_path(cache,sizeof(cache),"news-cache.json");snprintf(sources,sizeof(sources),"%s",news_env("LIBREECHO_NEWS_SOURCES","https://dl.libreecho.org/news/news-v1.json https://github.com/aslater3/LibreEcho/releases/download/news-feed/news-v1.json"));snprintf(st.result,sizeof(st.result),"offline");
- /* The first failure is the one reported: it is usually the primary source and the most telling. */
- for(src=strtok_r(sources," ",&save);src&&!ok;src=strtok_r(NULL," ",&save)){pid_t pid;int status,n;if(strncmp(src,"https://",8))continue;unlink(tmp);pid=le_news_download(news_env("LIBREECHO_NEWS_CURL","/usr/bin/curl"),news_ca_path(ca,sizeof(ca)),src,tmp);if(pid<0)break;
-  if(waitpid(pid,&status,0)<0||!WIFEXITED(status)||WEXITSTATUS(status)){if(!strcmp(st.result,"offline"))snprintf(st.result,sizeof(st.result),"%s",WIFEXITED(status)&&WEXITSTATUS(status)==63?"too_large":"http");continue;}
-  n=config_read(tmp,doc,sizeof(doc));if(n<=0){if(!strcmp(st.result,"offline"))snprintf(st.result,sizeof(st.result),"too_large");continue;}
-  if(le_news_parse(doc,(size_t)n,items,LE_NEWS_MAX_ITEMS,&count)){if(!strcmp(st.result,"offline"))snprintf(st.result,sizeof(st.result),"invalid");continue;}
-  if(config_write_atomic(cache,doc,(size_t)n)){if(!strcmp(st.result,"offline"))snprintf(st.result,sizeof(st.result),"io");continue;}ok=1;}
- unlink(tmp);if(ok){snprintf(st.result,sizeof(st.result),"ok");st.success=(long long)time(NULL);}st.refreshing=0;news_status_write(&st);}
-static int news_start_refresh(void){pid_t child=fork();int status;if(child<0)return LE_IO;if(child==0){pid_t grandchild=fork();if(grandchild==0){int fd;setsid();for(fd=3;fd<1024;fd++)close(fd);news_fetch();_exit(0);}_exit(grandchild<0?1:0);}if(waitpid(child,&status,0)<0||!WIFEXITED(status)||WEXITSTATUS(status))return LE_IO;return LE_OK;}
-static void news_json(struct api_context*c,struct api_response*r){char cache[512],doc[LE_NEWS_MAX_BYTES+2],items_json[24576]="[]";struct le_news_item items[LE_NEWS_MAX_ITEMS];struct news_status st;size_t count=0;long long now=(long long)time(NULL);int n,supported=news_supported(),have=0;const char*state;
- if(!c->news_enabled){out(r,200,"{\"ok\":true,\"data\":{\"enabled\":false,\"supported\":%s,\"state\":\"disabled\",\"last_success_epoch\":0,\"last_attempt_epoch\":0,\"last_error\":\"\",\"items\":[]},\"error\":null}",supported?"true":"false");return;}
- news_status_read(&st);news_path(cache,sizeof(cache),"news-cache.json");n=config_read(cache,doc,sizeof(doc));if(n>0&&!le_news_parse(doc,(size_t)n,items,LE_NEWS_MAX_ITEMS,&count)&&!le_news_items_json(items,count,items_json,sizeof(items_json)))have=1;
- if(!supported)state="unsupported";else if(news_refreshing(&st,now))state="refreshing";else if(now-st.attempt>=(strcmp(st.result,"ok")?LE_NEWS_RETRY:LE_NEWS_INTERVAL)||!st.attempt){state=news_start_refresh()==LE_OK?"refreshing":(have?"stale":"never");}else if(!have)state="never";else state=now-st.success<LE_NEWS_INTERVAL?"fresh":"stale";
- out(r,200,"{\"ok\":true,\"data\":{\"enabled\":true,\"supported\":%s,\"state\":\"%s\",\"last_success_epoch\":%lld,\"last_attempt_epoch\":%lld,\"last_error\":\"%s\",\"items\":%s},\"error\":null}",supported?"true":"false",state,st.success,st.attempt,strcmp(st.result,"ok")?st.result:"",have?items_json:"[]");}
-static void news_clear(void){static const char*const names[]={"news-cache.json","news-cache.json.bak","news-cache.json.tmp","news-status","news-status.bak","news-status.tmp","news-download.tmp"};char path[512];size_t i;for(i=0;i<sizeof(names)/sizeof(names[0]);i++){news_path(path,sizeof(path),names[i]);unlink(path);}}
 /* Device list (#413). */
 static int peer_key_ready(struct api_context*c);
 /* The api_lan switch is informational (nothing enforces it), so reachability is the listener bind itself. */
@@ -1866,13 +1579,12 @@ static void wake_json(struct api_context*c,struct api_response*r){struct le_wake
 static int configuration_item(char*out,size_t size,size_t*used,int*first,const char*fmt,...){va_list ap;int n;if(!out||!used||!first||!fmt||*used>=size)return -1;if(!*first){n=snprintf(out+*used,size-*used,",\n  ");if(n<0||(size_t)n>=size-*used)return -1;*used+=(size_t)n;}va_start(ap,fmt);n=vsnprintf(out+*used,size-*used,fmt,ap);va_end(ap);if(n<0||(size_t)n>=size-*used)return -1;*used+=(size_t)n;*first=0;return 0;}
 /* Export/persist form of the owner equaliser: flat keys like the other audio settings. */
 static int eq_configuration_items(const struct le_audio_state*a,char*out,size_t size,size_t*used,int*first){static const char*const keys[LE_EQ_BANDS]={"eq_bass","eq_low_mid","eq_high_mid","eq_treble"};static const int flat[LE_EQ_BANDS]={0,0,0,0};const int*h=le_eq_valid_halves(a->eq_halves)?a->eq_halves:flat;const char*preset=le_eq_canonical_preset(a->eq_preset[0]?a->eq_preset:"flat",h);char v[16];int i;if(!preset)preset=le_eq_is_flat(h)?"flat":"custom";if(configuration_item(out,size,used,first,"\"eq_preset\": \"%s\"",preset))return -1;for(i=0;i<LE_EQ_BANDS;i++)if(le_eq_format_db(v,sizeof(v),h[i],0)<0||configuration_item(out,size,used,first,"\"%s\": %s",keys[i],v))return -1;return configuration_item(out,size,used,first,"\"boost_db\": %d",le_boost_valid(a->boost_db)?a->boost_db:0);}
-static int configuration_json(struct api_context*c,char*out,size_t size){struct le_audio_state a;struct le_led_state l;struct le_wake_word_state w;struct le_network_state n;const char*unsupported[16];size_t unsupported_count=0,i,used=0;char wake[128],host[128],short_action[80],long_action[80],remote_url[512];int audio_rc,led_rc,wake_rc,network_rc,first=0,nbytes;timezone_sync_from_file(c);audio_rc=le_get_audio_state(c->backend,&a);led_rc=le_get_led_state(c->backend,&l);wake_rc=le_get_wake_word_state(c->backend,&w);network_rc=le_get_network_state(c->backend,&n);if(audio_rc){unsupported[unsupported_count++]="volume";unsupported[unsupported_count++]="microphone_gain";unsupported[unsupported_count++]="microphone_muted";}if(led_rc){unsupported[unsupported_count++]="led_r";unsupported[unsupported_count++]="led_g";unsupported[unsupported_count++]="led_b";unsupported[unsupported_count++]="led_brightness";unsupported[unsupported_count++]="led_visualizer_enabled";}if(wake_rc){unsupported[unsupported_count++]="wake_word";unsupported[unsupported_count++]="wake_sensitivity";}if(network_rc)unsupported[unsupported_count++]="hostname";nbytes=snprintf(out,size,"{\n  \"schema_version\": 1,\n  \"hostname_persisted\": true,\n  \"partial\": %s,\n  \"unsupported\": [",unsupported_count?"true":"false");if(nbytes<0||(size_t)nbytes>=size)return LE_IO;used=(size_t)nbytes;for(i=0;i<unsupported_count;i++){nbytes=snprintf(out+used,size-used,"%s\"%s\"",i?",":"",unsupported[i]);if(nbytes<0||(size_t)nbytes>=size-used)return LE_IO;used+=(size_t)nbytes;}nbytes=snprintf(out+used,size-used,"]");if(nbytes<0||(size_t)nbytes>=size-used)return LE_IO;used+=(size_t)nbytes;if(!audio_rc){char wake[128],host[128],short_action[80],long_action[80];if(configuration_item(out,size,&used,&first,"\"volume\": %d",a.volume)||configuration_item(out,size,&used,&first,"\"microphone_gain\": %d",a.microphone_gain)||configuration_item(out,size,&used,&first,"\"microphone_muted\": %s",a.muted?"true":"false")||configuration_item(out,size,&used,&first,"\"microphone_mix\": \"%s\"",a.microphone_mix[0]?a.microphone_mix:"beamformer")||configuration_item(out,size,&used,&first,"\"microphone_lane\": %d",a.microphone_lane)||eq_configuration_items(&a,out,size,&used,&first))return LE_IO;}if(!led_rc){if(configuration_item(out,size,&used,&first,"\"led_r\": %u",l.current.r)||configuration_item(out,size,&used,&first,"\"led_g\": %u",l.current.g)||configuration_item(out,size,&used,&first,"\"led_b\": %u",l.current.b)||configuration_item(out,size,&used,&first,"\"led_brightness\": %d",l.current.brightness)||configuration_item(out,size,&used,&first,"\"led_visualizer_enabled\": %s",l.visualizer_enabled?"true":"false"))return LE_IO;}if(!wake_rc){strncpy(c->configured_wake_word,w.wake_word,sizeof(c->configured_wake_word)-1);c->configured_wake_word[sizeof(c->configured_wake_word)-1]=0;c->configured_wake_sensitivity=w.sensitivity;c->configured_wake_valid=1;}if(!wake_rc||c->configured_wake_valid){json_escape(wake,sizeof(wake),!wake_rc?w.wake_word:c->configured_wake_word);if(configuration_item(out,size,&used,&first,"\"wake_word\": \"%s\"",wake)||configuration_item(out,size,&used,&first,"\"wake_sensitivity\": %d",!wake_rc?w.sensitivity:c->configured_wake_sensitivity))return LE_IO;}if(!network_rc){json_escape(host,sizeof(host),n.hostname);if(configuration_item(out,size,&used,&first,"\"hostname\": \"%s\"",host))return LE_IO;}json_escape(short_action,sizeof(short_action),c->button_short);json_escape(long_action,sizeof(long_action),c->button_long);json_escape(remote_url,sizeof(remote_url),c->privacy_audio_remote_url);if(configuration_item(out,size,&used,&first,"\"ssh\": %s",c->net_ssh?"true":"false")||configuration_item(out,size,&used,&first,"\"api_lan\": %s",c->net_api_lan?"true":"false")||configuration_item(out,size,&used,&first,"\"discoverable\": %s",c->discoverable?"true":"false")||configuration_item(out,size,&used,&first,"\"nearest_answers\": %s",c->nearest_answers?"true":"false")||configuration_item(out,size,&used,&first,"\"button_short\": \"%s\"",short_action)||configuration_item(out,size,&used,&first,"\"button_tones\": %s",c->button_tones?"true":"false")||configuration_item(out,size,&used,&first,"\"button_action\": \"%s\"",c->button_action)||configuration_item(out,size,&used,&first,"\"button_action_long\": \"%s\"",c->button_action_long)||configuration_item(out,size,&used,&first,"\"button_action_sounds\": \"%s\"",c->button_action_sounds)||configuration_item(out,size,&used,&first,"\"button_action_brightness\": %d",c->button_action_brightness)||configuration_item(out,size,&used,&first,"\"button_mute_brightness\": %d",c->button_mute_brightness)||configuration_item(out,size,&used,&first,"\"button_long\": \"%s\"",long_action)||configuration_item(out,size,&used,&first,"\"privacy_local_only\": %s",c->privacy_local_only?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_audio_retention\": %s",!strcmp(c->privacy_audio_mode,"local")?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_telemetry\": %s",c->privacy_telemetry?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_crash_reports\": %s",c->privacy_crash_reports?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_active_ping\": %s",c->privacy_active_ping?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_log_hours\": %d",c->privacy_log_hours)||configuration_item(out,size,&used,&first,"\"stt_max_utterance_ms\": %d",c->stt_max_utterance_ms)||configuration_item(out,size,&used,&first,"\"stt_end_silence_ms\": %d",c->stt_end_silence_ms)||configuration_item(out,size,&used,&first,"\"stt_vad_floor_rms\": %d",c->stt_vad_floor_rms)||configuration_item(out,size,&used,&first,"\"voice_noise_suppression\": %s",c->voice_noise_suppression?"true":"false")||configuration_item(out,size,&used,&first,"\"timezone\": \"%s\"",c->timezone)||configuration_item(out,size,&used,&first,"\"timezone_name\": \"%s\"",c->timezone_name)||configuration_item(out,size,&used,&first,"\"timezone_source\": \"%s\"",c->timezone_source)||configuration_item(out,size,&used,&first,"\"ui_theme\": \"%s\"",c->ui_theme)||configuration_item(out,size,&used,&first,"\"color_mode\": \"%s\"",c->color_mode)||configuration_item(out,size,&used,&first,"\"room\": \"%s\"",c->room)||configuration_item(out,size,&used,&first,"\"news_enabled\": %s",c->news_enabled?"true":"false")||configuration_item(out,size,&used,&first,"\"home_assistant_url\": \"%s\"",home_assistant_url(c))||configuration_item(out,size,&used,&first,"\"integrations\": %u",c->integrations)||configuration_item(out,size,&used,&first,"\"privacy_audio_mode\": \"%s\"",c->privacy_audio_mode)||configuration_item(out,size,&used,&first,"\"privacy_audio_retention_hours\": %d",c->privacy_audio_retention_hours)||configuration_item(out,size,&used,&first,"\"privacy_audio_max_mb\": %d",c->privacy_audio_max_mb)||configuration_item(out,size,&used,&first,"\"privacy_audio_remote_url\": \"%s\"",remote_url)||configuration_item(out,size,&used,&first,"\"feature_simulation\": %s",c->feature_simulation?"true":"false")||configuration_item(out,size,&used,&first,"\"feature_https\": %s",c->feature_https?"true":"false")||configuration_item(out,size,&used,&first,"\"feature_acoustic_events\": %s",c->feature_acoustic_events?"true":"false")||configuration_item(out,size,&used,&first,"\"do_not_disturb\": %s",c->do_not_disturb?"true":"false")||configuration_item(out,size,&used,&first,"\"mac_wifi\": \"%s\"",c->mac_wifi)||configuration_item(out,size,&used,&first,"\"mac_bt\": \"%s\"",c->mac_bt))return LE_IO;nbytes=snprintf(out+used,size-used,"\n}");return nbytes<0||(size_t)nbytes>=size-used?LE_IO:LE_OK;}
+static int configuration_json(struct api_context*c,char*out,size_t size){struct le_audio_state a;struct le_led_state l;struct le_wake_word_state w;struct le_network_state n;const char*unsupported[16];size_t unsupported_count=0,i,used=0;char wake[128],host[128],short_action[80],long_action[80],remote_url[512];int audio_rc,led_rc,wake_rc,network_rc,first=0,nbytes;timezone_sync_from_file(c);audio_rc=le_get_audio_state(c->backend,&a);led_rc=le_get_led_state(c->backend,&l);wake_rc=le_get_wake_word_state(c->backend,&w);network_rc=le_get_network_state(c->backend,&n);if(audio_rc){unsupported[unsupported_count++]="volume";unsupported[unsupported_count++]="microphone_gain";unsupported[unsupported_count++]="microphone_muted";}if(led_rc){unsupported[unsupported_count++]="led_r";unsupported[unsupported_count++]="led_g";unsupported[unsupported_count++]="led_b";unsupported[unsupported_count++]="led_brightness";unsupported[unsupported_count++]="led_visualizer_enabled";}if(wake_rc){unsupported[unsupported_count++]="wake_word";unsupported[unsupported_count++]="wake_sensitivity";}if(network_rc)unsupported[unsupported_count++]="hostname";nbytes=snprintf(out,size,"{\n  \"schema_version\": 1,\n  \"hostname_persisted\": true,\n  \"partial\": %s,\n  \"unsupported\": [",unsupported_count?"true":"false");if(nbytes<0||(size_t)nbytes>=size)return LE_IO;used=(size_t)nbytes;for(i=0;i<unsupported_count;i++){nbytes=snprintf(out+used,size-used,"%s\"%s\"",i?",":"",unsupported[i]);if(nbytes<0||(size_t)nbytes>=size-used)return LE_IO;used+=(size_t)nbytes;}nbytes=snprintf(out+used,size-used,"]");if(nbytes<0||(size_t)nbytes>=size-used)return LE_IO;used+=(size_t)nbytes;if(!audio_rc){char wake[128],host[128],short_action[80],long_action[80];if(configuration_item(out,size,&used,&first,"\"volume\": %d",a.volume)||configuration_item(out,size,&used,&first,"\"microphone_gain\": %d",a.microphone_gain)||configuration_item(out,size,&used,&first,"\"microphone_muted\": %s",a.muted?"true":"false")||configuration_item(out,size,&used,&first,"\"microphone_mix\": \"%s\"",a.microphone_mix[0]?a.microphone_mix:"beamformer")||configuration_item(out,size,&used,&first,"\"microphone_lane\": %d",a.microphone_lane)||eq_configuration_items(&a,out,size,&used,&first))return LE_IO;}if(!led_rc){if(configuration_item(out,size,&used,&first,"\"led_r\": %u",l.current.r)||configuration_item(out,size,&used,&first,"\"led_g\": %u",l.current.g)||configuration_item(out,size,&used,&first,"\"led_b\": %u",l.current.b)||configuration_item(out,size,&used,&first,"\"led_brightness\": %d",l.current.brightness)||configuration_item(out,size,&used,&first,"\"led_visualizer_enabled\": %s",l.visualizer_enabled?"true":"false"))return LE_IO;}if(!wake_rc){strncpy(c->configured_wake_word,w.wake_word,sizeof(c->configured_wake_word)-1);c->configured_wake_word[sizeof(c->configured_wake_word)-1]=0;c->configured_wake_sensitivity=w.sensitivity;c->configured_wake_valid=1;}if(!wake_rc||c->configured_wake_valid){json_escape(wake,sizeof(wake),!wake_rc?w.wake_word:c->configured_wake_word);if(configuration_item(out,size,&used,&first,"\"wake_word\": \"%s\"",wake)||configuration_item(out,size,&used,&first,"\"wake_sensitivity\": %d",!wake_rc?w.sensitivity:c->configured_wake_sensitivity))return LE_IO;}if(!network_rc){json_escape(host,sizeof(host),n.hostname);if(configuration_item(out,size,&used,&first,"\"hostname\": \"%s\"",host))return LE_IO;}json_escape(short_action,sizeof(short_action),c->button_short);json_escape(long_action,sizeof(long_action),c->button_long);json_escape(remote_url,sizeof(remote_url),c->privacy_audio_remote_url);if(configuration_item(out,size,&used,&first,"\"ssh\": %s",c->net_ssh?"true":"false")||configuration_item(out,size,&used,&first,"\"api_lan\": %s",c->net_api_lan?"true":"false")||configuration_item(out,size,&used,&first,"\"discoverable\": %s",c->discoverable?"true":"false")||configuration_item(out,size,&used,&first,"\"nearest_answers\": %s",c->nearest_answers?"true":"false")||configuration_item(out,size,&used,&first,"\"button_short\": \"%s\"",short_action)||configuration_item(out,size,&used,&first,"\"button_tones\": %s",c->button_tones?"true":"false")||configuration_item(out,size,&used,&first,"\"button_action\": \"%s\"",c->button_action)||configuration_item(out,size,&used,&first,"\"button_action_long\": \"%s\"",c->button_action_long)||configuration_item(out,size,&used,&first,"\"button_action_sounds\": \"%s\"",c->button_action_sounds)||configuration_item(out,size,&used,&first,"\"button_action_brightness\": %d",c->button_action_brightness)||configuration_item(out,size,&used,&first,"\"button_mute_brightness\": %d",c->button_mute_brightness)||configuration_item(out,size,&used,&first,"\"button_long\": \"%s\"",long_action)||configuration_item(out,size,&used,&first,"\"privacy_local_only\": %s",c->privacy_local_only?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_audio_retention\": %s",!strcmp(c->privacy_audio_mode,"local")?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_telemetry\": %s",c->privacy_telemetry?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_crash_reports\": %s",c->privacy_crash_reports?"true":"false")||configuration_item(out,size,&used,&first,"\"privacy_active_ping\": false")||configuration_item(out,size,&used,&first,"\"privacy_log_hours\": %d",c->privacy_log_hours)||configuration_item(out,size,&used,&first,"\"voice_noise_suppression\": %s",c->voice_noise_suppression?"true":"false")||configuration_item(out,size,&used,&first,"\"timezone\": \"%s\"",c->timezone)||configuration_item(out,size,&used,&first,"\"timezone_name\": \"%s\"",c->timezone_name)||configuration_item(out,size,&used,&first,"\"timezone_source\": \"%s\"",c->timezone_source)||configuration_item(out,size,&used,&first,"\"ui_theme\": \"%s\"",c->ui_theme)||configuration_item(out,size,&used,&first,"\"color_mode\": \"%s\"",c->color_mode)||configuration_item(out,size,&used,&first,"\"room\": \"%s\"",c->room)||configuration_item(out,size,&used,&first,"\"home_assistant_url\": \"%s\"",home_assistant_url(c))||configuration_item(out,size,&used,&first,"\"integrations\": %u",c->integrations)||configuration_item(out,size,&used,&first,"\"privacy_audio_mode\": \"%s\"",c->privacy_audio_mode)||configuration_item(out,size,&used,&first,"\"privacy_audio_retention_hours\": %d",c->privacy_audio_retention_hours)||configuration_item(out,size,&used,&first,"\"privacy_audio_max_mb\": %d",c->privacy_audio_max_mb)||configuration_item(out,size,&used,&first,"\"privacy_audio_remote_url\": \"%s\"",remote_url)||configuration_item(out,size,&used,&first,"\"feature_simulation\": %s",c->feature_simulation?"true":"false")||configuration_item(out,size,&used,&first,"\"feature_https\": %s",c->feature_https?"true":"false")||configuration_item(out,size,&used,&first,"\"feature_acoustic_events\": %s",c->feature_acoustic_events?"true":"false")||configuration_item(out,size,&used,&first,"\"do_not_disturb\": %s",c->do_not_disturb?"true":"false")||configuration_item(out,size,&used,&first,"\"mac_wifi\": \"%s\"",c->mac_wifi)||configuration_item(out,size,&used,&first,"\"mac_bt\": \"%s\"",c->mac_bt))return LE_IO;nbytes=snprintf(out+used,size-used,"\n}");return nbytes<0||(size_t)nbytes>=size-used?LE_IO:LE_OK;}
 static int persist_configuration(struct api_context*c)
 {
     char config[8192];
     struct le_esphome_config esphome;
-    char mode[48], stt_uri[640], stt_model[256];
-    char tts_uri[640], tts_voice[256], previous_mode[48], esphome_wake[192];
+    char mode[48], esphome_wake[192];
     size_t length;
     int rc;
 
@@ -1886,11 +1598,6 @@ static int persist_configuration(struct api_context*c)
     if (!length || config[length - 1] != '}')
         return LE_IO;
     json_escape(mode, sizeof(mode), c->voice_pipeline_mode);
-    json_escape(stt_uri, sizeof(stt_uri), c->stt_wyoming_uri);
-    json_escape(stt_model, sizeof(stt_model), c->stt_wyoming_model);
-    json_escape(tts_uri, sizeof(tts_uri), c->tts_wyoming_uri);
-    json_escape(tts_voice, sizeof(tts_voice), c->tts_wyoming_voice);
-    json_escape(previous_mode, sizeof(previous_mode), c->voice_pipeline_previous_mode);
     esphome_wake[0]=0;
     if(esphome.esphome_active_wake_word_present)
         snprintf(esphome_wake,sizeof esphome_wake,",\n  \"esphome_active_wake_word\": \"%s\"",esphome.esphome_active_wake_word);
@@ -1903,14 +1610,9 @@ static int persist_configuration(struct api_context*c)
     if (snprintf(
             config + length, sizeof(config) - length,
             ",\n  \"voice_pipeline_mode\": \"%s\","
-            "\n  \"voice_pipeline_previous_mode\": \"%s\","
-            "\n  \"stt_wyoming_uri\": \"%s\","
-            "\n  \"stt_wyoming_model\": \"%s\","
-            "\n  \"tts_wyoming_uri\": \"%s\","
-            "\n  \"tts_wyoming_voice\": \"%s\","
             "\n  \"ha_protocol\": \"esphome\","
             "\n  \"esphome_noise_key\": \"%s\"%s\n}",
-            mode, previous_mode, stt_uri, stt_model, tts_uri, tts_voice, esphome.esphome_noise_key, esphome_wake) >=
+            mode, esphome.esphome_noise_key, esphome_wake) >=
         (int)(sizeof(config) - length))
         return LE_IO;
     if (!c->config_path[0])
@@ -2002,33 +1704,9 @@ static size_t button_sounds_available(char *out, size_t size)
     return used;
 }
 
-/*
- * Whether Spotify Connect can work at all on this image, as distinct from
- * whether it is switched on. The daemon ships in a feature payload, so an
- * image can legitimately lack it; the UI needs to say "not installed" rather
- * than offer a toggle that reports success and does nothing.
- */
-static int spotify_installed(struct api_context *c)
-{
-    struct le_spotify_state st;
-
-    if (le_get_spotify_state(c->backend, &st) != LE_OK)
-        return 0;
-    return st.installed;
-}
-
-static int spotify_enabled(struct api_context *c)
-{
-    struct le_spotify_state st;
-
-    if (le_get_spotify_state(c->backend, &st) != LE_OK)
-        return 0;
-    return st.enabled;
-}
-
 static int button_action_valid(const char *action)
 {
-    return action && (!strcmp(action, "sound") || !strcmp(action, "noise") ||
+    return action && (!strcmp(action, "sound") ||
                       !strcmp(action, "listen") || !strcmp(action, "playpause") ||
                       !strcmp(action, "disabled"));
 }
@@ -2040,17 +1718,14 @@ static int button_action_long_valid(const char *action)
 }
 /* Import: the eq keys are optional (older exports have none); present ones must be valid. */
 static int eq_import_parse(const char*j,size_t n,struct eq_request*e){static const char*const keys[LE_EQ_BANDS]={"eq_bass","eq_low_mid","eq_high_mid","eq_treble"};long long boost=0;int i,found;memset(e,0,sizeof(*e));for(i=0;i<LE_EQ_BANDS;i++){found=le_eq_find_number(j,n,keys[i],&e->halves[i]);if(found<0)return -1;e->has_band[i]=found;}found=json_get_string(j,"eq_preset",e->preset,sizeof(e->preset));if(found<0||(found>0&&le_eq_preset_index(e->preset)<0))return -1;e->has_preset=found>0;found=json_get_int64_top_level(j,"boost_db",&boost);if(found<0||(found>0&&(boost<0||boost>6||!le_boost_valid((int)boost))))return -1;e->has_boost=found>0;e->boost_db=(int)boost;return 0;}
-static int import_configuration(struct api_context*c,const char*j,size_t n){char theme_in[16],cmode_in[16];int theme_field=json_get_string(j,"ui_theme",theme_in,sizeof(theme_in)),cmode_field=json_get_string(j,"color_mode",cmode_in,sizeof(cmode_in));if(theme_field<0||cmode_field<0||(theme_field>0&&!ui_theme_valid(theme_in))||(cmode_field>0&&cmode_in[0]&&!color_mode_valid(cmode_in)))return LE_INVALID;char room_in[64];int room_field=json_get_string(j,"room",room_in,sizeof(room_in));if(room_field<0||(room_field>0&&!room_valid(room_in)))return LE_INVALID;struct eq_request eq;if(eq_import_parse(j,n,&eq))return LE_INVALID;char wake[LE_TEXT],hostname[LE_TEXT],short_action[32],long_action[32],button_action[24],button_action_long[24],action_sounds[192],mode[16]="none",remote_url[256]="",mac_wifi[64],mac_bt[64],canon[24];int acoustic_events,acoustic_events_field,schema,volume,gain,muted,r,g,b,brightness,button_tones,button_action_brightness,button_mute_brightness,button_tones_field,button_action_field,button_action_long_field,button_action_brightness_field,button_mute_brightness_field,action_sounds_field,visualizer_enabled=1,visualizer_field,sensitivity,ssh,api_lan,local_only,audio_retention,telemetry,crash_reports,log_hours,integrations,max_utterance,end_silence,vad_floor,noise_suppression=0,noise_suppression_field=0,mode_field,hours_field,max_field,url_field,feature_https,feature_simulation,feature_https_field,feature_simulation_field,mac_wifi_field,mac_bt_field,retention_hours=LE_AUDIO_RETENTION_DEFAULT_HOURS,max_mb=LE_AUDIO_RETENTION_DEFAULT_MAX_MB,rc;if(strcmp(le_backend_mode(c->backend),"mock"))return LE_NOT_SUPPORTED;button_tones=c->button_tones;strcpy(button_action,c->button_action);strcpy(button_action_long,c->button_action_long);button_action_brightness=(int)c->button_action_brightness;button_mute_brightness=(int)c->button_mute_brightness;snprintf(action_sounds,sizeof(action_sounds),"%s",c->button_action_sounds);button_tones_field=json_get_bool(j,"button_tones",&button_tones);button_action_field=json_get_string(j,"button_action",button_action,sizeof(button_action));button_action_long_field=json_get_string(j,"button_action_long",button_action_long,sizeof(button_action_long));button_action_brightness_field=json_get_int(j,"button_action_brightness",&button_action_brightness);button_mute_brightness_field=json_get_int(j,"button_mute_brightness",&button_mute_brightness);action_sounds_field=json_get_string(j,"button_action_sounds",action_sounds,sizeof(action_sounds));mode_field=json_get_string(j,"privacy_audio_mode",mode,sizeof(mode));hours_field=json_get_int(j,"privacy_audio_retention_hours",&retention_hours);max_field=json_get_int(j,"privacy_audio_max_mb",&max_mb);url_field=json_get_string(j,"privacy_audio_remote_url",remote_url,sizeof(remote_url));feature_https_field=json_get_bool(j,"feature_https",&feature_https);feature_simulation_field=json_get_bool(j,"feature_simulation",&feature_simulation);mac_wifi_field=json_get_string(j,"mac_wifi",mac_wifi,sizeof(mac_wifi));mac_bt_field=json_get_string(j,"mac_bt",mac_bt,sizeof(mac_bt));if(mode_field==0)strcpy(mode,"none");if(mode_field==0&&json_get_bool(j,"privacy_audio_retention",&audio_retention)>0&&audio_retention)strcpy(mode,"local");if(!strcmp(mode,"remote")&&!remote_url[0])return LE_INVALID;if(mode_field<0||hours_field<0||max_field<0||url_field<0||(mode_field>0&&!audio_retention_mode_valid(mode))||(hours_field>0&&!audio_retention_hours_valid(retention_hours))||(max_field>0&&!audio_retention_max_mb_valid(max_mb))||(url_field>0&&remote_url[0]&&!audio_remote_url_valid(remote_url)))return LE_INVALID;visualizer_field=json_get_bool(j,"led_visualizer_enabled",&visualizer_enabled);if(json_duplicate_key(j,n,"feature_acoustic_events")!=0)return LE_INVALID;noise_suppression_field=json_get_top_level_bool(j,n,"voice_noise_suppression",&noise_suppression);if(noise_suppression_field<0)return LE_INVALID;acoustic_events_field=json_get_top_level_bool(j,n,"feature_acoustic_events",&acoustic_events);if(visualizer_field<0||acoustic_events_field<0||json_get_int(j,"schema_version",&schema)<1||schema!=1||json_get_int(j,"volume",&volume)<1||volume<0||volume>100||json_get_int(j,"microphone_gain",&gain)<1||gain<0||gain>100||json_get_bool(j,"microphone_muted",&muted)<1||json_get_int(j,"led_r",&r)<1||r<0||r>255||json_get_int(j,"led_g",&g)<1||g<0||g>255||json_get_int(j,"led_b",&b)<1||b<0||b>255||json_get_int(j,"led_brightness",&brightness)<1||brightness<0||brightness>100||json_get_string(j,"wake_word",wake,sizeof(wake))<1||json_get_int(j,"wake_sensitivity",&sensitivity)<1||sensitivity<0||sensitivity>100||json_get_string(j,"hostname",hostname,sizeof(hostname))<1||json_get_bool(j,"ssh",&ssh)<1||json_get_bool(j,"api_lan",&api_lan)<1||json_get_string(j,"button_short",short_action,sizeof(short_action))<1||json_get_string(j,"button_long",long_action,sizeof(long_action))<1||button_tones_field<0||button_action_field<0||button_action_brightness_field<0||button_mute_brightness_field<0||action_sounds_field<0||(action_sounds_field>0&&!button_sound_list_valid(action_sounds))||(button_action_field>0&&!button_action_valid(button_action))||button_action_long_field<0||(button_action_long_field>0&&!button_action_long_valid(button_action_long))||(button_action_brightness_field>0&&(button_action_brightness<0||button_action_brightness>100))||(button_mute_brightness_field>0&&(button_mute_brightness<0||button_mute_brightness>100))||json_get_bool(j,"privacy_local_only",&local_only)<1||json_get_bool(j,"privacy_audio_retention",&audio_retention)<1||json_get_bool(j,"privacy_telemetry",&telemetry)<1||json_get_bool(j,"privacy_crash_reports",&crash_reports)<1||json_get_int(j,"privacy_log_hours",&log_hours)<1||(log_hours!=24&&log_hours!=168&&log_hours!=720)||json_get_int(j,"integrations",&integrations)<1||integrations<0||integrations>127||json_get_int(j,"stt_max_utterance_ms",&max_utterance)<1||!stt_max_utterance_valid(max_utterance)||json_get_int(j,"stt_end_silence_ms",&end_silence)<1||!stt_end_silence_valid(end_silence)||json_get_int(j,"stt_vad_floor_rms",&vad_floor)<1||!stt_vad_floor_valid(vad_floor)||feature_https_field<1||feature_simulation_field<1||mac_wifi_field<1||mac_bt_field<1||(mac_wifi_field>0&&mac_wifi[0]&&!mac_override_valid(mac_wifi,canon,sizeof(canon)))||(mac_bt_field>0&&mac_bt[0]&&!mac_override_valid(mac_bt,canon,sizeof(canon))))return LE_INVALID;if((rc=le_set_volume(c->backend,volume))||(rc=le_set_microphone_gain(c->backend,gain))||(rc=le_set_microphone_muted(c->backend,muted))||(rc=le_set_led_colour(c->backend,(uint8_t)r,(uint8_t)g,(uint8_t)b))||(rc=le_set_led_brightness(c->backend,brightness))||(rc=le_set_led_visualizer_enabled(c->backend,visualizer_enabled))||(rc=le_set_wake_word(c->backend,wake))||(rc=le_set_wake_word_sensitivity(c->backend,sensitivity))||(rc=le_set_hostname(c->backend,hostname))||(eq_request_any(&eq)&&(rc=eq_request_apply(c,&eq))))return rc;c->net_ssh=ssh;c->net_api_lan=api_lan;{int discoverable;if(json_get_bool(j,"discoverable",&discoverable)==1)c->discoverable=discoverable?1:0;if(json_get_bool(j,"nearest_answers",&discoverable)==1)c->nearest_answers=discoverable?1:0;}c->privacy_local_only=local_only;c->privacy_audio_retention=strcmp(mode,"none")!=0;snprintf(c->privacy_audio_mode,sizeof(c->privacy_audio_mode),"%s",mode);c->privacy_audio_retention_hours=retention_hours;c->privacy_audio_max_mb=max_mb;snprintf(c->privacy_audio_remote_url,sizeof(c->privacy_audio_remote_url),"%s",remote_url);c->privacy_telemetry=telemetry;c->privacy_crash_reports=crash_reports;{int active_ping;if(json_get_bool(j,"privacy_active_ping",&active_ping)==1)c->privacy_active_ping=active_ping;}c->privacy_log_hours=log_hours;c->integrations=(unsigned)integrations;if(acoustic_events_field>0)c->feature_acoustic_events=acoustic_events;c->stt_max_utterance_ms=max_utterance;c->stt_end_silence_ms=end_silence;c->stt_vad_floor_rms=vad_floor;if(noise_suppression_field>0)c->voice_noise_suppression=noise_suppression?1:0;c->feature_https=feature_https;c->feature_simulation=feature_simulation;if(mac_wifi_field>0){if(!mac_wifi[0])c->mac_wifi[0]=0;else if(mac_override_valid(mac_wifi,canon,sizeof(canon)))snprintf(c->mac_wifi,sizeof(c->mac_wifi),"%s",canon);}if(mac_bt_field>0){if(!mac_bt[0])c->mac_bt[0]=0;else if(mac_override_valid(mac_bt,canon,sizeof(canon)))snprintf(c->mac_bt,sizeof(c->mac_bt),"%s",canon);}strcpy(c->button_short,short_action);strcpy(c->button_long,long_action);if(button_tones_field>0)c->button_tones=button_tones;if(button_action_field>0)strcpy(c->button_action,button_action);if(button_action_long_field>0)strcpy(c->button_action_long,button_action_long);if(button_action_brightness_field>0)c->button_action_brightness=(unsigned)button_action_brightness;if(button_mute_brightness_field>0)c->button_mute_brightness=(unsigned)button_mute_brightness;if(action_sounds_field>0)snprintf(c->button_action_sounds,sizeof(c->button_action_sounds),"%s",action_sounds);if(theme_field>0)strcpy(c->ui_theme,theme_in);if(cmode_field>0)strcpy(c->color_mode,cmode_in);if(room_field>0)snprintf(c->room,sizeof(c->room),"%s",room_in);return persist_configuration(c);}
+static int import_configuration(struct api_context*c,const char*j,size_t n){char theme_in[16],cmode_in[16];int theme_field=json_get_string(j,"ui_theme",theme_in,sizeof(theme_in)),cmode_field=json_get_string(j,"color_mode",cmode_in,sizeof(cmode_in));if(theme_field<0||cmode_field<0||(theme_field>0&&!ui_theme_valid(theme_in))||(cmode_field>0&&cmode_in[0]&&!color_mode_valid(cmode_in)))return LE_INVALID;char room_in[64];int room_field=json_get_string(j,"room",room_in,sizeof(room_in));if(room_field<0||(room_field>0&&!room_valid(room_in)))return LE_INVALID;struct eq_request eq;if(eq_import_parse(j,n,&eq))return LE_INVALID;char wake[LE_TEXT],hostname[LE_TEXT],short_action[32],long_action[32],button_action[24],button_action_long[24],action_sounds[192],mode[16]="none",remote_url[256]="",mac_wifi[64],mac_bt[64],canon[24];int acoustic_events,acoustic_events_field,schema,volume,gain,muted,r,g,b,brightness,button_tones,button_action_brightness,button_mute_brightness,button_tones_field,button_action_field,button_action_long_field,button_action_brightness_field,button_mute_brightness_field,action_sounds_field,visualizer_enabled=1,visualizer_field,sensitivity,ssh,api_lan,local_only,audio_retention,telemetry,crash_reports,log_hours,integrations,noise_suppression=0,noise_suppression_field=0,mode_field,hours_field,max_field,url_field,feature_https,feature_simulation,feature_https_field,feature_simulation_field,mac_wifi_field,mac_bt_field,retention_hours=LE_AUDIO_RETENTION_DEFAULT_HOURS,max_mb=LE_AUDIO_RETENTION_DEFAULT_MAX_MB,rc;if(strcmp(le_backend_mode(c->backend),"mock"))return LE_NOT_SUPPORTED;button_tones=c->button_tones;strcpy(button_action,c->button_action);strcpy(button_action_long,c->button_action_long);button_action_brightness=(int)c->button_action_brightness;button_mute_brightness=(int)c->button_mute_brightness;snprintf(action_sounds,sizeof(action_sounds),"%s",c->button_action_sounds);button_tones_field=json_get_bool(j,"button_tones",&button_tones);button_action_field=json_get_string(j,"button_action",button_action,sizeof(button_action));button_action_long_field=json_get_string(j,"button_action_long",button_action_long,sizeof(button_action_long));button_action_brightness_field=json_get_int(j,"button_action_brightness",&button_action_brightness);button_mute_brightness_field=json_get_int(j,"button_mute_brightness",&button_mute_brightness);action_sounds_field=json_get_string(j,"button_action_sounds",action_sounds,sizeof(action_sounds));mode_field=json_get_string(j,"privacy_audio_mode",mode,sizeof(mode));hours_field=json_get_int(j,"privacy_audio_retention_hours",&retention_hours);max_field=json_get_int(j,"privacy_audio_max_mb",&max_mb);url_field=json_get_string(j,"privacy_audio_remote_url",remote_url,sizeof(remote_url));feature_https_field=json_get_bool(j,"feature_https",&feature_https);feature_simulation_field=json_get_bool(j,"feature_simulation",&feature_simulation);mac_wifi_field=json_get_string(j,"mac_wifi",mac_wifi,sizeof(mac_wifi));mac_bt_field=json_get_string(j,"mac_bt",mac_bt,sizeof(mac_bt));if(mode_field==0)strcpy(mode,"none");if(mode_field==0&&json_get_bool(j,"privacy_audio_retention",&audio_retention)>0&&audio_retention)strcpy(mode,"local");if(!strcmp(mode,"remote")&&!remote_url[0])return LE_INVALID;if(mode_field<0||hours_field<0||max_field<0||url_field<0||(mode_field>0&&!audio_retention_mode_valid(mode))||(hours_field>0&&!audio_retention_hours_valid(retention_hours))||(max_field>0&&!audio_retention_max_mb_valid(max_mb))||(url_field>0&&remote_url[0]&&!audio_remote_url_valid(remote_url)))return LE_INVALID;visualizer_field=json_get_bool(j,"led_visualizer_enabled",&visualizer_enabled);if(json_duplicate_key(j,n,"feature_acoustic_events")!=0)return LE_INVALID;noise_suppression_field=json_get_top_level_bool(j,n,"voice_noise_suppression",&noise_suppression);if(noise_suppression_field<0)return LE_INVALID;acoustic_events_field=json_get_top_level_bool(j,n,"feature_acoustic_events",&acoustic_events);if(visualizer_field<0||acoustic_events_field<0||json_get_int(j,"schema_version",&schema)<1||schema!=1||json_get_int(j,"volume",&volume)<1||volume<0||volume>100||json_get_int(j,"microphone_gain",&gain)<1||gain<0||gain>100||json_get_bool(j,"microphone_muted",&muted)<1||json_get_int(j,"led_r",&r)<1||r<0||r>255||json_get_int(j,"led_g",&g)<1||g<0||g>255||json_get_int(j,"led_b",&b)<1||b<0||b>255||json_get_int(j,"led_brightness",&brightness)<1||brightness<0||brightness>100||json_get_string(j,"wake_word",wake,sizeof(wake))<1||json_get_int(j,"wake_sensitivity",&sensitivity)<1||sensitivity<0||sensitivity>100||json_get_string(j,"hostname",hostname,sizeof(hostname))<1||json_get_bool(j,"ssh",&ssh)<1||json_get_bool(j,"api_lan",&api_lan)<1||json_get_string(j,"button_short",short_action,sizeof(short_action))<1||json_get_string(j,"button_long",long_action,sizeof(long_action))<1||button_tones_field<0||button_action_field<0||button_action_brightness_field<0||button_mute_brightness_field<0||action_sounds_field<0||(action_sounds_field>0&&!button_sound_list_valid(action_sounds))||(button_action_field>0&&!button_action_valid(button_action))||button_action_long_field<0||(button_action_long_field>0&&!button_action_long_valid(button_action_long))||(button_action_brightness_field>0&&(button_action_brightness<0||button_action_brightness>100))||(button_mute_brightness_field>0&&(button_mute_brightness<0||button_mute_brightness>100))||json_get_bool(j,"privacy_local_only",&local_only)<1||json_get_bool(j,"privacy_audio_retention",&audio_retention)<1||json_get_bool(j,"privacy_telemetry",&telemetry)<1||json_get_bool(j,"privacy_crash_reports",&crash_reports)<1||json_get_int(j,"privacy_log_hours",&log_hours)<1||(log_hours!=24&&log_hours!=168&&log_hours!=720)||json_get_int(j,"integrations",&integrations)<1||integrations<0||integrations>127||feature_https_field<1||feature_simulation_field<1||mac_wifi_field<1||mac_bt_field<1||(mac_wifi_field>0&&mac_wifi[0]&&!mac_override_valid(mac_wifi,canon,sizeof(canon)))||(mac_bt_field>0&&mac_bt[0]&&!mac_override_valid(mac_bt,canon,sizeof(canon))))return LE_INVALID;if((rc=le_set_volume(c->backend,volume))||(rc=le_set_microphone_gain(c->backend,gain))||(rc=le_set_microphone_muted(c->backend,muted))||(rc=le_set_led_colour(c->backend,(uint8_t)r,(uint8_t)g,(uint8_t)b))||(rc=le_set_led_brightness(c->backend,brightness))||(rc=le_set_led_visualizer_enabled(c->backend,visualizer_enabled))||(rc=le_set_wake_word(c->backend,wake))||(rc=le_set_wake_word_sensitivity(c->backend,sensitivity))||(rc=le_set_hostname(c->backend,hostname))||(eq_request_any(&eq)&&(rc=eq_request_apply(c,&eq))))return rc;c->net_ssh=ssh;c->net_api_lan=api_lan;{int discoverable;if(json_get_bool(j,"discoverable",&discoverable)==1)c->discoverable=discoverable?1:0;if(json_get_bool(j,"nearest_answers",&discoverable)==1)c->nearest_answers=discoverable?1:0;}c->privacy_local_only=local_only;c->privacy_audio_retention=strcmp(mode,"none")!=0;snprintf(c->privacy_audio_mode,sizeof(c->privacy_audio_mode),"%s",mode);c->privacy_audio_retention_hours=retention_hours;c->privacy_audio_max_mb=max_mb;snprintf(c->privacy_audio_remote_url,sizeof(c->privacy_audio_remote_url),"%s",remote_url);c->privacy_telemetry=telemetry;c->privacy_crash_reports=crash_reports;c->privacy_log_hours=log_hours;/* An import never switches the voice mode: bit 1 follows the mode this device already has. */ensure_voice_pipeline_config(c);c->integrations=((unsigned)integrations&~LE_REMOVED_INTEGRATIONS&~1u)|(c->integrations&1u);if(c->integrations&1u)c->privacy_local_only=0;if(acoustic_events_field>0)c->feature_acoustic_events=acoustic_events;if(noise_suppression_field>0)c->voice_noise_suppression=noise_suppression?1:0;c->feature_https=feature_https;c->feature_simulation=feature_simulation;if(mac_wifi_field>0){if(!mac_wifi[0])c->mac_wifi[0]=0;else if(mac_override_valid(mac_wifi,canon,sizeof(canon)))snprintf(c->mac_wifi,sizeof(c->mac_wifi),"%s",canon);}if(mac_bt_field>0){if(!mac_bt[0])c->mac_bt[0]=0;else if(mac_override_valid(mac_bt,canon,sizeof(canon)))snprintf(c->mac_bt,sizeof(c->mac_bt),"%s",canon);}strcpy(c->button_short,short_action);strcpy(c->button_long,long_action);if(button_tones_field>0)c->button_tones=button_tones;if(button_action_field>0)strcpy(c->button_action,button_action);if(button_action_long_field>0)strcpy(c->button_action_long,button_action_long);if(button_action_brightness_field>0)c->button_action_brightness=(unsigned)button_action_brightness;if(button_mute_brightness_field>0)c->button_mute_brightness=(unsigned)button_mute_brightness;if(action_sounds_field>0)snprintf(c->button_action_sounds,sizeof(c->button_action_sounds),"%s",action_sounds);if(theme_field>0)strcpy(c->ui_theme,theme_in);if(cmode_field>0)strcpy(c->color_mode,cmode_in);if(room_field>0)snprintf(c->room,sizeof(c->room),"%s",room_in);return persist_configuration(c);}
 /* Settings copy (#449). The device the owner is on reads the values of the chosen groups and sends them to one paired device as a signed "settings-copy" packet (peer_settings.h lists the keys). The receiver validates every key before it changes anything, and applies only the keys it knows, so identity, network and secrets never move. */
 #define LE_SETTINGS_FANOUT_MS 3000
-enum { I_WAKE_SENS, I_VOLUME, I_GAIN, I_MAX_UTT, I_END_SIL, I_VAD, I_LED, I_ACTION_BRIGHT, I_MUTE_BRIGHT, I_COUNT };
+enum { I_WAKE_SENS, I_VOLUME, I_GAIN, I_LED, I_ACTION_BRIGHT, I_MUTE_BRIGHT, I_COUNT };
 static const struct { const char *key; int lo, hi; int (*valid)(int); } settings_ints[I_COUNT] = {
     [I_WAKE_SENS] = {"wake_sensitivity", 0, 100, NULL},
     [I_VOLUME] = {"volume", 0, 100, NULL},
     [I_GAIN] = {"microphone_gain", 0, 100, NULL},
-    [I_MAX_UTT] = {"stt_max_utterance_ms", 0, 0, stt_max_utterance_valid},
-    [I_END_SIL] = {"stt_end_silence_ms", 0, 0, stt_end_silence_valid},
-    [I_VAD] = {"stt_vad_floor_rms", 0, 0, stt_vad_floor_valid},
     [I_LED] = {"led_brightness", 0, 100, NULL},
     [I_ACTION_BRIGHT] = {"button_action_brightness", 0, 100, NULL},
     [I_MUTE_BRIGHT] = {"button_mute_brightness", 0, 100, NULL}
@@ -2112,10 +1787,7 @@ static int settings_copy_body(struct api_context *c, unsigned groups, char *b, s
     if (groups & LE_SETTINGS_VOICE) {
         if (le_get_wake_word_state(c->backend, &w)
             || settings_text_add(b, cap, &used, "wake_word", w.wake_word)
-            || settings_int_add(b, cap, &used, "wake_sensitivity", w.sensitivity)
-            || settings_int_add(b, cap, &used, "stt_max_utterance_ms", c->stt_max_utterance_ms)
-            || settings_int_add(b, cap, &used, "stt_end_silence_ms", c->stt_end_silence_ms)
-            || settings_int_add(b, cap, &used, "stt_vad_floor_rms", c->stt_vad_floor_rms))
+            || settings_int_add(b, cap, &used, "wake_sensitivity", w.sensitivity))
             return -1;
     }
     if (groups & LE_SETTINGS_AUDIO) {
@@ -2194,9 +1866,6 @@ static int settings_apply(struct api_context *c, const struct settings_copy *s)
     if (s->has[I_LED] && (rc = settings_ok(le_set_led_brightness(c->backend, s->v[I_LED])))) return rc;
     if (s->has_vis && (rc = settings_ok(le_set_led_visualizer_enabled(c->backend, s->vis)))) return rc;
     if (eq_request_any(&s->eq) && (rc = settings_ok(eq_request_apply(c, &s->eq)))) return rc;
-    if (s->has[I_MAX_UTT]) c->stt_max_utterance_ms = s->v[I_MAX_UTT];
-    if (s->has[I_END_SIL]) c->stt_end_silence_ms = s->v[I_END_SIL];
-    if (s->has[I_VAD]) c->stt_vad_floor_rms = s->v[I_VAD];
     if (s->has[I_ACTION_BRIGHT]) c->button_action_brightness = s->v[I_ACTION_BRIGHT];
     if (s->has[I_MUTE_BRIGHT]) c->button_mute_brightness = s->v[I_MUTE_BRIGHT];
     if (s->has_ha) snprintf(c->home_assistant_url, sizeof c->home_assistant_url, "%s", s->ha);
@@ -3101,7 +2770,6 @@ static void timers_json(struct api_context*c,struct api_response*r){
  */
 static int opt_int_field(const struct api_request*q,const char*key,int*out,int lo,int hi){int f,v=-1;if(json_duplicate_key(q->body,q->body_len,key))return -1;f=json_get_int(q->body,key,&v);if(f<0)return -1;if(f==0){*out=-1;return 0;}if(v<lo||v>hi)return -1;*out=v;return 0;}
 static int opt_bool_field(const struct api_request*q,const char*key,int*out){int f,v=0;if(json_duplicate_key(q->body,q->body_len,key))return -1;f=json_get_bool(q->body,key,&v);if(f<0)return -1;if(f==0){*out=-1;return 0;}*out=v?1:0;return 0;}
-static int history_id_valid(const char*s){size_t i,n;if(!s||!s[0])return 0;n=strlen(s);if(n>20||s[0]=='0')return 0;for(i=0;i<n;i++)if(s[i]<'0'||s[i]>'9')return 0;return 1;}
 /* Sendspin player (Music Assistant multiroom). Status never carries pairing
    material; the token comes only from POST /api/v1/sendspin/pairing, which the
    security gate already limits to an authenticated, CSRF-checked request. */
@@ -3214,28 +2882,10 @@ static void voice_clips_clear_route(struct api_response*r){
     ok(r, data);
 }
 
-void api_handle(struct api_context*c,const struct api_request*q,struct api_response*r){const char*p=q->path;int rc=LE_OK,v;if(!security(c,q,r))return;if(!strcmp(p,"/api/v1/setup/vendor-import-force-next-boot")){if(changing(q->method)&&q->body_len&&!body_ok(q,r))return;setup_force_next_boot(c,q,r);return;}if((!strcmp(p,"/api/v1/buttons")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/privacy")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/integrations")&&strcmp(q->method,"GET"))||(!strcmp(p,"/api/v1/spotify")&&strcmp(q->method,"GET"))||(!strcmp(p,"/api/v1/light")&&strcmp(q->method,"GET"))||(!strncmp(p,"/api/v1/integrations/",21)&&strncmp(p,"/api/v1/integrations/radio",26)&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/integrations/radio/play")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/integrations/radio/stop")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/integrations/radio")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/storage/usb/play")&&strcmp(q->method,"POST"))||(!strncmp(p,"/api/v1/storage/usb",19)&&(p[19]==0||p[19]=='?')&&strcmp(q->method,"GET"))||(!strcmp(p,"/api/v1/audio/sample")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/audio/noise")&&strcmp(q->method,"POST")&&strcmp(q->method,"DELETE"))){method_not_allowed(r);return;}if((!strcmp(p,"/api/v1/alarms")&&strcmp(q->method,"GET")&&strcmp(q->method,"POST"))||(!strncmp(p,"/api/v1/alarms/",15)&&strcmp(p,"/api/v1/alarms/snooze")&&strcmp(p,"/api/v1/alarms/sunrise")&&strcmp(q->method,"DELETE"))||(!strcmp(p,"/api/v1/alarms/snooze")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/alarms/sunrise")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))){method_not_allowed(r);return;}if((!strcmp(p,"/api/v1/timers")&&(strcmp(q->method,"GET")&&strcmp(q->method,"POST")))||(!strcmp(p,"/api/v1/timers/dismiss")&&strcmp(q->method,"POST"))||(!strncmp(p,"/api/v1/timers/",15)&&strcmp(p,"/api/v1/timers/dismiss")&&strcmp(q->method,"DELETE"))){method_not_allowed(r);return;}if(changing(q->method)&&q->body_len&&!peer_command_path(q)&&!body_ok(q,r))return;if(!strcmp(p,"/api/v1/auth/bootstrap")&&!strcmp(q->method,"POST")){auth_bootstrap_json(c,q,r);return;}if(!strcmp(p,"/api/v1/auth/login")&&!strcmp(q->method,"POST")){auth_login_json(c,q,r);return;}if(!strcmp(p,"/api/v1/auth/users")&& !strcmp(q->method,"GET")){auth_users_json(c,r);return;}if(!strcmp(p,"/api/v1/auth/users")&& !strcmp(q->method,"POST")){auth_add_user_json(c,q,r);return;}if(!strncmp(p,"/api/v1/auth/users/",strlen("/api/v1/auth/users/"))&& !strcmp(q->method,"DELETE")){auth_remove_user_json(c,q,r);return;}if((!strcmp(p,"/api/v1/auth/users")||!strncmp(p,"/api/v1/auth/users/",strlen("/api/v1/auth/users/")))&&strcmp(q->method,"GET")&&strcmp(q->method,"POST")&&strcmp(q->method,"DELETE")){method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/auth")&&!strcmp(q->method,"GET")){auth_current_json(c,q,r);return;}if(!strcmp(p,"/api/v1/auth/logout")&&!strcmp(q->method,"POST")){if(!strncmp(q->authorization,"Bearer ",7)){le_auth_logout(&c->auth,q->authorization+7);if(persist_auth_sessions(c)&&(le_auth_save_persisted_sessions(&c->auth,c->sessions_path)!=0)){err(r,503,LE_IO,"The session could not be saved after logout");return;}}ok(r,"{\"logged_out\":true}");return;}
+void api_handle(struct api_context*c,const struct api_request*q,struct api_response*r){const char*p=q->path;int rc=LE_OK,v;if(!security(c,q,r))return;if(!strcmp(p,"/api/v1/setup/vendor-import-force-next-boot")){if(changing(q->method)&&q->body_len&&!body_ok(q,r))return;setup_force_next_boot(c,q,r);return;}if((!strcmp(p,"/api/v1/buttons")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/privacy")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/integrations")&&strcmp(q->method,"GET"))||(!strcmp(p,"/api/v1/light")&&strcmp(q->method,"GET"))||(!strncmp(p,"/api/v1/integrations/",21)&&strncmp(p,"/api/v1/integrations/radio",26)&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/integrations/radio/play")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/integrations/radio/stop")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/integrations/radio")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))||(!strcmp(p,"/api/v1/storage/usb/play")&&strcmp(q->method,"POST"))||(!strncmp(p,"/api/v1/storage/usb",19)&&(p[19]==0||p[19]=='?')&&strcmp(q->method,"GET"))||(!strcmp(p,"/api/v1/audio/sample")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/audio/noise")&&strcmp(q->method,"POST")&&strcmp(q->method,"DELETE"))){method_not_allowed(r);return;}if((!strcmp(p,"/api/v1/alarms")&&strcmp(q->method,"GET")&&strcmp(q->method,"POST"))||(!strncmp(p,"/api/v1/alarms/",15)&&strcmp(p,"/api/v1/alarms/snooze")&&strcmp(p,"/api/v1/alarms/sunrise")&&strcmp(q->method,"DELETE"))||(!strcmp(p,"/api/v1/alarms/snooze")&&strcmp(q->method,"POST"))||(!strcmp(p,"/api/v1/alarms/sunrise")&&strcmp(q->method,"GET")&&strcmp(q->method,"PUT"))){method_not_allowed(r);return;}if((!strcmp(p,"/api/v1/timers")&&(strcmp(q->method,"GET")&&strcmp(q->method,"POST")))||(!strcmp(p,"/api/v1/timers/dismiss")&&strcmp(q->method,"POST"))||(!strncmp(p,"/api/v1/timers/",15)&&strcmp(p,"/api/v1/timers/dismiss")&&strcmp(q->method,"DELETE"))){method_not_allowed(r);return;}if(changing(q->method)&&q->body_len&&!peer_command_path(q)&&!body_ok(q,r))return;if(!strcmp(p,"/api/v1/auth/bootstrap")&&!strcmp(q->method,"POST")){auth_bootstrap_json(c,q,r);return;}if(!strcmp(p,"/api/v1/auth/login")&&!strcmp(q->method,"POST")){auth_login_json(c,q,r);return;}if(!strcmp(p,"/api/v1/auth/users")&& !strcmp(q->method,"GET")){auth_users_json(c,r);return;}if(!strcmp(p,"/api/v1/auth/users")&& !strcmp(q->method,"POST")){auth_add_user_json(c,q,r);return;}if(!strncmp(p,"/api/v1/auth/users/",strlen("/api/v1/auth/users/"))&& !strcmp(q->method,"DELETE")){auth_remove_user_json(c,q,r);return;}if((!strcmp(p,"/api/v1/auth/users")||!strncmp(p,"/api/v1/auth/users/",strlen("/api/v1/auth/users/")))&&strcmp(q->method,"GET")&&strcmp(q->method,"POST")&&strcmp(q->method,"DELETE")){method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/auth")&&!strcmp(q->method,"GET")){auth_current_json(c,q,r);return;}if(!strcmp(p,"/api/v1/auth/logout")&&!strcmp(q->method,"POST")){if(!strncmp(q->authorization,"Bearer ",7)){le_auth_logout(&c->auth,q->authorization+7);if(persist_auth_sessions(c)&&(le_auth_save_persisted_sessions(&c->auth,c->sessions_path)!=0)){err(r,503,LE_IO,"The session could not be saved after logout");return;}}ok(r,"{\"logged_out\":true}");return;}
  if(!strcmp(p,"/api/v1/config/export")&&!strcmp(q->method,"GET")){char config[4096];rc=configuration_json(c,config,sizeof(config));if(rc)err(r,501,rc,"Configuration export is unavailable for this backend");else ok(r,config);return;}if(!strcmp(p,"/api/v1/config/import")&&!strcmp(q->method,"POST")){rc=import_configuration(c,q->body,q->body_len);if(rc)err(r,rc==LE_INVALID?400:501,rc,rc==LE_INVALID?"Configuration file is invalid or incomplete":"Configuration restore is unavailable for this backend");else{api_log(c,"warning","Configuration restored from uploaded JSON");ok(r,"{\"restored\":true,\"schema_version\":1}");}return;}
- if(!strcmp(p,"/api/v1/live")){if(!strcmp(q->method,"GET")){live_result(r,"status",NULL);return;}if(!strcmp(q->method,"PUT")){int enabled;if(json_duplicate_key(q->body,q->body_len,"enabled")||json_get_top_level_bool(q->body,q->body_len,"enabled",&enabled)!=1){err(r,400,LE_INVALID,"enabled must be a single top-level boolean");return;}live_result(r,"set_enabled",enabled?"{\"enabled\":true}":"{\"enabled\":false}");return;}method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/assistant")){if(!strcmp(q->method,"GET")){agent_result(r,"status",NULL);return;}if(!strcmp(q->method,"PUT")){agent_result(r,"configure",q->body);return;}method_not_allowed(r);return;}
- if(!strcmp(p,"/api/v1/assistant/history/clear")){if(!strcmp(q->method,"POST")){agent_result(r,"history_clear",NULL);return;}method_not_allowed(r);return;}
- if(!strncmp(p,"/api/v1/assistant/history/",strlen("/api/v1/assistant/history/"))){
-  const char*id=p+strlen("/api/v1/assistant/history/");
-  if(strcmp(q->method,"GET")){method_not_allowed(r);return;}
-  if(!history_id_valid(id)){err(r,404,LE_INVALID,"Voice history entry was not found");return;}
-  {char args[48],data[LE_ADAPTER_MSG_MAX];int entry_rc;snprintf(args,sizeof(args),"{\"id\":%s}",id);entry_rc=agent_command("voice_history_entry",args,data,sizeof(data));if(entry_rc==LE_INVALID){err(r,404,LE_INVALID,data[0]?data:"Voice history entry was not found");return;}if(entry_rc){err(r,entry_rc==LE_NOT_SUPPORTED?503:502,entry_rc,entry_rc==LE_NOT_SUPPORTED?"Voice assistant service is unavailable":"Voice assistant service request failed");return;}ok(r,data);}
-  return;}
- if(!strcmp(p,"/api/v1/assistant/history")){
-  if(!strcmp(q->method,"GET")){agent_result(r,"voice_history",NULL);return;}
-  if(!strcmp(q->method,"DELETE")){agent_result(r,"voice_history_clear",NULL);return;}
-  method_not_allowed(r);return;}
- if(!strcmp(p,"/api/v1/assistant/latency")){if(!strcmp(q->method,"GET")){agent_result(r,"history",NULL);return;}method_not_allowed(r);return;}
- if(!strcmp(p,"/api/v1/assistant/auth/start")&&!strcmp(q->method,"POST")){agent_result(r,"auth_start",NULL);return;}
- if(!strcmp(p,"/api/v1/assistant/auth/poll")&&!strcmp(q->method,"POST")){agent_result(r,"auth_poll",NULL);return;}
- if(!strcmp(p,"/api/v1/assistant/logout")&&!strcmp(q->method,"POST")){agent_result(r,"logout",NULL);return;}
- if(!strcmp(p,"/api/v1/assistant/respond")&&!strcmp(q->method,"POST")){agent_result(r,"respond",q->body);return;}
- if((!strcmp(p,"/api/v1")||!strcmp(p,"/api/v1/"))&&!strcmp(q->method,"GET")){ok(r,"{\"name\":\"LibreEcho API\",\"version\":\"v1\",\"status\":\"/api/v1/status\",\"playback\":\"/api/v1/playback\",\"openapi\":\"/openapi.json\",\"swagger\":\"/swagger.html\"}");return;}if(!strcmp(p,"/api/v1/status")&&!strcmp(q->method,"GET")){status_json(c,r);return;}if(!strcmp(p,"/api/v1/playback")){if(!strcmp(q->method,"GET")){playback_json(c,r);return;}method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/playback/transport")){if(!strcmp(q->method,"POST")){playback_transport(c,q,r);return;}method_not_allowed(r);return;}if(sounds_handle(c,q,r))return;if(!strcmp(p,"/api/v1/timers")&&!strcmp(q->method,"GET")){timers_json(c,r);return;}if(!strcmp(p,"/api/v1/timers")&&!strcmp(q->method,"POST")){int seconds_result,label_result;long long seconds=0;char label[48]="";unsigned id=0;if(json_duplicate_key(q->body,q->body_len,"seconds")||json_duplicate_key(q->body,q->body_len,"label")){err(r,400,LE_INVALID,"Timer fields must not be duplicated");return;}if((seconds_result=json_get_int64_top_level(q->body,"seconds",&seconds))!=1||seconds<LE_TIMER_MIN_SECONDS||seconds>LE_TIMER_MAX_SECONDS){err(r,400,LE_INVALID,"Seconds is required or out of range");return;}label_result=json_get_string_top_level(q->body,"label",label,sizeof(label));if(label_result<0||!valid_utf8(label,strlen(label))){err(r,400,LE_INVALID,"Timer label is invalid or too long");return;}rc=le_add_timer(c->backend,seconds,label,&id);if(rc==LE_INVALID){err(r,400,LE_INVALID,"Timer length is out of range");return;}if(rc==LE_BUSY){err(r,409,LE_BUSY,"Timer capacity is full");return;}if(rc!=LE_OK){err(r,503,rc,"Timer service is unavailable");return;}out(r,201,"{\"ok\":true,\"data\":{\"id\":%u},\"error\":null}",id);return;}if(!strcmp(p,"/api/v1/timers/dismiss")&&!strcmp(q->method,"POST")){int stopped=0;rc=le_dismiss_timers(c->backend,&stopped);if(rc!=LE_OK){err(r,503,rc,"Timer service is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"dismissed\":%d},\"error\":null}",stopped);return;}if(!strncmp(p,"/api/v1/timers/",15)&&!strcmp(q->method,"DELETE")){unsigned id;if(!timer_id_from_path(p,&id)){err(r,404,LE_INVALID,"Timer was not found");return;}rc=le_cancel_timer(c->backend,id);if(rc==LE_INVALID){err(r,404,LE_INVALID,"Timer was not found");return;}if(rc!=LE_OK){err(r,503,rc,"Timer service is unavailable");return;}ok(r,"{\"cancelled\":true}");return;}if(!strcmp(p,"/api/v1/reminders")&&!strcmp(q->method,"POST")){reminder_create_json(c,q,r);return;}if(!strcmp(p,"/api/v1/reminders")){method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/alarms")&&!strcmp(q->method,"GET")){alarms_json(c,r);return;}if(!strcmp(p,"/api/v1/alarms")&&!strcmp(q->method,"POST")){alarm_create_json(c,q,r);return;}if(!strcmp(p,"/api/v1/alarms/sunrise")&&!strcmp(q->method,"GET")){int lead=0;rc=le_get_alarm_sunrise(c->backend,&lead);if(rc!=LE_OK){err(r,503,rc,"Alarm service is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"lead_minutes\":%d},\"error\":null}",lead);return;}if(!strcmp(p,"/api/v1/alarms/sunrise")&&!strcmp(q->method,"PUT")){long long lead=0;if(json_duplicate_key(q->body,q->body_len,"lead_minutes")||json_get_int64_top_level(q->body,"lead_minutes",&lead)!=1||(lead!=0&&(lead<5||lead>30))){err(r,400,LE_INVALID,"lead_minutes must be 0 (off) or from 5 to 30");return;}rc=le_set_alarm_sunrise(c->backend,(int)lead);if(rc==LE_INVALID){err(r,400,LE_INVALID,"lead_minutes must be 0 (off) or from 5 to 30");return;}if(rc!=LE_OK){err(r,503,rc,"Alarm service is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"lead_minutes\":%d},\"error\":null}",(int)lead);return;}if(!strcmp(p,"/api/v1/alarms/snooze")&&!strcmp(q->method,"POST")){int snoozed=0;rc=le_snooze_timers(c->backend,&snoozed);if(rc!=LE_OK){err(r,503,rc,"Timer service is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"snoozed\":%d},\"error\":null}",snoozed);return;}if(!strncmp(p,"/api/v1/alarms/",15)&&!strcmp(q->method,"DELETE")){alarm_cancel_json(c,p,r);return;}if(!strcmp(p,"/api/v1/device")&&!strcmp(q->method,"GET")){device_json(c,r);return;}if(!strcmp(p,"/api/v1/ui/preferences")){if(!strcmp(q->method,"GET")){out(r,200,"{\"ok\":true,\"data\":{\"ui_theme\":\"%s\",\"color_mode\":\"%s\"},\"error\":null}",c->ui_theme,c->color_mode);return;}if(!strcmp(q->method,"PUT")){struct json_member m[4];size_t count=0,k;char theme[16],mode[16],old_theme[sizeof(c->ui_theme)],old_mode[sizeof(c->color_mode)];int tf,mf;if(json_object_members(q->body,q->body_len,m,4,&count)||!count){err(r,400,LE_INVALID,"Send ui_theme and/or color_mode");return;}for(k=0;k<count;k++)if(!member_is(&m[k],"ui_theme")&&!member_is(&m[k],"color_mode")){err(r,400,LE_INVALID,"Only ui_theme and color_mode can be set");return;}if(json_duplicate_key(q->body,q->body_len,"ui_theme")||json_duplicate_key(q->body,q->body_len,"color_mode")){err(r,400,LE_INVALID,"Duplicate preference");return;}tf=json_get_string_top_level(q->body,"ui_theme",theme,sizeof(theme));mf=json_get_string_top_level(q->body,"color_mode",mode,sizeof(mode));if(tf<0||mf<0||(tf>0&&!ui_theme_valid(theme))||(mf>0&&mode[0]&&!color_mode_valid(mode))){err(r,400,LE_INVALID,"ui_theme must be classic or setup and color_mode dark, light or empty");return;}strcpy(old_theme,c->ui_theme);strcpy(old_mode,c->color_mode);if(tf>0)strcpy(c->ui_theme,theme);if(mf>0)strcpy(c->color_mode,mode);if(persist_configuration(c)){strcpy(c->ui_theme,old_theme);strcpy(c->color_mode,old_mode);err(r,500,LE_IO,"Appearance could not be saved");return;}out(r,200,"{\"ok\":true,\"data\":{\"ui_theme\":\"%s\",\"color_mode\":\"%s\"},\"error\":null}",c->ui_theme,c->color_mode);return;}method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/local-services")){if(!strcmp(q->method,"GET")){local_services_json(r);return;}if(!strcmp(q->method,"PUT")){int on;if(json_duplicate_key(q->body,q->body_len,"enabled")||json_get_top_level_bool(q->body,q->body_len,"enabled",&on)!=1){err(r,400,LE_INVALID,"enabled must be a single top-level boolean");return;}rc=local_services_set(on);if(rc==LE_BUSY){err(r,409,LE_BUSY,"/data/libreecho/local is not a plain directory; fix it over USB ADB first");return;}if(rc){err(r,500,LE_IO,"Local services could not be switched");return;}api_log(c,"info",on?"Local services enabled":"Local services disabled");local_services_json(r);return;}method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/device")&&!strcmp(q->method,"PUT")){char room[64],previous[sizeof(c->room)];int rf=json_get_string(q->body,"room",room,sizeof(room));if(rf==0){err(r,400,LE_INVALID,"room is required");return;}if(rf<0||!room_valid(room)){err(r,400,LE_INVALID,"room must be at most 48 bytes on one line, without quotes or backslashes");return;}snprintf(previous,sizeof(previous),"%s",c->room);snprintf(c->room,sizeof(c->room),"%s",room);if(persist_configuration(c)){snprintf(c->room,sizeof(c->room),"%s",previous);err(r,500,LE_IO,"Room could not be saved");return;}api_log(c,"info",room[0]?"Device room updated":"Device room cleared");event_bus_publish(&c->events,"device","{\"changed\":true}");device_json(c,r);return;}if(!strcmp(p,"/api/v1/news")){if(!strcmp(q->method,"GET")){news_json(c,r);return;}if(!strcmp(q->method,"PUT")){int on,old=c->news_enabled;if(json_duplicate_key(q->body,q->body_len,"enabled")||json_get_top_level_bool(q->body,q->body_len,"enabled",&on)!=1){err(r,400,LE_INVALID,"enabled must be a single top-level boolean");return;}c->news_enabled=on;if(persist_configuration(c)){c->news_enabled=old;err(r,500,LE_IO,"News setting could not be saved");return;}if(!on)news_clear();api_log(c,"info",on?"LibreEcho News turned on":"LibreEcho News turned off");news_json(c,r);return;}method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/news/refresh")){struct news_status st;long long now=(long long)time(NULL);if(strcmp(q->method,"POST")){method_not_allowed(r);return;}if(!c->news_enabled){err(r,409,LE_BUSY,"LibreEcho News is turned off");return;}if(!news_supported()){err(r,501,LE_NOT_SUPPORTED,"This image cannot fetch news");return;}news_status_read(&st);if(news_refreshing(&st,now)||(st.attempt&&now-st.attempt<LE_NEWS_MANUAL)){err(r,429,LE_BUSY,"News was refreshed recently; try again in a few minutes");return;}if(news_start_refresh()){err(r,503,LE_IO,"News refresh could not start");return;}out(r,202,"{\"ok\":true,\"data\":{\"refreshing\":true},\"error\":null}");return;}if(!strcmp(p,"/api/v1/config")&&!strcmp(q->method,"GET")){out(r,200,"{\"ok\":true,\"data\":{\"api_version\":1,\"csrf_token\":\"%s\",\"authentication\":\"%s\",\"bootstrap_required\":%s,\"user_count\":%zu,\"bind_policy\":\"%s\",\"max_request_body\":16384,\"ui_theme\":\"%s\",\"color_mode\":\"%s\"},\"error\":null}",c->csrf_token,api_bootstrap_required_internal(c)?"bootstrap-required":c->auth.enabled?"users":c->auth_token[0]?"bearer-token":"development-disabled",api_bootstrap_required_internal(c)?"true":"false",c->auth.user_count,c->allow_insecure_lan?"lan-development":"loopback-default",c->ui_theme,c->color_mode);return;}
+ if((!strcmp(p,"/api/v1")||!strcmp(p,"/api/v1/"))&&!strcmp(q->method,"GET")){ok(r,"{\"name\":\"LibreEcho API\",\"version\":\"v1\",\"status\":\"/api/v1/status\",\"playback\":\"/api/v1/playback\",\"openapi\":\"/openapi.json\",\"swagger\":\"/swagger.html\"}");return;}if(!strcmp(p,"/api/v1/status")&&!strcmp(q->method,"GET")){status_json(c,r);return;}if(!strcmp(p,"/api/v1/playback")){if(!strcmp(q->method,"GET")){playback_json(c,r);return;}method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/playback/transport")){if(!strcmp(q->method,"POST")){playback_transport(c,q,r);return;}method_not_allowed(r);return;}if(sounds_handle(c,q,r))return;if(!strcmp(p,"/api/v1/timers")&&!strcmp(q->method,"GET")){timers_json(c,r);return;}if(!strcmp(p,"/api/v1/timers")&&!strcmp(q->method,"POST")){int seconds_result,label_result;long long seconds=0;char label[48]="";unsigned id=0;if(json_duplicate_key(q->body,q->body_len,"seconds")||json_duplicate_key(q->body,q->body_len,"label")){err(r,400,LE_INVALID,"Timer fields must not be duplicated");return;}if((seconds_result=json_get_int64_top_level(q->body,"seconds",&seconds))!=1||seconds<LE_TIMER_MIN_SECONDS||seconds>LE_TIMER_MAX_SECONDS){err(r,400,LE_INVALID,"Seconds is required or out of range");return;}label_result=json_get_string_top_level(q->body,"label",label,sizeof(label));if(label_result<0||!valid_utf8(label,strlen(label))){err(r,400,LE_INVALID,"Timer label is invalid or too long");return;}rc=le_add_timer(c->backend,seconds,label,&id);if(rc==LE_INVALID){err(r,400,LE_INVALID,"Timer length is out of range");return;}if(rc==LE_BUSY){err(r,409,LE_BUSY,"Timer capacity is full");return;}if(rc!=LE_OK){err(r,503,rc,"Timer service is unavailable");return;}out(r,201,"{\"ok\":true,\"data\":{\"id\":%u},\"error\":null}",id);return;}if(!strcmp(p,"/api/v1/timers/dismiss")&&!strcmp(q->method,"POST")){int stopped=0;rc=le_dismiss_timers(c->backend,&stopped);if(rc!=LE_OK){err(r,503,rc,"Timer service is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"dismissed\":%d},\"error\":null}",stopped);return;}if(!strncmp(p,"/api/v1/timers/",15)&&!strcmp(q->method,"DELETE")){unsigned id;if(!timer_id_from_path(p,&id)){err(r,404,LE_INVALID,"Timer was not found");return;}rc=le_cancel_timer(c->backend,id);if(rc==LE_INVALID){err(r,404,LE_INVALID,"Timer was not found");return;}if(rc!=LE_OK){err(r,503,rc,"Timer service is unavailable");return;}ok(r,"{\"cancelled\":true}");return;}if(!strcmp(p,"/api/v1/reminders")&&!strcmp(q->method,"POST")){reminder_create_json(c,q,r);return;}if(!strcmp(p,"/api/v1/reminders")){method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/alarms")&&!strcmp(q->method,"GET")){alarms_json(c,r);return;}if(!strcmp(p,"/api/v1/alarms")&&!strcmp(q->method,"POST")){alarm_create_json(c,q,r);return;}if(!strcmp(p,"/api/v1/alarms/sunrise")&&!strcmp(q->method,"GET")){int lead=0;rc=le_get_alarm_sunrise(c->backend,&lead);if(rc!=LE_OK){err(r,503,rc,"Alarm service is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"lead_minutes\":%d},\"error\":null}",lead);return;}if(!strcmp(p,"/api/v1/alarms/sunrise")&&!strcmp(q->method,"PUT")){long long lead=0;if(json_duplicate_key(q->body,q->body_len,"lead_minutes")||json_get_int64_top_level(q->body,"lead_minutes",&lead)!=1||(lead!=0&&(lead<5||lead>30))){err(r,400,LE_INVALID,"lead_minutes must be 0 (off) or from 5 to 30");return;}rc=le_set_alarm_sunrise(c->backend,(int)lead);if(rc==LE_INVALID){err(r,400,LE_INVALID,"lead_minutes must be 0 (off) or from 5 to 30");return;}if(rc!=LE_OK){err(r,503,rc,"Alarm service is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"lead_minutes\":%d},\"error\":null}",(int)lead);return;}if(!strcmp(p,"/api/v1/alarms/snooze")&&!strcmp(q->method,"POST")){int snoozed=0;rc=le_snooze_timers(c->backend,&snoozed);if(rc!=LE_OK){err(r,503,rc,"Timer service is unavailable");return;}out(r,200,"{\"ok\":true,\"data\":{\"snoozed\":%d},\"error\":null}",snoozed);return;}if(!strncmp(p,"/api/v1/alarms/",15)&&!strcmp(q->method,"DELETE")){alarm_cancel_json(c,p,r);return;}if(!strcmp(p,"/api/v1/device")&&!strcmp(q->method,"GET")){device_json(c,r);return;}if(!strcmp(p,"/api/v1/ui/preferences")){if(!strcmp(q->method,"GET")){out(r,200,"{\"ok\":true,\"data\":{\"ui_theme\":\"%s\",\"color_mode\":\"%s\"},\"error\":null}",c->ui_theme,c->color_mode);return;}if(!strcmp(q->method,"PUT")){struct json_member m[4];size_t count=0,k;char theme[16],mode[16],old_theme[sizeof(c->ui_theme)],old_mode[sizeof(c->color_mode)];int tf,mf;if(json_object_members(q->body,q->body_len,m,4,&count)||!count){err(r,400,LE_INVALID,"Send ui_theme and/or color_mode");return;}for(k=0;k<count;k++)if(!member_is(&m[k],"ui_theme")&&!member_is(&m[k],"color_mode")){err(r,400,LE_INVALID,"Only ui_theme and color_mode can be set");return;}if(json_duplicate_key(q->body,q->body_len,"ui_theme")||json_duplicate_key(q->body,q->body_len,"color_mode")){err(r,400,LE_INVALID,"Duplicate preference");return;}tf=json_get_string_top_level(q->body,"ui_theme",theme,sizeof(theme));mf=json_get_string_top_level(q->body,"color_mode",mode,sizeof(mode));if(tf<0||mf<0||(tf>0&&!ui_theme_valid(theme))||(mf>0&&mode[0]&&!color_mode_valid(mode))){err(r,400,LE_INVALID,"ui_theme must be classic or setup and color_mode dark, light or empty");return;}strcpy(old_theme,c->ui_theme);strcpy(old_mode,c->color_mode);if(tf>0)strcpy(c->ui_theme,theme);if(mf>0)strcpy(c->color_mode,mode);if(persist_configuration(c)){strcpy(c->ui_theme,old_theme);strcpy(c->color_mode,old_mode);err(r,500,LE_IO,"Appearance could not be saved");return;}out(r,200,"{\"ok\":true,\"data\":{\"ui_theme\":\"%s\",\"color_mode\":\"%s\"},\"error\":null}",c->ui_theme,c->color_mode);return;}method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/local-services")){if(!strcmp(q->method,"GET")){local_services_json(r);return;}if(!strcmp(q->method,"PUT")){int on;if(json_duplicate_key(q->body,q->body_len,"enabled")||json_get_top_level_bool(q->body,q->body_len,"enabled",&on)!=1){err(r,400,LE_INVALID,"enabled must be a single top-level boolean");return;}rc=local_services_set(on);if(rc==LE_BUSY){err(r,409,LE_BUSY,"/data/libreecho/local is not a plain directory; fix it over USB ADB first");return;}if(rc){err(r,500,LE_IO,"Local services could not be switched");return;}api_log(c,"info",on?"Local services enabled":"Local services disabled");local_services_json(r);return;}method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/device")&&!strcmp(q->method,"PUT")){char room[64],previous[sizeof(c->room)];int rf=json_get_string(q->body,"room",room,sizeof(room));if(rf==0){err(r,400,LE_INVALID,"room is required");return;}if(rf<0||!room_valid(room)){err(r,400,LE_INVALID,"room must be at most 48 bytes on one line, without quotes or backslashes");return;}snprintf(previous,sizeof(previous),"%s",c->room);snprintf(c->room,sizeof(c->room),"%s",room);if(persist_configuration(c)){snprintf(c->room,sizeof(c->room),"%s",previous);err(r,500,LE_IO,"Room could not be saved");return;}api_log(c,"info",room[0]?"Device room updated":"Device room cleared");event_bus_publish(&c->events,"device","{\"changed\":true}");device_json(c,r);return;}if(!strcmp(p,"/api/v1/config")&&!strcmp(q->method,"GET")){out(r,200,"{\"ok\":true,\"data\":{\"api_version\":1,\"csrf_token\":\"%s\",\"authentication\":\"%s\",\"bootstrap_required\":%s,\"user_count\":%zu,\"bind_policy\":\"%s\",\"max_request_body\":16384,\"ui_theme\":\"%s\",\"color_mode\":\"%s\"},\"error\":null}",c->csrf_token,api_bootstrap_required_internal(c)?"bootstrap-required":c->auth.enabled?"users":c->auth_token[0]?"bearer-token":"development-disabled",api_bootstrap_required_internal(c)?"true":"false",c->auth.user_count,c->allow_insecure_lan?"lan-development":"loopback-default",c->ui_theme,c->color_mode);return;}
  if(!strcmp(p,"/api/v1/audio")){if(!strcmp(q->method,"GET")){audio_json(c,r);return;}if(!strcmp(q->method,"PUT")){char voice[32],mix[16];/* Separate reply volume (#409): reply_volume sets the level; reply_volume_custom:false follows the master again. Validated strictly (integer 0-100, no fraction) before any setting is applied. */long long reply_level=0;int reply_custom=1,rv=json_get_int64_top_level(q->body,"reply_volume",&reply_level),rc2=json_get_bool(q->body,"reply_volume_custom",&reply_custom);if(rc2<0||(rc2>0&&reply_custom&&rv<=0)){err(r,400,LE_INVALID,"reply_volume_custom must be false, or true with reply_volume");return;}if(rv<0||(rv>0&&(reply_level<0||reply_level>100))){err(r,400,LE_INVALID,"reply_volume must be an integer 0-100");return;}/* Owner equaliser and speaker boost: validated whole before any setting is applied. */struct eq_request eq;memset(&eq,0,sizeof(eq));if(q->body&&(strstr(q->body,"\"eq\"")||strstr(q->body,"\"boost_db\""))){struct json_member m[64];size_t count=0,i;int seen_eq=0;if(json_object_members(q->body,q->body_len,m,sizeof(m)/sizeof(m[0]),&count)<0){err(r,400,LE_INVALID,"eq and boost_db need a JSON object body");return;}for(i=0;i<count;i++){if(m[i].name_len==2&&!memcmp(m[i].name,"eq",2)){if(seen_eq++||eq_object_parse(m[i].value,m[i].value_len,&eq)){err(r,400,LE_INVALID,"eq: bass, low_mid, high_mid and treble must be numbers -6 to 6 in steps of 0.5; preset must be flat, bass_boost, treble_boost, vocal, loudness, late_night, warm or custom");return;}}else if(m[i].name_len==8&&!memcmp(m[i].name,"boost_db",8)&&eq_boost_span(m[i].value,m[i].value_len,&eq)){err(r,400,LE_INVALID,"boost_db must be 0, 3 or 6");return;}}}if(json_get_int(q->body,"volume",&v)>0)rc=le_set_volume(c->backend,v);if(!rc&&json_get_int(q->body,"microphone_gain",&v)>0)rc=le_set_microphone_gain(c->backend,v);if(!rc&&json_get_bool(q->body,"microphone_muted",&v)>0)rc=le_set_microphone_muted(c->backend,v);if(!rc&&json_get_string(q->body,"tts_voice",voice,sizeof(voice))>0)rc=le_set_tts_voice(c->backend,voice);if(!rc&&json_get_string(q->body,"microphone_mix",mix,sizeof(mix))>0)rc=le_set_microphone_mix(c->backend,mix);if(!rc&&json_get_int(q->body,"microphone_lane",&v)>0)rc=le_set_microphone_lane(c->backend,v);if(!rc){int lv=json_get_bool(q->body,"volume_leveling",&v);if(lv<0){err(r,400,LE_INVALID,"volume_leveling must be boolean");return;}if(lv>0)rc=le_set_volume_leveling(c->backend,v);}if(!rc){if(rc2>0&&!reply_custom)rc=le_set_reply_volume(c->backend,0,0);else if(rv>0)rc=le_set_reply_volume(c->backend,1,(int)reply_level);}if(!rc&&eq_request_any(&eq))rc=eq_request_apply(c,&eq);if(rc){err(r,rc==LE_INVALID?400:501,rc,"Audio setting could not be applied");return;}api_log(c,"info","Audio settings updated");event_bus_publish(&c->events,"audio","{\"changed\":true}");audio_json(c,r);return;}}
- if(!strcmp(p,"/api/v1/baby-monitor")&&!strcmp(q->method,"GET")){baby_monitor_json(c,r);return;}
  if(!strcmp(p,"/api/v1/microphones/beams")&&!strcmp(q->method,"GET")){microphone_beams_json(c,r);return;}
  if(!strcmp(p,"/api/v1/bluetooth/pairing-mode")&&!strcmp(q->method,"POST")){int enabled=1;if(json_get_bool(q->body,"enabled",&enabled)<1)enabled=1;rc=le_bluetooth_set_pairing_mode(c->backend,enabled);if(rc){err(r,rc==LE_INVALID?400:501,rc,"Bluetooth pairing mode could not be changed");return;}api_log(c,"info",enabled?"Bluetooth pairing mode enabled":"Bluetooth pairing mode disabled");bluetooth_json(c,r);return;}
  if(!strcmp(p,"/api/v1/bluetooth")){if(!strcmp(q->method,"GET")){bluetooth_json(c,r);return;}if(!strcmp(q->method,"PUT")){int changed=0;if(json_get_bool(q->body,"enabled",&v)>0){rc=le_set_bluetooth_enabled(c->backend,v);changed=1;/* The adapter page powers the radio here; record it in the same integration bit the Integrations card uses, so http_server saves it and main.c restores it at boot. */if(!rc){if(v)c->integrations|=8u;else c->integrations&=~8u;}}else if(json_get_bool(q->body,"discoverable",&v)>0){rc=le_bluetooth_set_discoverable(c->backend,v);changed=1;}else if(json_get_bool(q->body,"connectable",&v)>0){rc=le_bluetooth_set_connectable(c->backend,v);changed=1;}if(!changed){err(r,400,LE_INVALID,"A Bluetooth setting is required");return;}if(rc){err(r,rc==LE_INVALID?400:501,rc,"Bluetooth setting could not be applied");return;}bluetooth_json(c,r);return;}method_not_allowed(r);return;}
@@ -3243,7 +2893,7 @@ void api_handle(struct api_context*c,const struct api_request*q,struct api_respo
  if(!strcmp(p,"/api/v1/bluetooth/scan/stop")&&!strcmp(q->method,"POST")){rc=le_bluetooth_scan(c->backend,0);if(rc){err(r,501,rc,"Bluetooth discovery could not stop");return;}bluetooth_json(c,r);return;}
  if((!strcmp(p,"/api/v1/bluetooth/pair")||!strcmp(p,"/api/v1/bluetooth/unpair")||!strcmp(p,"/api/v1/bluetooth/disconnect"))&&!strcmp(q->method,"POST")){char address[24];int type=0,io_capability=3;if(json_get_string(q->body,"address",address,sizeof(address))<1){err(r,400,LE_INVALID,"Bluetooth address is required");return;}json_get_int(q->body,"type",&type);if(!strcmp(p,"/api/v1/bluetooth/pair")){json_get_int(q->body,"io_capability",&io_capability);rc=le_bluetooth_pair(c->backend,address,type,io_capability);}else if(!strcmp(p,"/api/v1/bluetooth/unpair"))rc=le_bluetooth_unpair(c->backend,address,type);else rc=le_bluetooth_disconnect(c->backend,address,type);if(rc){err(r,rc==LE_INVALID?400:501,rc,"Bluetooth device operation failed");return;}bluetooth_json(c,r);return;}
  if(!strcmp(p,"/api/v1/bluetooth/pairing/response")&&!strcmp(q->method,"POST")){char address[24],method[16],pin[24];int type=0,value=0;if(json_get_string(q->body,"address",address,sizeof(address))<1||json_get_string(q->body,"method",method,sizeof(method))<1){err(r,400,LE_INVALID,"Pairing address and method are required");return;}json_get_int(q->body,"type",&type);json_get_int(q->body,"value",&value);pin[0]=0;json_get_string(q->body,"pin",pin,sizeof(pin));if(value<0){err(r,400,LE_INVALID,"Pairing value is invalid");return;}rc=le_bluetooth_pairing_response(c->backend,address,type,method,(unsigned int)value,pin);if(rc){err(r,rc==LE_INVALID?400:501,rc,"Bluetooth pairing response failed");return;}bluetooth_json(c,r);return;}
- if(!strcmp(p,"/api/v1/light")&&!strcmp(q->method,"GET")){struct le_light_state ls;char bus[64];rc=le_get_light_state(c->backend,&ls);if(rc){err(r,501,rc,"Ambient light sensor is not available");return;}json_escape(bus,sizeof(bus),ls.bus);out(r,200,"{\"ok\":true,\"data\":{\"available\":%s,\"lux\":%d,\"calibrated_lux\":%d,\"visible\":%d,\"infrared\":%d,\"gain\":%d,\"integration_us\":%d,\"auto_gain\":%s,\"powered\":%s,\"driver\":\"tsl2540\",\"bus\":\"%s\"},\"error\":null}",ls.available?"true":"false",ls.lux,ls.calibrated_lux,ls.ch0,ls.ch1,ls.gain,ls.integration_us,ls.auto_gain?"true":"false",ls.powered?"true":"false",bus);return;}if(!strcmp(p,"/api/v1/spotify")&&!strcmp(q->method,"GET")){struct le_spotify_state st;char device_name[LE_TEXT*2],status[64];rc=le_get_spotify_state(c->backend,&st);if(rc){err(r,501,rc,"Spotify Connect is not supported by this backend");return;}json_escape(device_name,sizeof(device_name),st.device_name);json_escape(status,sizeof(status),st.status);out(r,200,"{\"ok\":true,\"data\":{\"installed\":%s,\"enabled\":%s,\"playing\":%s,\"device_name\":\"%s\",\"status\":\"%s\"},\"error\":null}",st.installed?"true":"false",st.enabled?"true":"false",st.playing?"true":"false",device_name,status);return;} if(!strcmp(p,"/api/v1/audio/sample")){if(!strcmp(q->method,"POST")){char nm[64];if(json_get_string(q->body,"name",nm,sizeof(nm))<1||!button_sound_list_valid(nm)||strchr(nm,',')){err(r,400,LE_INVALID,"A valid sound name is required");return;}rc=le_play_sound_sample(c->backend,nm);if(rc)err(r,rc==LE_INVALID?400:501,rc,"Sound could not be played");else ok(r,"{\"playing\":true}");return;}method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/audio/test")&&!strcmp(q->method,"POST")){rc=le_play_test_tone(c->backend);if(rc)err(r,501,rc,"Test tone could not be played");else ok(r,"{\"playing\":true}");return;}
+ if(!strcmp(p,"/api/v1/light")&&!strcmp(q->method,"GET")){struct le_light_state ls;char bus[64];rc=le_get_light_state(c->backend,&ls);if(rc){err(r,501,rc,"Ambient light sensor is not available");return;}json_escape(bus,sizeof(bus),ls.bus);out(r,200,"{\"ok\":true,\"data\":{\"available\":%s,\"lux\":%d,\"calibrated_lux\":%d,\"visible\":%d,\"infrared\":%d,\"gain\":%d,\"integration_us\":%d,\"auto_gain\":%s,\"powered\":%s,\"driver\":\"tsl2540\",\"bus\":\"%s\"},\"error\":null}",ls.available?"true":"false",ls.lux,ls.calibrated_lux,ls.ch0,ls.ch1,ls.gain,ls.integration_us,ls.auto_gain?"true":"false",ls.powered?"true":"false",bus);return;} if(!strcmp(p,"/api/v1/audio/sample")){if(!strcmp(q->method,"POST")){char nm[64];if(json_get_string(q->body,"name",nm,sizeof(nm))<1||!button_sound_list_valid(nm)||strchr(nm,',')){err(r,400,LE_INVALID,"A valid sound name is required");return;}rc=le_play_sound_sample(c->backend,nm);if(rc)err(r,rc==LE_INVALID?400:501,rc,"Sound could not be played");else ok(r,"{\"playing\":true}");return;}method_not_allowed(r);return;}if(!strcmp(p,"/api/v1/audio/test")&&!strcmp(q->method,"POST")){rc=le_play_test_tone(c->backend);if(rc)err(r,501,rc,"Test tone could not be played");else ok(r,"{\"playing\":true}");return;}
 if(!strcmp(p,"/api/v1/audio/test")&&!strcmp(q->method,"POST")){rc=le_play_test_tone(c->backend);if(rc)err(r,501,rc,"Test tone could not be played");else ok(r,"{\"playing\":true}");return;}
  if(!strcmp(p,"/api/v1/audio/announce")&&!strcmp(q->method,"POST")){char text[512];if(json_get_string(q->body,"text",text,sizeof(text))<1){err(r,400,LE_INVALID,"Text is required");return;}rc=le_announce(c->backend,text);if(rc)err(r,rc==LE_INVALID?400:501,rc,"Announcement could not be spoken");else{api_log(c,"info","Announcement spoken");ok(r,"{\"speaking\":true}");}return;}
  if(!strcmp(p,"/api/v1/audio/announce/stop")&&!strcmp(q->method,"POST")){rc=le_stop_speech(c->backend);if(rc)err(r,501,rc,"Speech could not be stopped");else ok(r,"{\"speaking\":false}");return;}
@@ -3333,32 +2983,6 @@ if(!strcmp(p,"/api/v1/audio/test")&&!strcmp(q->method,"POST")){rc=le_play_test_t
              "The phrase could not be rendered");return;}
   api_log(c,"info","Simulated audio queued for the microphone path");
   ok(r,"{\"queued\":true}");return;}
- if(!strcmp(p,"/api/v1/audio/noise")){
-  if(!strcmp(q->method,"POST")){
-   struct le_noise_request nr;char source[16]="",bed[8]="",colour[16]="white";int level=40,minutes=0;
-   memset(&nr,0,sizeof(nr));nr.level=-1;nr.minutes=-1;nr.tempo=-1;nr.fade_seconds=-1;
-   if(json_duplicate_key(q->body,q->body_len,"source")||json_duplicate_key(q->body,q->body_len,"colour")||json_duplicate_key(q->body,q->body_len,"bed")||json_duplicate_key(q->body,q->body_len,"level")||json_duplicate_key(q->body,q->body_len,"minutes")||json_duplicate_key(q->body,q->body_len,"tempo")||json_duplicate_key(q->body,q->body_len,"fade_seconds")){err(r,400,LE_INVALID,"Noise fields must not be duplicated");return;}
-   if(json_get_string(q->body,"source",source,sizeof(source))<0){err(r,400,LE_INVALID,"source must be white, pink, brown or heartbeat");return;}
-   if(json_get_string(q->body,"colour",colour,sizeof(colour))<0){err(r,400,LE_INVALID,"colour must be white, pink or brown");return;}
-   if(!source[0]&&colour[0])snprintf(source,sizeof(source),"%s",colour);
-   if(source[0]&&strcmp(source,"white")&&strcmp(source,"pink")&&strcmp(source,"brown")&&strcmp(source,"heartbeat")){err(r,400,LE_INVALID,"source must be white, pink, brown or heartbeat");return;}
-   {int bf=json_get_string(q->body,"bed",bed,sizeof(bed));if(bf<0||(bf>0&&strcmp(bed,"none")&&strcmp(bed,"pink")&&strcmp(bed,"brown"))){err(r,400,LE_INVALID,"bed must be none, pink or brown");return;}}
-   if(json_get_int(q->body,"level",&level)<0||json_get_int(q->body,"minutes",&minutes)<0){err(r,400,LE_INVALID,"level and minutes must be numbers");return;}
-   if(level<1||level>100||minutes<0||minutes>600){err(r,400,LE_INVALID,"level 1-100 and minutes 0-600");return;}
-   if(opt_int_field(q,"tempo",&nr.tempo,40,100)){err(r,400,LE_INVALID,"tempo must be 40-100");return;}
-   if(opt_int_field(q,"fade_seconds",&nr.fade_seconds,0,600)){err(r,400,LE_INVALID,"fade_seconds must be 0-600");return;}
-   if(nr.fade_seconds>0&&minutes>0&&nr.fade_seconds>minutes*60){err(r,400,LE_INVALID,"fade_seconds must not exceed the timer");return;}
-   snprintf(nr.source,sizeof(nr.source),"%s",source[0]?source:"white");
-   if(bed[0])snprintf(nr.bed,sizeof(nr.bed),"%s",bed);
-   nr.level=level;nr.minutes=minutes;
-   rc=le_start_noise_ex(c->backend,&nr);
-   if(rc){err(r,rc==LE_INVALID?400:rc==LE_NOT_SUPPORTED?501:503,rc,"Sleep noise could not be started");return;}
-   api_log(c,"info","Sleep noise started");audio_json(c,r);return;}
-  if(!strcmp(q->method,"DELETE")){
-   rc=le_stop_noise(c->backend);
-   if(rc){err(r,501,rc,"Sleep noise could not be stopped");return;}
-   api_log(c,"info","Sleep noise stopped");audio_json(c,r);return;}
-  method_not_allowed(r);return;}
  if(!strcmp(p,"/api/v1/led")){if(!strcmp(q->method,"GET")){led_json(c,r);return;}if(!strcmp(q->method,"PUT")){int rr,gg,bb,visualizer_enabled,visualizer_field=json_get_bool(q->body,"visualizer_enabled",&visualizer_enabled);if(visualizer_field<0)rc=LE_INVALID;if(!rc&&json_get_int(q->body,"r",&rr)>0&&json_get_int(q->body,"g",&gg)>0&&json_get_int(q->body,"b",&bb)>0){if(rr<0||rr>255||gg<0||gg>255||bb<0||bb>255)rc=LE_INVALID;else rc=le_set_led_colour(c->backend,(uint8_t)rr,(uint8_t)gg,(uint8_t)bb);}if(!rc&&json_get_int(q->body,"brightness",&v)>0)rc=le_set_led_brightness(c->backend,v);if(!rc&&visualizer_field>0)rc=le_set_led_visualizer_enabled(c->backend,visualizer_enabled);if(rc){err(r,rc==LE_INVALID?400:501,rc,"LED setting could not be applied");return;}event_bus_publish(&c->events,"led","{\"changed\":true}");led_json(c,r);return;}}
  if(!strcmp(p,"/api/v1/led/test")&&!strcmp(q->method,"POST")){rc=le_run_led_test(c->backend);if(rc)err(r,501,rc,"LED test is not available");else ok(r,"{\"testing\":true}");return;}
  if(!strcmp(p,"/api/v1/led/idle")){
@@ -3433,7 +3057,7 @@ if(!strcmp(p,"/api/v1/audio/test")&&!strcmp(q->method,"POST")){rc=le_play_test_t
  if(!strcmp(p,"/api/v1/voice/clips/clear")){if(!strcmp(q->method,"POST")){voice_clips_clear_route(r);return;}method_not_allowed(r);return;}
  if(!strncmp(p,"/api/v1/voice/clips/",strlen("/api/v1/voice/clips/"))){const char*id=p+strlen("/api/v1/voice/clips/");if(!strcmp(q->method,"GET")){voice_clip_download(r,id);return;}if(!strcmp(q->method,"DELETE")){voice_clip_delete_route(r,id);return;}method_not_allowed(r);return;}
  if(!strcmp(p,"/api/v1/privacy")&&!strcmp(q->method,"PUT")&&json_get_int(q->body,"log_retention_hours",&v)>0&&(v==24||v==168||v==720))c->privacy_log_hours=v;
- if(!strcmp(p,"/api/v1/privacy")){if(!strcmp(q->method,"PUT")){if(json_get_bool(q->body,"local_only",&v)>0)c->privacy_local_only=v;if(json_get_bool(q->body,"diagnostic_telemetry",&v)>0)c->privacy_telemetry=v;if(json_get_bool(q->body,"crash_reports",&v)>0)c->privacy_crash_reports=v;{char retention[16];if(json_get_string(q->body,"audio_retention",retention,sizeof(retention))>0)c->privacy_audio_retention=strcmp(retention,"none")!=0;}}out(r,200,"{\"ok\":true,\"data\":{\"local_only\":%s,\"audio_retention\":\"%s\",\"diagnostic_telemetry\":%s,\"log_retention_hours\":%d,\"crash_reports\":%s},\"error\":null}",c->privacy_local_only?"true":"false",c->privacy_audio_retention?"24h":"none",c->privacy_telemetry?"true":"false",c->privacy_log_hours,c->privacy_crash_reports?"true":"false");return;}if(!strcmp(p,"/api/v1/buttons")){ok(r,"{\"short_press\":\"start_listening\",\"long_press\":\"pairing_mode\",\"hardware_mute\":true}");return;}if(!strcmp(p,"/api/v1/sendspin")){if(strcmp(q->method,"GET")){method_not_allowed(r);return;}sendspin_status_json(c,r);return;}if(!strcmp(p,"/api/v1/sendspin/pairing")){if(strcmp(q->method,"POST")){method_not_allowed(r);return;}sendspin_pairing_json(c,r);return;}if(!strcmp(p,"/api/v1/sendspin/unpaired-access")){if(strcmp(q->method,"PUT")){method_not_allowed(r);return;}sendspin_unpaired_json(c,r,q);return;}if(!strcmp(p,"/api/v1/sendspin/unpair")){if(strcmp(q->method,"POST")){method_not_allowed(r);return;}sendspin_unpair_json(c,r);return;}if(!strncmp(p,"/api/v1/integrations",20)){if(!strcmp(q->method,"PUT")){int enabled;if(json_get_bool(q->body,"enabled",&enabled)<1){err(r,400,LE_INVALID,"Enabled must be a boolean");return;}if(strstr(p,"home-assistant")){if(enabled)c->integrations|=1u;else c->integrations&=~1u;}else if(strstr(p,"mqtt")){if(enabled)c->integrations|=2u;else c->integrations&=~2u;}else if(strstr(p,"rest")){c->net_api_lan=enabled;}else if(strstr(p,"spotify")){rc=le_set_spotify_enabled(c->backend,enabled);if(rc){err(r,rc==LE_NOT_SUPPORTED?501:(rc==LE_INVALID?400:503),rc,"Spotify Connect is not available on this image");return;}if(enabled)c->integrations|=32u;else c->integrations&=~32u;}else if(strstr(p,"airplay2")){rc=le_set_airplay_enabled(c->backend,enabled);if(rc){err(r,rc==LE_INVALID?400:501,rc,"AirPlay 2 control could not be applied");return;}if(enabled)c->integrations|=16u;else c->integrations&=~16u;}else if(strstr(p,"bluetooth")){rc=le_set_bluetooth_enabled(c->backend,enabled);if(rc){err(r,rc==LE_INVALID?400:501,rc,"Bluetooth control could not be applied");return;}if(enabled)c->integrations|=8u;else c->integrations&=~8u;}else if(strstr(p,"sendspin")){rc=le_set_sendspin_enabled(c->backend,enabled);if(rc){err(r,rc==LE_INVALID?400:(rc==LE_NOT_SUPPORTED?501:503),rc,"Sendspin is not available on this image");return;}if(enabled)c->integrations|=64u;else c->integrations&=~64u;}else{err(r,404,LE_INVALID,"Integration was not found");return;}}out(r,200,"{\"ok\":true,\"data\":{\"items\":[{\"id\":\"home-assistant\",\"name\":\"Home Assistant\",\"enabled\":%s},{\"id\":\"mqtt\",\"name\":\"MQTT\",\"enabled\":%s},{\"id\":\"rest\",\"name\":\"Local REST API\",\"enabled\":%s,\"forced\":%s},{\"id\":\"bluetooth\",\"name\":\"Bluetooth audio\",\"enabled\":%s},{\"id\":\"airplay2\",\"name\":\"AirPlay 2\",\"enabled\":%s},{\"id\":\"spotify\",\"name\":\"Spotify Connect\",\"enabled\":%s,\"installed\":%s},{\"id\":\"sendspin\",\"name\":\"Sendspin (Music Assistant)\",\"enabled\":%s,\"installed\":%s}]},\"error\":null}",(c->integrations&1u)?"true":"false",(c->integrations&2u)?"true":"false",(c->allow_insecure_lan||c->net_api_lan)?"true":"false",c->allow_insecure_lan?"true":"false",(c->integrations&8u)?"true":"false",(c->integrations&16u)?"true":"false",(spotify_enabled(c)?"true":"false"),spotify_installed(c)?"true":"false",(c->integrations&64u)?"true":"false",sendspin_installed(c)?"true":"false");return;}
+ if(!strcmp(p,"/api/v1/privacy")){if(!strcmp(q->method,"PUT")){if(json_get_bool(q->body,"local_only",&v)>0)c->privacy_local_only=v;if(json_get_bool(q->body,"diagnostic_telemetry",&v)>0)c->privacy_telemetry=v;if(json_get_bool(q->body,"crash_reports",&v)>0)c->privacy_crash_reports=v;{char retention[16];if(json_get_string(q->body,"audio_retention",retention,sizeof(retention))>0)c->privacy_audio_retention=strcmp(retention,"none")!=0;}}out(r,200,"{\"ok\":true,\"data\":{\"local_only\":%s,\"audio_retention\":\"%s\",\"diagnostic_telemetry\":%s,\"log_retention_hours\":%d,\"crash_reports\":%s},\"error\":null}",c->privacy_local_only?"true":"false",c->privacy_audio_retention?"24h":"none",c->privacy_telemetry?"true":"false",c->privacy_log_hours,c->privacy_crash_reports?"true":"false");return;}if(!strcmp(p,"/api/v1/buttons")){ok(r,"{\"short_press\":\"start_listening\",\"long_press\":\"pairing_mode\",\"hardware_mute\":true}");return;}if(!strcmp(p,"/api/v1/sendspin")){if(strcmp(q->method,"GET")){method_not_allowed(r);return;}sendspin_status_json(c,r);return;}if(!strcmp(p,"/api/v1/sendspin/pairing")){if(strcmp(q->method,"POST")){method_not_allowed(r);return;}sendspin_pairing_json(c,r);return;}if(!strcmp(p,"/api/v1/sendspin/unpaired-access")){if(strcmp(q->method,"PUT")){method_not_allowed(r);return;}sendspin_unpaired_json(c,r,q);return;}if(!strcmp(p,"/api/v1/sendspin/unpair")){if(strcmp(q->method,"POST")){method_not_allowed(r);return;}sendspin_unpair_json(c,r);return;}if(!strncmp(p,"/api/v1/integrations",20)){if(!strcmp(q->method,"PUT")){int enabled;if(json_get_bool(q->body,"enabled",&enabled)<1){err(r,400,LE_INVALID,"Enabled must be a boolean");return;}if(strstr(p,"home-assistant")){if(enabled)c->integrations|=1u;else c->integrations&=~1u;}else if(strstr(p,"mqtt")){if(enabled)c->integrations|=2u;else c->integrations&=~2u;}else if(strstr(p,"rest")){c->net_api_lan=enabled;}else if(strstr(p,"bluetooth")){rc=le_set_bluetooth_enabled(c->backend,enabled);if(rc){err(r,rc==LE_INVALID?400:501,rc,"Bluetooth control could not be applied");return;}if(enabled)c->integrations|=8u;else c->integrations&=~8u;}else if(strstr(p,"sendspin")){rc=le_set_sendspin_enabled(c->backend,enabled);if(rc){err(r,rc==LE_INVALID?400:(rc==LE_NOT_SUPPORTED?501:503),rc,"Sendspin is not available on this image");return;}if(enabled)c->integrations|=64u;else c->integrations&=~64u;}else{err(r,404,LE_INVALID,"Integration was not found");return;}}out(r,200,"{\"ok\":true,\"data\":{\"items\":[{\"id\":\"home-assistant\",\"name\":\"Home Assistant\",\"enabled\":%s},{\"id\":\"mqtt\",\"name\":\"MQTT\",\"enabled\":%s},{\"id\":\"rest\",\"name\":\"Local REST API\",\"enabled\":%s,\"forced\":%s},{\"id\":\"bluetooth\",\"name\":\"Bluetooth audio\",\"enabled\":%s},{\"id\":\"sendspin\",\"name\":\"Sendspin (Music Assistant)\",\"enabled\":%s,\"installed\":%s}]},\"error\":null}",(c->integrations&1u)?"true":"false",(c->integrations&2u)?"true":"false",(c->allow_insecure_lan||c->net_api_lan)?"true":"false",c->allow_insecure_lan?"true":"false",(c->integrations&8u)?"true":"false",(c->integrations&64u)?"true":"false",sendspin_installed(c)?"true":"false");return;}
  if(!strcmp(p,"/api/v1/system")&&!strcmp(q->method,"GET")){system_json(c,r);return;}
  if(!strcmp(p,"/api/v1/system/boot")){if(strcmp(q->method,"GET")){method_not_allowed(r);return;}boot_control_json(r);return;}
  if(!strcmp(p,"/api/v1/provenance")&&!strcmp(q->method,"GET")){provenance_json(r);return;}
@@ -3456,8 +3080,6 @@ static int handle_voice_pipeline(struct api_context *c,
     int rc;
     unsigned old_integrations;
     char old_mode[sizeof(c->voice_pipeline_mode)];
-    char old_previous[sizeof(c->voice_pipeline_previous_mode)];
-    int old_previous_valid;
     int old_local_only;
 
     if (strcmp(q->path, "/api/v1/voice-pipeline"))
@@ -3465,9 +3087,6 @@ static int handle_voice_pipeline(struct api_context *c,
     ensure_voice_pipeline_config(c);
     old_integrations = c->integrations;
     snprintf(old_mode, sizeof(old_mode), "%s", c->voice_pipeline_mode);
-    snprintf(old_previous, sizeof(old_previous), "%s",
-             c->voice_pipeline_previous_mode);
-    old_previous_valid = c->voice_pipeline_previous_valid;
     old_local_only = c->privacy_local_only;
     if (!strcmp(q->method, "GET")) {
         voice_pipeline_json(c, r);
@@ -3492,19 +3111,8 @@ static int handle_voice_pipeline(struct api_context *c,
     if (rc) {
         voice_transition.context=NULL;
         err(r, 400, rc,
-            "Voice pipeline mode, endpoints, model, or voice is invalid");
+            "Voice pipeline mode or noise suppression is invalid");
         return 1;
-    }
-    if (!strcmp(c->voice_pipeline_mode, "home-assistant") &&
-        strcmp(old_mode, "home-assistant")) {
-        /* A direct selection of Home Assistant must remember the previous
-           pipeline in the same way the integration toggle does, otherwise a
-           later disable restores local instead of the custom pipeline the
-           owner was using. */
-        snprintf(c->voice_pipeline_previous_mode,
-                 sizeof(c->voice_pipeline_previous_mode), "%s", old_mode);
-        c->voice_pipeline_previous_valid =
-            !strcmp(old_mode, "local") || !strcmp(old_mode, "custom");
     }
     if (!strcmp(c->voice_pipeline_mode, "home-assistant"))
         c->integrations |= 1u;
@@ -3515,9 +3123,6 @@ static int handle_voice_pipeline(struct api_context *c,
         c->integrations = old_integrations;
         snprintf(c->voice_pipeline_mode, sizeof(c->voice_pipeline_mode),
                  "%s", old_mode);
-        snprintf(c->voice_pipeline_previous_mode,
-                 sizeof(c->voice_pipeline_previous_mode), "%s", old_previous);
-        c->voice_pipeline_previous_valid = old_previous_valid;
         c->privacy_local_only = old_local_only;
         voice_transition_restore();voice_transition.context=NULL;
         err(r, 503, rc, "Voice pipeline configuration could not be saved");
@@ -3525,7 +3130,7 @@ static int handle_voice_pipeline(struct api_context *c,
     }
     /* The mock backend has no daemons to restart, so a pipeline transition is a
        no-op there. Select it the same way the integration toggle does, so a
-       direct home-assistant selection records its previous mode and reports
+       direct home-assistant selection reports
        success instead of failing the capability check the toggle bypasses. */
     rc = !strcmp(le_backend_mode(c->backend), "mock")
         ? LE_OK : apply_voice_pipeline_mode(c->voice_pipeline_mode);
@@ -3549,9 +3154,6 @@ static int handle_voice_pipeline(struct api_context *c,
         c->integrations = old_integrations;
         snprintf(c->voice_pipeline_mode, sizeof(c->voice_pipeline_mode),
                  "%s", old_mode);
-        snprintf(c->voice_pipeline_previous_mode,
-                 sizeof(c->voice_pipeline_previous_mode), "%s", old_previous);
-        c->voice_pipeline_previous_valid = old_previous_valid;
         c->privacy_local_only = old_local_only;
         voice_transition_restore();voice_transition.context=NULL;
         (void)persist_configuration(c);
@@ -3564,90 +3166,14 @@ static int handle_voice_pipeline(struct api_context *c,
     voice_pipeline_json(c, r);
     return 1;
 }
-/* Anonymous active-device ping (telemetry Tier 0).  Platform's libreecho-ping
-   writes the exact body it will send next and the outcome of the last attempt
-   as ping-* files directly in /data/libreecho/update (a new /data/libreecho
-   directory would fail the boot data contract on older slots); the Privacy page shows both verbatim so the
-   owner can see every byte that leaves the device.  It carries no device
-   identifier.  The owner can switch it off: privacy_active_ping in the saved
-   configuration, which libreecho-ping reads before every attempt. */
-#define ACTIVE_PING_ENDPOINT "https://stats.libreecho.org/v1/ping"
-static const char *active_ping_dir(void)
-{
-    const char *dir = getenv("LIBREECHO_PING_STATE");
-    return dir && dir[0] ? dir : "/data/libreecho/update";
-}
-/* The payload is shown as raw JSON, so accept only the character set the
-   sender can produce; anything else is reported as unavailable. */
-static int active_ping_payload_safe(const char *s)
-{
-    size_t n = strlen(s);
-    if (n < 2 || n > 255 || s[0] != '{' || s[n - 1] != '}')
-        return 0;
-    for (; *s; s++)
-        if (!((*s >= 'a' && *s <= 'z') || (*s >= 'A' && *s <= 'Z') ||
-              (*s >= '0' && *s <= '9') || strchr("{}\":,._-", *s)))
-            return 0;
-    return 1;
-}
-static void active_ping_json(char *dst, size_t size, int enabled)
-{
-    char path[256], payload[320] = "", result[24] = "", http[8] = "", period[16] = "";
-    FILE *f;
-    snprintf(path, sizeof(path), "%s/ping-next-payload", active_ping_dir());
-    if ((f = fopen(path, "r"))) {
-        if (!fgets(payload, sizeof(payload), f))
-            payload[0] = 0;
-        fclose(f);
-        payload[strcspn(payload, "\r\n")] = 0;
-    }
-    if (!active_ping_payload_safe(payload))
-        snprintf(payload, sizeof(payload), "null");
-    snprintf(path, sizeof(path), "%s/ping-status", active_ping_dir());
-    key_from_file(path, "result", result, sizeof(result));
-    key_from_file(path, "http", http, sizeof(http));
-    key_from_file(path, "period", period, sizeof(period));
-    if (strcmp(result, "sent") && strcmp(result, "rejected") && strcmp(result, "failed") &&
-        strcmp(result, "disabled"))
-        result[0] = 0;
-    if (strspn(http, "0123456789") != strlen(http))
-        http[0] = 0;
-    if (strspn(period, "0123456789-W") != strlen(period))
-        period[0] = 0;
-    snprintf(dst, size,
-        "{\"enabled\":%s,\"can_disable\":true,\"schema_version\":1,"
-        "\"endpoint\":\"" ACTIVE_PING_ENDPOINT "\",\"frequency\":\"once per week, month and year\","
-        "\"user_agent\":\"libreecho-ping/1\",\"ip_stored\":false,"
-        "\"fields\":["
-        "{\"name\":\"v\",\"meaning\":\"Schema version\"},"
-        "{\"name\":\"hw\",\"meaning\":\"Hardware model (radar or biscuit)\"},"
-        "{\"name\":\"ver\",\"meaning\":\"LibreEcho version\"},"
-        "{\"name\":\"ch\",\"meaning\":\"Update channel (dev or stable)\"},"
-        "{\"name\":\"build\",\"meaning\":\"Short build hash, development builds only\"},"
-        "{\"name\":\"wk\",\"meaning\":\"ISO week (UTC)\"},"
-        "{\"name\":\"mo\",\"meaning\":\"Month (UTC)\"},"
-        "{\"name\":\"yr\",\"meaning\":\"Year (UTC)\"},"
-        "{\"name\":\"w\",\"meaning\":\"1 if first ping this week\"},"
-        "{\"name\":\"m\",\"meaning\":\"1 if first ping this month\"},"
-        "{\"name\":\"y\",\"meaning\":\"1 if first ping this year\"},"
-        "{\"name\":\"i\",\"meaning\":\"Sent once, on this install's first counted ping; absent afterwards\"}],"
-        "\"next_payload\":%s,\"last\":%s%s%s%s%s%s%s}",
-        enabled ? "true" : "false",
-        payload,
-        result[0] ? "{\"result\":\"" : "null", result[0] ? result : "",
-        result[0] ? "\",\"http\":\"" : "", result[0] ? http : "",
-        result[0] ? "\",\"period\":\"" : "", result[0] ? period : "",
-        result[0] ? "\"}" : "");
-}
 static void privacy_json(struct api_context *c, struct api_response *r)
 {
     const char *effective, *state, *state_error;
-    char url[512], error[256], ping[2048];
+    char url[512], error[256];
     state=audio_retention_state(c,&effective,&state_error);
     json_escape(url,sizeof(url),c->privacy_audio_remote_url);
     json_escape(error,sizeof(error),state_error);
-    active_ping_json(ping,sizeof(ping),c->privacy_active_ping);
-    out(r,200,"{\"ok\":true,\"data\":{\"active_device_ping\":%s,\"local_only\":%s,\"audio_retention\":\"%s\",\"audio_retention_mode\":\"%s\",\"audio_retention_hours\":%d,\"audio_retention_max_mb\":%d,\"audio_remote_destination\":{\"configured\":%s,\"url\":\"%s\",\"transport\":\"https-post\",\"authentication\":\"required-out-of-band\",\"credential_state\":\"not-configured\",\"available\":%s,\"state\":\"%s\",\"effective_mode\":\"%s\",\"fallback\":\"disabled\",\"last_error\":\"%s\"},\"diagnostic_telemetry\":%s,\"log_retention_hours\":%d,\"crash_reports\":%s},\"error\":null}",ping,c->privacy_local_only?"true":"false",c->privacy_audio_mode,c->privacy_audio_mode,c->privacy_audio_retention_hours,c->privacy_audio_max_mb,c->privacy_audio_remote_url[0]?"true":"false",url,remote_retention_transport_available(c)?"true":"false",state,effective,error,c->privacy_telemetry?"true":"false",c->privacy_log_hours,c->privacy_crash_reports?"true":"false");
+    out(r,200,"{\"ok\":true,\"data\":{\"local_only\":%s,\"audio_retention\":\"%s\",\"audio_retention_mode\":\"%s\",\"audio_retention_hours\":%d,\"audio_retention_max_mb\":%d,\"audio_remote_destination\":{\"configured\":%s,\"url\":\"%s\",\"transport\":\"https-post\",\"authentication\":\"required-out-of-band\",\"credential_state\":\"not-configured\",\"available\":%s,\"state\":\"%s\",\"effective_mode\":\"%s\",\"fallback\":\"disabled\",\"last_error\":\"%s\"},\"diagnostic_telemetry\":%s,\"log_retention_hours\":%d,\"crash_reports\":%s},\"error\":null}",c->privacy_local_only?"true":"false",c->privacy_audio_mode,c->privacy_audio_mode,c->privacy_audio_retention_hours,c->privacy_audio_max_mb,c->privacy_audio_remote_url[0]?"true":"false",url,remote_retention_transport_available(c)?"true":"false",state,effective,error,c->privacy_telemetry?"true":"false",c->privacy_log_hours,c->privacy_crash_reports?"true":"false");
 }
 static int handle_privacy(struct api_context *c,
                           const struct api_request *q,
@@ -3670,12 +3196,7 @@ static int handle_privacy(struct api_context *c,
     }
     parsed=json_get_bool(q->body,"local_only",&value);
     if(parsed<0){err(r,400,LE_INVALID,"local_only must be a boolean");return 1;}
-    if(parsed>0&&value&&(!strcmp(c->voice_pipeline_mode,"custom")||!strcmp(c->voice_pipeline_mode,"home-assistant"))){err(r,409,LE_BUSY,"Disable the network voice pipeline before requiring local processing");return 1;}
-    /* Top-level only: a nested "enabled" (for example the read-only
-       active_device_ping block echoed back) must not switch the ping. */
-    parsed=json_get_top_level_bool(q->body,q->body_len,"active_device_ping_enabled",&value);
-    if(parsed<0){err(r,400,LE_INVALID,"active_device_ping_enabled must be a boolean");return 1;}
-    if(parsed>0)c->privacy_active_ping=value;
+    ensure_voice_pipeline_config(c);if(parsed>0&&value&&!strcmp(c->voice_pipeline_mode,"home-assistant")){err(r,409,LE_BUSY,"Turn off the Home Assistant integration before requiring local processing");return 1;}
     parsed=json_get_bool(q->body,"diagnostic_telemetry",&value);
     if(parsed<0){err(r,400,LE_INVALID,"diagnostic_telemetry must be a boolean");return 1;}
     if(parsed>0)c->privacy_telemetry=value;
@@ -3720,8 +3241,6 @@ static void after_integration_change(struct api_context *c,
                                      struct api_response *r)
 {
     char old_mode[sizeof(c->voice_pipeline_mode)];
-    char old_previous[sizeof(c->voice_pipeline_previous_mode)];
-    int old_previous_valid;
     int old_local_only;
     unsigned old_integrations;
     int enabled;
@@ -3738,9 +3257,6 @@ static void after_integration_change(struct api_context *c,
 
     ensure_voice_pipeline_config(c);
     snprintf(old_mode, sizeof(old_mode), "%s", c->voice_pipeline_mode);
-    snprintf(old_previous, sizeof(old_previous), "%s",
-             c->voice_pipeline_previous_mode);
-    old_previous_valid = c->voice_pipeline_previous_valid;
     old_local_only = c->privacy_local_only;
     /* The inner handler already changed bit 1. The old mode is authoritative;
      * inverting the request corrupts a duplicate enable/disable while pending. */
@@ -3756,12 +3272,6 @@ static void after_integration_change(struct api_context *c,
         home_assistant_change = 1;
         if (enabled) {
             if (strcmp(c->voice_pipeline_mode, "home-assistant")) {
-                snprintf(c->voice_pipeline_previous_mode,
-                         sizeof(c->voice_pipeline_previous_mode), "%s",
-                         c->voice_pipeline_mode);
-                c->voice_pipeline_previous_valid =
-                    !strcmp(c->voice_pipeline_mode, "local") ||
-                    !strcmp(c->voice_pipeline_mode, "custom");
                 snprintf(c->voice_pipeline_mode,
                          sizeof(c->voice_pipeline_mode), "%s",
                          "home-assistant");
@@ -3774,23 +3284,14 @@ static void after_integration_change(struct api_context *c,
                 c->privacy_local_only = 0;
             }
         } else if (!strcmp(c->voice_pipeline_mode, "home-assistant")) {
-            if (c->voice_pipeline_previous_valid)
-                snprintf(c->voice_pipeline_mode,
-                         sizeof(c->voice_pipeline_mode), "%s",
-                         c->voice_pipeline_previous_mode);
-            else
-                snprintf(c->voice_pipeline_mode,
-                         sizeof(c->voice_pipeline_mode), "%s", "local");
-            c->voice_pipeline_previous_valid = 0;
+            snprintf(c->voice_pipeline_mode,
+                     sizeof(c->voice_pipeline_mode), "%s", "off");
         }
     }
     if (home_assistant_change && voice_pipeline_restart_pending()) {
         c->integrations = old_integrations;
         snprintf(c->voice_pipeline_mode, sizeof(c->voice_pipeline_mode),
                  "%s", old_mode);
-        snprintf(c->voice_pipeline_previous_mode,
-                 sizeof(c->voice_pipeline_previous_mode), "%s", old_previous);
-        c->voice_pipeline_previous_valid = old_previous_valid;
         c->privacy_local_only = old_local_only;
         err(r, 409, LE_BUSY, "A voice pipeline restart is already in progress");
         return;
@@ -3800,9 +3301,6 @@ static void after_integration_change(struct api_context *c,
         c->integrations = old_integrations;
         snprintf(c->voice_pipeline_mode, sizeof(c->voice_pipeline_mode),
                  "%s", old_mode);
-        snprintf(c->voice_pipeline_previous_mode,
-                 sizeof(c->voice_pipeline_previous_mode), "%s", old_previous);
-        c->voice_pipeline_previous_valid = old_previous_valid;
         c->privacy_local_only = old_local_only;
         voice_transition_restore();voice_transition.context=NULL;
         err(r, 501, LE_NOT_SUPPORTED,
@@ -3815,9 +3313,6 @@ static void after_integration_change(struct api_context *c,
         c->integrations = old_integrations;
         snprintf(c->voice_pipeline_mode, sizeof(c->voice_pipeline_mode),
                  "%s", old_mode);
-        snprintf(c->voice_pipeline_previous_mode,
-                 sizeof(c->voice_pipeline_previous_mode), "%s", old_previous);
-        c->voice_pipeline_previous_valid = old_previous_valid;
         c->privacy_local_only = old_local_only;
         voice_transition_restore();voice_transition.context=NULL;
         err(r, 503, rc, "Integration configuration could not be saved");
@@ -3835,9 +3330,6 @@ static void after_integration_change(struct api_context *c,
             c->integrations = old_integrations;
             snprintf(c->voice_pipeline_mode,
                      sizeof(c->voice_pipeline_mode), "%s", old_mode);
-            snprintf(c->voice_pipeline_previous_mode,
-                     sizeof(c->voice_pipeline_previous_mode), "%s", old_previous);
-            c->voice_pipeline_previous_valid = old_previous_valid;
             c->privacy_local_only = old_local_only;
             voice_transition_restore();voice_transition.context=NULL;
             (void)persist_configuration(c);
@@ -3952,12 +3444,11 @@ static int wake_model_route(struct api_context*c,const struct api_request*q,stru
    in the configuration directory beside the self-signed pair that main.c
    manages. A custom certificate is read per TLS connection, so a replacement
    applies to the next connection without a restart; the trust bundle is read
-   when a service starts (news reads it on each refresh). */
+   when a service starts. */
 void api_set_tls_dir(struct api_context*c,const char*dir)
 {
     if(!c||!dir)return;
     snprintf(c->tls_dir,sizeof(c->tls_dir),"%s",dir);
-    snprintf(news_trust_dir,sizeof(news_trust_dir),"%s",dir);
 }
 static int tls_file_path(const struct api_context*c,char*out,size_t size,const char*name)
 {
@@ -4085,7 +3576,7 @@ static void https_private_ca(struct api_context*c,const struct api_request*q,str
     if(rc==LE_OK){rc=le_tls_install_file(ca_path,pem,n,1);if(rc!=LE_OK)unlink(bundle);}
     free(pem);
     if(rc!=LE_OK){err(r,503,LE_IO,"The private CA could not be saved; the system CA bundle must be present");return;}
-    api_log(c,"info","Private certificate authority added; news uses it now, LLM, HA and live services on their next start");
+    api_log(c,"info","Private certificate authority added; Home Assistant and live services use it on their next start");
     out(r,200,"{\"ok\":true,\"data\":{\"configured\":true,\"certificates\":%d},\"error\":null}",count);
 }
 static void https_route(struct api_context*c,const struct api_request*q,struct api_response*r)
@@ -4103,4 +3594,3 @@ void api_handle(struct api_context*c,const struct api_request*q,struct api_respo
 
 int api_persist_configuration(struct api_context*c){(void)voice_pipeline_restart_reap();return persist_configuration(c);}
 int api_diagnostics_kernel_authorize(struct api_context*c,const struct api_request*q,struct api_response*r){if(strcmp(q->method,"GET")){method_not_allowed(r);return 0;}if(!security(c,q,r))return 0;return 1;}
-int api_baby_monitor_stream_authorize(struct api_context*c,const struct api_request*q,struct api_response*r,int*card,int*device,int*channels,int*bits,int*channel){const char*prefix="/api/v1/baby-monitor/stream?source=";const char*value;char source[32],pcm[64],extra;size_t n;unsigned parsed_card,parsed_device,parsed_channel=0;if(!c||!q||!r||!card||!device||!channels||!bits||!channel)return 0;if(!security(c,q,r))return 0;if(strcmp(q->method,"GET")){method_not_allowed(r);return 0;}if(strncmp(q->path,prefix,strlen(prefix))){err(r,404,LE_INVALID,"Baby-monitor stream was not found");return 0;}value=q->path+strlen(prefix);n=strcspn(value,"&");if(n==0||query_component_decode(source,sizeof(source),value,n)){err(r,400,LE_INVALID,"A valid microphone source is required");return 0;}if(sscanf(source,"%u:%u%c",&parsed_card,&parsed_device,&extra)!=2||parsed_card>31||parsed_device>31){err(r,400,LE_INVALID,"A valid microphone source is required");return 0;}if(n&&value[n]){const char*ch=strstr(value+n,"&channel=");if(ch&&sscanf(ch+9,"%u%c",&parsed_channel,&extra)!=1){err(r,400,LE_INVALID,"A valid microphone channel is required");return 0;}}if(!strcmp(le_backend_mode(c->backend),"mock")){err(r,501,LE_NOT_SUPPORTED,"Microphone streaming is unavailable in the mock backend");return 0;}if(parsed_card!=0||parsed_device!=24||parsed_channel>6){err(r,400,LE_INVALID,"The selected Echo microphone channel is invalid");return 0;}snprintf(pcm,sizeof(pcm),"/dev/snd/pcmC%uD%uc",parsed_card,parsed_device);if(access(pcm,R_OK)){err(r,503,LE_NOT_SUPPORTED,"Selected microphone source is unavailable");return 0;}*card=(int)parsed_card;*device=(int)parsed_device;*channels=9;*bits=24;*channel=(int)parsed_channel;return 1;}
