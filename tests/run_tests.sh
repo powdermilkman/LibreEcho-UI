@@ -507,6 +507,7 @@ sh tests/test_ntp_api.sh
 LIBREECHO_TEST_URL="$URL" sh tests/test_https_trust_api.sh
 sh tests/test_https_pem_api.sh
 python3 tests/test_voice_clips_contract.py
+python3 tests/test_wake_clips_receiver.py
 LIBREECHO_TEST_URL="$URL" sh tests/test_kernel_log_stream.sh
 LIBREECHO_TEST_URL="$URL" sh tests/test_auth_navigation.sh
 LIBREECHO_TEST_URL="$URL" sh tests/test_diagnostics_export.sh

@@ -3142,20 +3142,71 @@ mutations persist atomically using the existing `0600` configuration store.
 
 #### GET /api/v1/voice/clips
 
-Lists wake near-miss clips. A near miss is a wake score that reaches the
-near-miss floor (0.35) with speech present but stays under the detection
-threshold. Clip capture is off by default. The response reports
-`near_miss_enabled`, `count`, `bytes`, the store `limits` (`max_count` 32,
-`max_bytes` 4 MiB, `max_samples` 32768, `sample_rate` 16000) and the clips
-newest first as `{id, kind, created, bytes}`. Clips are kept under
-`/data/libreecho/voice-clips` as 16 kHz mono WAV files at mode 0600, and the
-oldest are removed first when a bound is reached.
+Lists saved wake training clips. Two kinds are captured, each behind its own
+switch, and both are off by default:
+
+- `near`: a near miss, a wake score that reaches the near-miss floor (0.35)
+  with speech present but stays under the detection threshold.
+- `wake`: an accepted wake, including false wakes, kept so it can be labelled.
+
+Labelled clips have kind `pos` (it was the wake word) or `neg` (it was not).
+The response reports `near_miss_enabled`, `wake_enabled`, `count`, `bytes`,
+`labelled` (`{"positive": N, "negative": N}`), the store `limits`
+(`max_count` 256, `max_bytes` 16 MiB, `max_samples` 32768, `sample_rate`
+16000), the clips newest first as `{id, kind, created, bytes}`, and `upload`
+(the same object as `GET /api/v1/voice/clips/upload`). Clips are
+kept under `/data/libreecho/voice-clips` as 16 kHz mono WAV files at mode
+0600. When a bound is reached the oldest unlabelled clips are removed first,
+then the oldest labelled ones.
 
 #### PUT /api/v1/voice/clips
 
-Enables or disables near-miss clip capture. Requires `X-LibreEcho-CSRF`.
-Body: `{"near_miss_enabled": true}`. Disabling stops new clips; saved clips
-stay until deleted. A non-boolean value returns 400.
+Enables or disables clip capture. Requires `X-LibreEcho-CSRF`. Body:
+`{"near_miss_enabled": true, "wake_enabled": false}`; either field may be
+omitted to keep its saved value, but at least one is required. Disabling stops
+new clips; saved clips stay until deleted. A non-boolean value returns 400.
+The response reports both settings.
+
+#### POST /api/v1/voice/clips/{id}/label
+
+Labels one clip for training. Requires `X-LibreEcho-CSRF`. Body:
+`{"label": "positive"}` or `{"label": "negative"}`. The clip is renamed to
+kind `pos` or `neg` and the response is `{"id": "<new id>", "label": ...}`.
+An unknown clip returns 404 and any other label returns 400. A labelled clip
+can be labelled again to change its label.
+
+#### GET /api/v1/voice/clips/upload
+
+Reports the upload server settings and the last result:
+`{enabled, url, device, delete_after, token_set, last_success, last_attempt,
+last_error, sent, failed}`. Uploads are off until a `url` is saved. The token
+is never returned, only `token_set`. `last_success` and `last_attempt` are
+unix seconds (0 = never); `sent` and `failed` count the last batch, and
+`last_error` is the curl exit code of its last failure (0 = none; 7 = could not
+connect, 22 = the server refused the clip, 28 = timed out, 60 = untrusted
+certificate).
+
+When uploads are on, every new clip and every relabelled clip is sent once, in
+the background, by the device's curl as `multipart/form-data` to `url`: field
+`clip` (the WAV), `id`, `kind` and `device`, with `Authorization: Bearer
+<token>` when a token is set and an `X-LibreEcho-Device` header. Any 2xx
+response counts as delivered. `tools/wake_clips_receiver.py` is a matching
+receiver.
+
+#### PUT /api/v1/voice/clips/upload
+
+Changes the upload settings. Requires `X-LibreEcho-CSRF`. Body: any of `url`
+(`http://` or `https://`, or `""` to turn uploads off), `token` (1 to 127 of
+`A-Za-z0-9._~+/=-`, or `""` to forget it; omit it to keep the saved one),
+`device` (1 to 32 of `A-Za-z0-9._-`, or `""` for the hostname) and
+`delete_after` (delete each clip from the device once the server accepts it).
+Returns the `GET` object. Invalid values return 400. The token is stored at
+mode 0600 apart from the other settings.
+
+#### POST /api/v1/voice/clips/upload/send
+
+Queues every clip on the device for upload and returns `{"queued": N}`.
+Requires `X-LibreEcho-CSRF`. Returns 409 when no upload server is set.
 
 #### GET /api/v1/voice/clips/{id}
 

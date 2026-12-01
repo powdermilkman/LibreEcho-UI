@@ -331,6 +331,21 @@ static void decode_word(struct wake_worker_impl *worker, struct wake_word *word,
                (int)(sizeof(event.model_name) - 1), word->name);
       worker->callback(&event, worker->callback_opaque);
     }
+    /* The audio that woke the device, for owner-enabled training clips.
+     * Delivered after the wake event so a clip write never delays it. */
+    if (near_callback) {
+      struct le_wake_near_miss accepted;
+      size_t count;
+
+      accepted.detection_sample = block->observation.detection_sample;
+      accepted.score = score;
+      accepted.accept_threshold = cutoff;
+      accepted.vad_score = vad_score;
+      accepted.playback_active = block->observation.playback_active;
+      accepted.accepted = 1;
+      count = history_snapshot(worker);
+      near_callback(&accepted, worker->snapshot, count, near_opaque);
+    }
     return;
   }
 
@@ -353,6 +368,7 @@ static void decode_word(struct wake_worker_impl *worker, struct wake_word *word,
     miss.accept_threshold = cutoff;
     miss.vad_score = vad_score;
     miss.playback_active = block->observation.playback_active;
+    miss.accepted = 0;
     count = history_snapshot(worker);
     near_callback(&miss, worker->snapshot, count, near_opaque);
   }
