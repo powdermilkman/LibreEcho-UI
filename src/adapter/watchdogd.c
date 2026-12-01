@@ -387,6 +387,12 @@ int main(int argc, char **argv)
          "/etc/init.d/libreecho-logd.init", 1, NULL, OWNER_ANY},
         {"esphomed", PROBE_PIDFILE, "/var/run/libreecho-esphomed.pid",
          "/etc/init.d/libreecho-esphomed.init", 1, NULL, OWNER_HA},
+        /* Idle (no stream, no model) until sound events are turned on, so
+           it is not tied to a voice mode. It stays down when the voice
+           add-on carries no sound model, and a service never seen
+           answering is not restarted. */
+        {"soundd", PROBE_PIDFILE, "/var/run/libreecho-soundd.pid",
+         "/etc/init.d/libreecho-soundd.init", 1, NULL, OWNER_ANY},
         {"waked", PROBE_SOCKET, "/run/libreecho/wakeword.sock",
          "/etc/init.d/libreecho-waked.init", 1, "capture", OWNER_ANY},
     };

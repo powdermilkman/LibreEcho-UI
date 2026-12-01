@@ -8,41 +8,24 @@
 ### END INIT INFO
 
 # Sound events (household sounds as a Home Assistant "Sound" event). The
-# daemon and its YAMNet model come from the signed "sound" feature payload. The
-# daemon itself stays idle, with no stream and no model loaded, until the
+# daemon and its YAMNet model ride in the signed voice (TTS) add-on: a feature
+# of their own would change the signed feature set that an installed updater
+# checks. The platform mounts that add-on read-only at the TTS runtime root
+# before services start, and soundd runs from it. It never mounts anything
+# itself. The daemon stays idle, with no stream and no model loaded, until the
 # owner turns on sound_events in the web configuration, so starting it always
-# is cheap. A missing payload (an image built without the feature) is not an
-# error: there is simply nothing to start.
+# is cheap. No add-on, or one built without sound events, is not an error:
+# there is simply nothing to start.
 
 [ -r /etc/default/libreecho-soundd ] && . /etc/default/libreecho-soundd
 
-PAYLOAD=${PAYLOAD:-/data/libreecho/features/sound/payload.squashfs}
-RUNTIME_ROOT=${RUNTIME_ROOT:-/run/libreecho/features/sound/root}
+RUNTIME_ROOT=${RUNTIME_ROOT:-/run/libreecho/features/tts/root}
 DAEMON=${DAEMON:-$RUNTIME_ROOT/usr/local/sbin/libreecho-soundd}
 MODEL=${MODEL:-$RUNTIME_ROOT/usr/local/share/libreecho/sound/yamnet.onnx}
 PIDFILE=${PIDFILE:-/var/run/libreecho-soundd.pid}
 LOGFILE=${LOGFILE:-/var/log/libreecho-soundd.log}
 
 ARGS=${ARGS:---model $MODEL --foreground}
-
-mount_runtime() {
-    [ -f "$PAYLOAD" ] || {
-        echo "libreecho-soundd: no sound feature payload; nothing to start" >&2
-        return 1
-    }
-    mkdir -p "$RUNTIME_ROOT"
-    if grep -q " $RUNTIME_ROOT " /proc/mounts 2>/dev/null; then
-        return 0
-    fi
-    mount -t squashfs -o loop,ro,nosuid,nodev,noatime "$PAYLOAD" "$RUNTIME_ROOT" || {
-        echo "libreecho-soundd: feature payload mount failed" >&2
-        return 1
-    }
-}
-
-unmount_runtime() {
-    umount "$RUNTIME_ROOT" 2>/dev/null || true
-}
 
 # Every pid whose argv[0] is exactly $DAEMON. A pidfile is not proof of life:
 # it goes stale when the daemon is started from a shell that then exits (the
@@ -88,11 +71,9 @@ terminate() {
 
 start_service() {
     if is_running; then echo "libreecho-soundd already running"; return 0; fi
-    mount_runtime || return 0
     [ -x "$DAEMON" ] && [ -f "$MODEL" ] || {
-        echo "libreecho-soundd: incomplete sound runtime" >&2
-        unmount_runtime
-        return 1
+        echo "libreecho-soundd: the voice add-on carries no sound events; nothing to start" >&2
+        return 0
     }
     mkdir -p "$(dirname "$PIDFILE")" "$(dirname "$LOGFILE")"
     if command -v start-stop-daemon >/dev/null 2>&1; then
@@ -143,7 +124,6 @@ stop_service() {
         terminate "$stray" 5
     done
     rm -f "$PIDFILE"
-    unmount_runtime
 }
 
 case "${1:-}" in
