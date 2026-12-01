@@ -52,6 +52,9 @@ async function openRadioPanel(page) {
   return panel;
 }
 
+const INTEGRATION_CARDS = ['Voice Assistants', 'Home Assistant', 'Local REST API',
+  'Bluetooth audio', 'Sendspin (Music Assistant)', 'Internet radio'];
+
 async function main() {
   const browser = await chromium.launch();
   const context = await browser.newContext({ baseURL });
@@ -318,50 +321,21 @@ async function main() {
   pass('device: a partial audio object renders only the fields that are present');
   await page.unroute('**/api/v1/device');
 
-  // ---- Home location card -------------------------------------------------
-  await page.route('**/api/v1/assistant', async route => {
-    if (route.request().method() !== 'GET') return route.fallback();
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data: {
-      enabled: false, provider: 'openai-codex', provider_name: 'ChatGPT', model: 'gpt-5.4', prompt: 'Reply briefly.',
-      authenticated: false, auth_state: 'idle', weather_provider: 'open-meteo',
-      home_location: 'Austin, Texas', latitude: '30.2672', longitude: '-97.7431' }, error: null }) });
-  });
+  // ---- Removed assistant panels ------------------------------------------
+  /* The on-device assistant, its providers and the home location card are
+     gone: the page must not render them, nor ask the daemon for them. */
+  const assistantRequests = [];
+  page.on('request', request => { if (/\/api\/v1\/(assistant|live)(\/|$|\?)/.test(request.url())) assistantRequests.push(request.url()); });
   await page.goto('/integrations');
   await waitForPage(page, 'Integrations');
-  const home = page.locator('.weather-provider');
-  await home.waitFor({ timeout: 5000 });
-  assert.equal(await home.count(), 1, 'exactly one home-location card');
-  assert.match(await home.locator('summary h3').innerText(), /Home location & weather/);
-  /* Non-auth panels remain collapsed. The signed-out ChatGPT panel is the
-     exception: account setup must be reachable before activation (#272).
-     GPT-Live is deferred from 0.14 and its panel is not rendered. */
-  assert.equal(await home.evaluate(el => el.open), false, 'the card starts collapsed');
-  const providerPanels = page.locator('.assistant-provider');
-  assert.equal(await providerPanels.count(), 2, 'Local LLM and ChatGPT provider panels render; deferred GPT-Live is hidden');
-  assert.deepEqual(await providerPanels.evaluateAll(els => els.map(el => el.open)), [false, true], 'only the signed-out ChatGPT account panel starts open');
-  assert.equal(await page.locator('#assistant-auth-start').isVisible(), true, 'Connect is visible before activation');
-  assert.equal(await page.locator('#use-device-provider').isDisabled(), true, 'ChatGPT cannot enable while signed out');
-  assert.equal(await page.locator('#use-live-provider').count(), 0, 'deferred GPT-Live toggle is not rendered');
-  assert.equal(await page.locator('#use-local-provider').isDisabled(), false, 'Local LLM is independent of ChatGPT sign-in');
-  await home.locator('summary').click();
-  assert.match(await home.innerText(), /Home address or place/);
-  assert.match(await home.innerText(), /weather, local time and, in future, directions/);
-  assert.equal(await page.locator('#wx-location').inputValue(), 'Austin, Texas');
-  assert.equal(await page.locator('#wx-lat').inputValue(), '30.2672');
-  assert.equal(await page.locator('#wx-lon').inputValue(), '-97.7431');
-  assert.equal(await page.locator('#save-wx').isDisabled(), true);
-  await page.locator('#wx-location').fill('Round Rock, Texas');
-  /* A place edit makes the existing coordinates stale: Save stays shut until
-     the new place is looked up or both coordinates are entered explicitly. */
-  assert.equal(await page.locator('#save-wx').isDisabled(), true);
-  assert.match(await page.locator('#wx-lookup-note').innerText(), /look it up again/i);
-  assert.deepEqual(
-    await page.$$eval('.integration-grid > *', els => els.map(e => (e.querySelector('h3') || {}).textContent)),
-    ['Voice Assistants', 'Home location & weather', 'Home Assistant', 'Local REST API',
-     'Bluetooth audio', 'Sendspin (Music Assistant)', 'Internet radio'],
-    'the home location card sits directly under Voice Assistants, not buried at the bottom'
-  );
-  pass('home location: retitled, expanded, labelled as an address, prefilled and dirty-tracked');
+  await page.locator('.integration-grid').waitFor({ timeout: 5000 });
+  for (const selector of ['.weather-provider', '.assistant-provider', '#assistant-auth-start',
+    '#use-device-provider', '#use-live-provider', '#use-local-provider', '#wx-location'])
+    assert.equal(await page.locator(selector).count(), 0, selector + ' is not rendered');
+  const cards = await page.$$eval('.integration-grid > *', els => els.map(e => (e.querySelector('h3') || {}).textContent));
+  assert.deepEqual(cards, INTEGRATION_CARDS, 'only the kept integrations render');
+  assert.deepEqual(assistantRequests, [], 'the page never requests the removed assistant endpoints');
+  pass('integrations: assistant, provider and home location panels are gone');
 
   await page.route('**/api/v1/light', route => route.fulfill({
     status: 200,
