@@ -60,7 +60,7 @@ strcpy(m->net.recovery.ssid,"LibreEcho-Setup-MOCK");
 strcpy(m->net.recovery.ap_address,"192.168.4.1");
 m->net.recovery.available=1;m->net.recovery.enabled=1;m->net.recovery.net_configured=1;
 m->net.recovery.auto_timeout_ms=120000;
-m->led.idle_mode=1;
+m->led.idle_mode=1;m->led.speech_reactive=1;strcpy(m->led.speech_style,"glow");m->led.ring_aim=1;
 strcpy(m->led.sleep_light.mode,"off");
 m->led.sleep_light.period_ms=6000;
 m->led.output.effective_brightness=m->led.current.brightness;
@@ -223,6 +223,9 @@ static int noise_start_ex_mock(struct le_backend*b,const struct le_noise_request
  if(r->minutes>=0)
   m->audio.noise_remaining_seconds=r->minutes?(long)r->minutes*60:-1;
  return LE_OK;}
+static int led_speech_reactive_mock(struct le_backend*b,int v){if(v!=0&&v!=1)return LE_INVALID;M(b)->led.speech_reactive=v;return LE_OK;}
+static int led_ring_aim_mock(struct le_backend*b,int v){if(v!=0&&v!=1)return LE_INVALID;M(b)->led.ring_aim=v;return LE_OK;}
+static int led_speech_style_mock(struct le_backend*b,const char*s){if(!s||(strcmp(s,"glow")&&strcmp(s,"bloom")&&strcmp(s,"drift")))return LE_INVALID;strcpy(M(b)->led.speech_style,s);return LE_OK;}
 static int led_idle_mode_mock(struct le_backend*b,const char*mode,int auto_off){
  struct mock_state*m=M(b);
  if(!mode||(strcmp(mode,"off")&&strcmp(mode,"indicator")&&strcmp(mode,"always")))
@@ -305,7 +308,8 @@ static const struct le_backend_ops ops={destroy,status,device,audio,volume,gain,
  /* sound_sample: the mock has no speaker; preview reports unsupported. */
  0,
  timers_mock, timer_add_mock, timer_cancel_mock, timer_dismiss_mock, timer_add_alarm_mock,
- noise_start_ex_mock, led_idle_mode_mock, led_sleep_mock,
+ noise_start_ex_mock, led_idle_mode_mock, led_sleep_mock, led_speech_reactive_mock,
+ led_speech_style_mock, led_ring_aim_mock,
  recovery_configure_mock, recovery_prepare_mock, recovery_stop_mock,
  /* network_portal: the mock never stalls; the dispatcher falls back to the
  normal network op. */

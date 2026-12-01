@@ -43,6 +43,7 @@ with tempfile.TemporaryDirectory(prefix='esphomed-suite-',dir=scratch) as direct
   'url':['tests/test_esphomed_playback.c','src/adapter/esphome_playback.c','src/adapter/radio_resample.c'],
   'http':['tests/test_esphomed_http.c','src/adapter/radio_resample.c'],
   'pacing':['tests/test_esphomed_playback_pacing.c','src/adapter/radio_resample.c'],
+  'levels':['tests/test_esphomed_playback_levels.c','src/adapter/radio_resample.c'],
   'queue':['tests/test_esphomed_queue.c']+common,
   'timer-lifecycle':['tests/test_esphomed_timer_lifecycle.c']+common,
   'idle':['tests/test_esphomed_idle.c']+common,
@@ -65,6 +66,8 @@ with tempfile.TemporaryDirectory(prefix='esphomed-suite-',dir=scratch) as direct
  run([sys.executable,'tests/test_esphomed_text_sensors.py'],env)
  run([sys.executable,'tests/test_esphomed_room_level.py'],env)
  run([sys.executable,'tests/test_esphomed_led_light.py'],env)
+ run([sys.executable,'tests/test_esphomed_speech_ring.py'],env)
+ run([sys.executable,'tests/test_esphomed_ring_aim.py'],env)
  run([sys.executable,'tests/test_esphomed_settings.py'],env)
  run([sys.executable,'tests/test_esphomed_services.py'],env)
  timerd=d/'libreecho-timerd';run(flags+['-Isrc','src/adapter/timerd.c','src/adapter/timer_schedule.c','src/adapter/adapter_client.c','src/adapter/adapter_server.c','src/json.c','src/log.c']+libs+['-o',timerd])

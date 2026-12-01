@@ -219,6 +219,12 @@ Each daemon owns one hardware domain and exposes it via the adapter protocol.
 | `test` | — | Cycle RGB test pattern |
 | `animate` | `{profile}` | Start breathing animation |
 | `visualizer` | `{action:"frame", levels:"24 hex chars", brightness:0-100, owner}` or `{action:"stop", owner}` | Ephemeral 12-band music overlay |
+| `pattern` | `{name:"speech", r, g, b, brightness, repeats, owner}` (plus the usual `profile` fields) | Voice-following glow for a spoken reply; replaces the same owner's pattern and ends with `{name:"stop", owner}`. Changes nothing while `speech_reactive` is off |
+| `speech_level` | `{level: 0-255, owner}` | Loudness of the reply for a running speech pattern; ignored for any other pattern or owner |
+| `set_speech_reactive` | `{enabled}` | Persistent preference, on by default |
+| `set_speech_style` | `{style: "glow"\|"bloom"\|"drift"}` | Persistent look of the speech pattern, `glow` by default |
+| `ring_direction` | `{deg: 0-359, owner}` or `{owner, clear:true}` | Where the talker is (clockwise from the front, viewed from above). Aims the owner's running pulse or speech pattern at that side, gliding and fading in; ends with the owner's pattern or `clear`. Answers `aimed:false` while `ring_aim` is off. esphomed sends it from micd's `beams` snapshot while listening only, so the device's own reply never moves it |
+| `set_ring_aim` | `{enabled}` | Persistent preference, on by default |
 
 **Hardware detection:**
 1. Try `/sys/class/leds/` (sysfs LED class)
