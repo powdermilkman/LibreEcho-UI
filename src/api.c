@@ -908,6 +908,7 @@ static const char *audio_retention_state(const struct api_context *c,
 static int service_ready(const char *pidfile, const char *socket_path);
 static int esphome_satellite_ready(void);
 static int esphome_satellite_connected(void);
+static long long esphome_ha_last_seen(void);
 
 #define LE_HOME_ASSISTANT_URL_DEFAULT "http://homeassistant.local:8123"
 static void volatile_zero(void *p,size_t n){volatile unsigned char *v=p;while(n--)*v++=0;}
@@ -965,7 +966,7 @@ static void voice_pipeline_json(struct api_context *c,
     json_escape(tts_voice, sizeof(tts_voice), c->tts_wyoming_voice);
     out(r, 200,
         "{\"ok\":true,\"data\":{\"mode\":\"%s\","
-        "\"home_assistant\":{\"protocol\":\"esphome\",\"port\":6053,\"ready\":%s,\"connected\":%s},"
+        "\"home_assistant\":{\"protocol\":\"esphome\",\"port\":6053,\"ready\":%s,\"connected\":%s,\"last_connected\":%lld},"
         "\"stt\":{\"engine\":\"%s\",\"wyoming_uri\":\"%s\","
         "\"model\":\"%s\",\"configured\":%s,\"reachable\":%s},"
         "\"tts\":{\"engine\":\"%s\",\"wyoming_uri\":\"%s\","
@@ -982,6 +983,7 @@ static void voice_pipeline_json(struct api_context *c,
         "\"restart\":{\"state\":\"%s\",\"error\":\"%s\"}},\"error\":null}",
         c->voice_pipeline_mode, satellite_ready ? "true" : "false",
         home_assistant && esphome_satellite_connected() ? "true" : "false",
+        esphome_ha_last_seen(),
         custom ? "wyoming" : "sherpa",
         stt_uri, stt_model, c->stt_wyoming_uri[0] ? "true" : "false",
         stt_reachable ? "true" : "false",
@@ -2445,6 +2447,8 @@ static int esphome_status_flag(const char *key)
 }
 static int esphome_satellite_ready(void){return esphome_status_flag("ready");}
 static int esphome_satellite_connected(void){return esphome_status_flag("connected");}
+/* Wall-clock seconds of the last Home Assistant hello esphomed recorded on /data (0 = never/unknown). */
+static long long esphome_ha_last_seen(void){const char*p=getenv("LIBREECHO_ESPHOME_HA_SEEN");char b[32];long long v=0;FILE*f=fopen(p&&*p?p:"/data/libreecho/config/esphome-ha-last-seen","r");if(!f)return 0;if(fgets(b,sizeof(b),f))v=atoll(b);fclose(f);return v>0?v:0;}
 static const char*time_status_path(void){const char*p=getenv("LIBREECHO_TIME_STATUS");return p&&*p?p:"/run/libreecho/time.status";}
 static int time_status_value(const char*key,char*value,size_t size){FILE*f;char line[1200],*equals;size_t key_len=strlen(key);if(!size)return 0;value[0]=0;f=fopen(time_status_path(),"r");if(!f)return 0;while(fgets(line,sizeof(line),f)){equals=strchr(line,'=');if(!equals)continue;if((size_t)(equals-line)!=key_len||strncmp(line,key,key_len))continue;equals++;equals[strcspn(equals,"\r\n")]=0;strncpy(value,equals,size-1);value[size-1]=0;fclose(f);return 1;}fclose(f);return 0;}
 static int time_status_int(const char*key,long*fallback){char value[64],*end;long parsed;if(!time_status_value(key,value,sizeof(value)))return 0;errno=0;parsed=strtol(value,&end,10);if(errno||*end)return 0;*fallback=parsed;return 1;}
