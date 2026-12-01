@@ -194,12 +194,16 @@ class PinnedServerWake(PinnedFixture):
 # PASSIVE_SCAN|RAW_ADVERTISEMENTS (33) in the device info the pinned client parses.
 class PinnedBluetoothProxy(PinnedFixture):
  config_fields={'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':'','esphome_bluetooth_proxy':True}
+ # btd publishes the controller BD_ADDR; the proxy reports it as bluetooth_mac_address so HA keys this Echo's scanner by its radio.
+ @property
+ def extra_args(self):
+  address=self.p/'bluetooth-address';address.write_text('0C:47:C9:12:34:56\n');return ['--bluetooth-address',str(address)]
  def test_pinned_enabled_bluetooth_proxy_reports_flags(self):
   self.s.close();time.sleep(.05)
   async def run():
    client=APIClient('127.0.0.1',self.port,client_info='LibreEcho ble proxy acceptance',provide_time=False)
    try:
-    await client.connect(login=True);info=await client.device_info();self.assertEqual(info.bluetooth_proxy_feature_flags,33)
+    await client.connect(login=True);info=await client.device_info();self.assertEqual(info.bluetooth_proxy_feature_flags,33);self.assertEqual(info.bluetooth_mac_address,'0C:47:C9:12:34:56')
    finally:await client.disconnect(force=True)
   asyncio.run(asyncio.wait_for(run(),12))
 if __name__=='__main__':unittest.main(defaultTest='PinnedFixture')
