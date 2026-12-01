@@ -848,6 +848,60 @@
     }
    }
   },
+  "/audio/room/ident": {
+   "post": {
+    "tags": [
+     "Audio"
+    ],
+    "summary": "Play this Echo's identifying chord",
+    "description": "Plays tones sine tones for tone_ms (see GET /audio/room ident); tone k of slot s of n is low_hz + round(span_hz*(k*n+s)/(tones*n)) Hz. Used to find which of several Echos a phone is nearest. 503 when the output is unavailable or a calibration signal is already playing.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/Csrf"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "slot",
+         "slots"
+        ],
+        "properties": {
+         "slot": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+         },
+         "slots": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "501": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
   "/audio/room/sweep": {
    "post": {
     "tags": [

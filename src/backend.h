@@ -219,6 +219,8 @@ int le_set_owner_eq(struct le_backend*,const char*preset,const int halves[4]); i
 /* Room equaliser: LE_INVALID outside room_eq.h's limits. le_room_sweep plays
    the calibration sweep `repeats` (1-16) times; repeats 0 stops it. */
 int le_set_room_eq(struct le_backend*,const struct le_room_eq*); int le_room_sweep(struct le_backend*,int repeats);
+/* Identifying chord for slot of slots (room_eq.h LE_ROOM_IDENT_*). */
+int le_room_ident(struct le_backend*,int slot,int slots);
 int le_get_led_state(struct le_backend*,struct le_led_state*); int le_set_led_colour(struct le_backend*,uint8_t,uint8_t,uint8_t); int le_set_led_brightness(struct le_backend*,int); int le_set_led_visualizer_enabled(struct le_backend*,int); int le_set_boot_led(struct le_backend*,const struct le_led_profile*); int le_set_led_profile(struct le_backend*,const char*,const struct le_led_profile*); int le_set_led_night(struct le_backend*,int,int,int); int le_run_led_test(struct le_backend*); int le_get_spotify_state(struct le_backend*,struct le_spotify_state*); int le_set_spotify_enabled(struct le_backend*,int); int le_get_light_state(struct le_backend*,struct le_light_state*);
 /* auto_off_minutes: 0, 5, 10, 30 or 60; -1 leaves the stored value unchanged. */
 int le_set_led_idle_mode(struct le_backend*,const char*,int auto_off_minutes);
