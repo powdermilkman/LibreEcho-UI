@@ -3242,17 +3242,18 @@ static void sendspin_unpair_json(struct api_context*c,struct api_response*r){int
 static void sendspin_pairing_json(struct api_context*c,struct api_response*r){char token[160],escaped[200];int rc;if(!(c->integrations&64u)){err(r,409,LE_BUSY,"Enable Sendspin before pairing");return;}rc=le_sendspin_pairing_token(c->backend,token,sizeof(token));if(rc){err(r,rc==LE_NOT_SUPPORTED?501:503,rc,"The Sendspin player is not ready to pair");return;}json_escape(escaped,sizeof(escaped),token);memset(token,0,sizeof(token));out(r,200,"{\"ok\":true,\"data\":{\"pairing_token\":\"%s\"},\"error\":null}",escaped);memset(escaped,0,sizeof(escaped));}
 static int sendspin_installed(struct api_context*c){struct le_sendspin_state s;return le_get_sendspin_state(c->backend,&s)==LE_OK&&s.installed;}
 /*
- * Voice clips: owner-enabled wake near-miss audio kept by voice_clip_store under
- * /data. Listing and settings are JSON envelopes. A clip is served as its own
+ * Voice clips: owner-enabled wake training audio (near misses, real wakes and
+ * the owner's labels) kept by voice_clip_store under /data. Listing and settings are JSON envelopes. A clip is served as its own
  * audio/wav body, the one exception to the JSON envelope, and is bounded by
  * LE_VOICE_CLIP_MAX_BYTES, well inside the response buffer.
  */
 static void voice_clips_list(struct api_response*r){
     static struct le_voice_clip_entry entries[LE_VOICE_CLIP_LIST_MAX];
+    /* About 100 bytes per clip at the store's 256-clip bound. */
+    static char data[32768];
     struct le_voice_clip_settings settings;
-    char data[8192];
     const char *directory = le_voice_clip_directory();
-    unsigned total = 0;
+    unsigned total = 0, positive = 0, negative = 0;
     int listed, start, i;
     size_t used;
     int first = 1;
@@ -3260,11 +3261,17 @@ static void voice_clips_list(struct api_response*r){
     listed = le_voice_clip_list(directory, entries, LE_VOICE_CLIP_LIST_MAX, &total);
     if (listed < 0) { err(r, 500, LE_IO, "Voice clips could not be read"); return; }
     (void)le_voice_clip_settings_load(directory, &settings);
+    for (i = 0; i < listed; ++i) {
+        positive += !strcmp(entries[i].kind, LE_VOICE_CLIP_KIND_POSITIVE);
+        negative += !strcmp(entries[i].kind, LE_VOICE_CLIP_KIND_NEGATIVE);
+    }
     used = (size_t)snprintf(data, sizeof(data),
-        "{\"near_miss_enabled\":%s,\"count\":%d,\"bytes\":%u,"
+        "{\"near_miss_enabled\":%s,\"wake_enabled\":%s,\"count\":%d,\"bytes\":%u,"
+        "\"labelled\":{\"positive\":%u,\"negative\":%u},"
         "\"limits\":{\"max_count\":%u,\"max_bytes\":%u,\"max_samples\":%u,\"sample_rate\":%u},"
         "\"clips\":[",
-        settings.near_miss_enabled ? "true" : "false", listed, total,
+        settings.near_miss_enabled ? "true" : "false",
+        settings.wake_enabled ? "true" : "false", listed, total, positive, negative,
         LE_VOICE_CLIP_MAX_COUNT, LE_VOICE_CLIP_MAX_BYTES,
         LE_VOICE_CLIP_MAX_SAMPLES, LE_VOICE_CLIP_SAMPLE_RATE);
     /* Newest first, at most the store's own bound. */
@@ -3287,17 +3294,30 @@ static void voice_clips_list(struct api_response*r){
 
 static void voice_clips_settings(const struct api_request*q, struct api_response*r){
     struct le_voice_clip_settings settings;
-    int enabled = 0, found;
+    int near = 0, wake = 0, found_near, found_wake;
+    char data[96];
 
     if (!body_ok(q, r)) return;
-    found = json_get_bool(q->body, "near_miss_enabled", &enabled);
-    if (found <= 0) { err(r, 400, LE_INVALID, "near_miss_enabled must be true or false"); return; }
-    settings.near_miss_enabled = enabled ? 1 : 0;
+    /* Either switch may be sent alone; the other keeps its saved value. */
+    found_near = json_get_bool(q->body, "near_miss_enabled", &near);
+    found_wake = json_get_bool(q->body, "wake_enabled", &wake);
+    if (found_near < 0 || found_wake < 0 || (found_near <= 0 && found_wake <= 0) ||
+        (strstr(q->body, "\"near_miss_enabled\"") && found_near <= 0) ||
+        (strstr(q->body, "\"wake_enabled\"") && found_wake <= 0)) {
+        err(r, 400, LE_INVALID, "near_miss_enabled and wake_enabled must be true or false");
+        return;
+    }
+    (void)le_voice_clip_settings_load(le_voice_clip_directory(), &settings);
+    if (found_near > 0) settings.near_miss_enabled = near ? 1 : 0;
+    if (found_wake > 0) settings.wake_enabled = wake ? 1 : 0;
     if (le_voice_clip_settings_save(le_voice_clip_directory(), &settings) != 0) {
         err(r, 500, LE_IO, "Voice clip settings could not be saved");
         return;
     }
-    ok(r, settings.near_miss_enabled ? "{\"near_miss_enabled\":true}" : "{\"near_miss_enabled\":false}");
+    snprintf(data, sizeof(data), "{\"near_miss_enabled\":%s,\"wake_enabled\":%s}",
+             settings.near_miss_enabled ? "true" : "false",
+             settings.wake_enabled ? "true" : "false");
+    ok(r, data);
 }
 
 static void voice_clip_download(struct api_response*r, const char*id){
@@ -3331,6 +3351,30 @@ static void voice_clip_delete_route(struct api_response*r, const char*id){
     if (removed < 0) { err(r, 500, LE_IO, "Voice clip could not be deleted"); return; }
     if (removed == 0) { err(r, 404, LE_INVALID, "Voice clip was not found"); return; }
     ok(r, "{\"deleted\":true}");
+}
+
+/* Label one clip "positive" (it was the wake word) or "negative" (it was
+ * not). The clip is renamed, so the response carries its new id. */
+static void voice_clip_label_route(const struct api_request*q, struct api_response*r, const char*id){
+    char label[16], new_id[LE_VOICE_CLIP_ID_MAX], data[96];
+    const char *kind;
+    int labelled;
+
+    if (!le_voice_clip_id_valid(id)) { err(r, 400, LE_INVALID, "Voice clip id is invalid"); return; }
+    if (!body_ok(q, r)) return;
+    if (json_get_string(q->body, "label", label, sizeof(label)) != 1 ||
+        json_duplicate_key(q->body, q->body_len, "label")) {
+        err(r, 400, LE_INVALID, "label must be positive or negative");
+        return;
+    }
+    if (!strcmp(label, "positive")) kind = LE_VOICE_CLIP_KIND_POSITIVE;
+    else if (!strcmp(label, "negative")) kind = LE_VOICE_CLIP_KIND_NEGATIVE;
+    else { err(r, 400, LE_INVALID, "label must be positive or negative"); return; }
+    labelled = le_voice_clip_label(le_voice_clip_directory(), id, kind, new_id, sizeof(new_id));
+    if (labelled == 0) { err(r, 404, LE_INVALID, "Voice clip was not found"); return; }
+    if (labelled < 0) { err(r, 500, LE_IO, "Voice clip could not be labelled"); return; }
+    snprintf(data, sizeof(data), "{\"id\":\"%s\",\"label\":\"%s\"}", new_id, label);
+    ok(r, data);
 }
 
 static void voice_clips_clear_route(struct api_response*r){
@@ -3559,7 +3603,7 @@ if(!strcmp(p,"/api/v1/audio/test")&&!strcmp(q->method,"POST")){rc=le_play_test_t
  if(!strcmp(p,"/api/v1/buttons")){if(!strcmp(q->method,"PUT")){char short_action[32],long_action[32],action_value[24],action_long_value[24],action_sounds[192];char old_short[sizeof(c->button_short)],old_long[sizeof(c->button_long)],old_action[sizeof(c->button_action)],old_action_long[sizeof(c->button_action_long)],old_sounds[sizeof(c->button_action_sounds)];int old_tones=c->button_tones,old_action_brightness=c->button_action_brightness,old_mute_brightness=c->button_mute_brightness;int short_field,long_field,sounds_field,action_long_field;int tones,tones_field,action_field,action_brightness_field,mute_brightness_field,action_brightness,mute_brightness;memcpy(old_short,c->button_short,sizeof(old_short));memcpy(old_long,c->button_long,sizeof(old_long));memcpy(old_action,c->button_action,sizeof(old_action));memcpy(old_action_long,c->button_action_long,sizeof(old_action_long));memcpy(old_sounds,c->button_action_sounds,sizeof(old_sounds));short_field=json_get_string(q->body,"short_press",short_action,sizeof(short_action));long_field=json_get_string(q->body,"long_press",long_action,sizeof(long_action));tones_field=json_get_bool(q->body,"tones",&tones);action_field=json_get_string(q->body,"action",action_value,sizeof(action_value));action_long_field=json_get_string(q->body,"action_long",action_long_value,sizeof(action_long_value));action_brightness_field=json_get_int(q->body,"action_brightness",&action_brightness);sounds_field=json_get_string(q->body,"action_sounds",action_sounds,sizeof(action_sounds));mute_brightness_field=json_get_int(q->body,"mute_brightness",&mute_brightness);if(short_field<0||long_field<0||tones_field<0||action_field<0||action_brightness_field<0||mute_brightness_field<0||(action_field>0&&!button_action_valid(action_value))||action_long_field<0||(action_long_field>0&&!button_action_long_valid(action_long_value))||sounds_field<0||(sounds_field>0&&!button_sound_list_valid(action_sounds))||(action_brightness_field>0&&(action_brightness<0||action_brightness>100))||(mute_brightness_field>0&&(mute_brightness<0||mute_brightness>100))){err(r,400,LE_INVALID,"Button settings are invalid");return;}if(!(short_field>0||long_field>0||tones_field>0||action_field>0||action_long_field>0||sounds_field>0||action_brightness_field>0||mute_brightness_field>0)){err(r,400,LE_INVALID,"Button settings are invalid");return;}if(short_field>0)strcpy(c->button_short,short_action);if(long_field>0)strcpy(c->button_long,long_action);{int t;if(json_get_bool(q->body,"tones",&t)>0)c->button_tones=t?1:0;}{char a[24];if(json_get_string(q->body,"action",a,sizeof(a))>0&&button_action_valid(a))strcpy(c->button_action,a);}if(action_long_field>0)strcpy(c->button_action_long,action_long_value);if(sounds_field>0)snprintf(c->button_action_sounds,sizeof(c->button_action_sounds),"%s",action_sounds);{int ab;if(json_get_int(q->body,"action_brightness",&ab)>0&&ab>=0&&ab<=100)c->button_action_brightness=ab;}{int mb;if(json_get_int(q->body,"mute_brightness",&mb)>0&&mb>=0&&mb<=100)c->button_mute_brightness=mb;}rc=persist_configuration(c);if(rc){memcpy(c->button_short,old_short,sizeof(old_short));memcpy(c->button_long,old_long,sizeof(old_long));memcpy(c->button_action,old_action,sizeof(old_action));memcpy(c->button_action_long,old_action_long,sizeof(old_action_long));memcpy(c->button_action_sounds,old_sounds,sizeof(old_sounds));c->button_tones=old_tones;c->button_action_brightness=old_action_brightness;c->button_mute_brightness=old_mute_brightness;err(r,503,rc,"Button settings could not be saved");return;}}buttons_json(c,r);return;}
  if(!strcmp(p,"/api/v1/voice/clips")){if(!strcmp(q->method,"GET")){voice_clips_list(r);return;}if(!strcmp(q->method,"PUT")){voice_clips_settings(q,r);return;}method_not_allowed(r);return;}
  if(!strcmp(p,"/api/v1/voice/clips/clear")){if(!strcmp(q->method,"POST")){voice_clips_clear_route(r);return;}method_not_allowed(r);return;}
- if(!strncmp(p,"/api/v1/voice/clips/",strlen("/api/v1/voice/clips/"))){const char*id=p+strlen("/api/v1/voice/clips/");if(!strcmp(q->method,"GET")){voice_clip_download(r,id);return;}if(!strcmp(q->method,"DELETE")){voice_clip_delete_route(r,id);return;}method_not_allowed(r);return;}
+ if(!strncmp(p,"/api/v1/voice/clips/",strlen("/api/v1/voice/clips/"))){const char*id=p+strlen("/api/v1/voice/clips/");const char*slash=strchr(id,'/');if(slash){char label_id[LE_VOICE_CLIP_ID_MAX];size_t n=(size_t)(slash-id);if(strcmp(slash,"/label")||n==0||n>=sizeof(label_id)){err(r,404,LE_NOT_SUPPORTED,"Not found");return;}memcpy(label_id,id,n);label_id[n]='\0';if(strcmp(q->method,"POST")){method_not_allowed(r);return;}voice_clip_label_route(q,r,label_id);return;}if(!strcmp(q->method,"GET")){voice_clip_download(r,id);return;}if(!strcmp(q->method,"DELETE")){voice_clip_delete_route(r,id);return;}method_not_allowed(r);return;}
  if(!strcmp(p,"/api/v1/privacy")&&!strcmp(q->method,"PUT")&&json_get_int(q->body,"log_retention_hours",&v)>0&&(v==24||v==168||v==720))c->privacy_log_hours=v;
  if(!strcmp(p,"/api/v1/privacy")){if(!strcmp(q->method,"PUT")){if(json_get_bool(q->body,"local_only",&v)>0)c->privacy_local_only=v;if(json_get_bool(q->body,"diagnostic_telemetry",&v)>0)c->privacy_telemetry=v;if(json_get_bool(q->body,"crash_reports",&v)>0)c->privacy_crash_reports=v;{char retention[16];if(json_get_string(q->body,"audio_retention",retention,sizeof(retention))>0)c->privacy_audio_retention=strcmp(retention,"none")!=0;}}out(r,200,"{\"ok\":true,\"data\":{\"local_only\":%s,\"audio_retention\":\"%s\",\"diagnostic_telemetry\":%s,\"log_retention_hours\":%d,\"crash_reports\":%s},\"error\":null}",c->privacy_local_only?"true":"false",c->privacy_audio_retention?"24h":"none",c->privacy_telemetry?"true":"false",c->privacy_log_hours,c->privacy_crash_reports?"true":"false");return;}if(!strcmp(p,"/api/v1/buttons")){ok(r,"{\"short_press\":\"start_listening\",\"long_press\":\"pairing_mode\",\"hardware_mute\":true}");return;}if(!strcmp(p,"/api/v1/sendspin")){if(strcmp(q->method,"GET")){method_not_allowed(r);return;}sendspin_status_json(c,r);return;}if(!strcmp(p,"/api/v1/sendspin/pairing")){if(strcmp(q->method,"POST")){method_not_allowed(r);return;}sendspin_pairing_json(c,r);return;}if(!strcmp(p,"/api/v1/sendspin/unpaired-access")){if(strcmp(q->method,"PUT")){method_not_allowed(r);return;}sendspin_unpaired_json(c,r,q);return;}if(!strcmp(p,"/api/v1/sendspin/unpair")){if(strcmp(q->method,"POST")){method_not_allowed(r);return;}sendspin_unpair_json(c,r);return;}if(!strncmp(p,"/api/v1/integrations",20)){if(!strcmp(q->method,"PUT")){int enabled;if(json_get_bool(q->body,"enabled",&enabled)<1){err(r,400,LE_INVALID,"Enabled must be a boolean");return;}if(strstr(p,"home-assistant")){if(enabled)c->integrations|=1u;else c->integrations&=~1u;}else if(strstr(p,"mqtt")){if(enabled)c->integrations|=2u;else c->integrations&=~2u;}else if(strstr(p,"rest")){c->net_api_lan=enabled;}else if(strstr(p,"spotify")){rc=le_set_spotify_enabled(c->backend,enabled);if(rc){err(r,rc==LE_NOT_SUPPORTED?501:(rc==LE_INVALID?400:503),rc,"Spotify Connect is not available on this image");return;}if(enabled)c->integrations|=32u;else c->integrations&=~32u;}else if(strstr(p,"airplay2")){rc=le_set_airplay_enabled(c->backend,enabled);if(rc){err(r,rc==LE_INVALID?400:501,rc,"AirPlay 2 control could not be applied");return;}if(enabled)c->integrations|=16u;else c->integrations&=~16u;}else if(strstr(p,"bluetooth")){rc=le_set_bluetooth_enabled(c->backend,enabled);if(rc){err(r,rc==LE_INVALID?400:501,rc,"Bluetooth control could not be applied");return;}if(enabled)c->integrations|=8u;else c->integrations&=~8u;}else if(strstr(p,"sendspin")){rc=le_set_sendspin_enabled(c->backend,enabled);if(rc){err(r,rc==LE_INVALID?400:(rc==LE_NOT_SUPPORTED?501:503),rc,"Sendspin is not available on this image");return;}if(enabled)c->integrations|=64u;else c->integrations&=~64u;}else{err(r,404,LE_INVALID,"Integration was not found");return;}}out(r,200,"{\"ok\":true,\"data\":{\"items\":[{\"id\":\"home-assistant\",\"name\":\"Home Assistant\",\"enabled\":%s},{\"id\":\"mqtt\",\"name\":\"MQTT\",\"enabled\":%s},{\"id\":\"rest\",\"name\":\"Local REST API\",\"enabled\":%s,\"forced\":%s},{\"id\":\"bluetooth\",\"name\":\"Bluetooth audio\",\"enabled\":%s},{\"id\":\"airplay2\",\"name\":\"AirPlay 2\",\"enabled\":%s},{\"id\":\"spotify\",\"name\":\"Spotify Connect\",\"enabled\":%s,\"installed\":%s},{\"id\":\"sendspin\",\"name\":\"Sendspin (Music Assistant)\",\"enabled\":%s,\"installed\":%s}]},\"error\":null}",(c->integrations&1u)?"true":"false",(c->integrations&2u)?"true":"false",(c->allow_insecure_lan||c->net_api_lan)?"true":"false",c->allow_insecure_lan?"true":"false",(c->integrations&8u)?"true":"false",(c->integrations&16u)?"true":"false",(spotify_enabled(c)?"true":"false"),spotify_installed(c)?"true":"false",(c->integrations&64u)?"true":"false",sendspin_installed(c)?"true":"false");return;}
  if(!strcmp(p,"/api/v1/system")&&!strcmp(q->method,"GET")){system_json(c,r);return;}

@@ -157,13 +157,14 @@ int le_voice_clip_settings_load(const char *directory,
                                 struct le_voice_clip_settings *settings)
 {
     char path[CLIP_DIRECTORY_MAX + 16];
-    char text[32];
+    char text[48];
     FILE *file;
     size_t length;
 
     if (!settings)
         return -1;
     settings->near_miss_enabled = 0;
+    settings->wake_enabled = 0;
     if (path_join(path, sizeof(path), directory, SETTINGS_NAME) != 0)
         return 0;
     file = fopen(path, "r");
@@ -172,7 +173,9 @@ int le_voice_clip_settings_load(const char *directory,
     length = fread(text, 1, sizeof(text) - 1U, file);
     fclose(file);
     text[length] = '\0';
-    settings->near_miss_enabled = strcmp(text, "near_miss=1\n") == 0;
+    /* One "key=0|1" line per setting; an older file holds only near_miss. */
+    settings->near_miss_enabled = strncmp(text, "near_miss=1\n", 12) == 0;
+    settings->wake_enabled = strstr(text, "\nwake=1\n") != NULL;
     return 0;
 }
 
@@ -180,7 +183,6 @@ int le_voice_clip_settings_save(const char *directory,
                                 const struct le_voice_clip_settings *settings)
 {
     char path[CLIP_DIRECTORY_MAX + 16], temporary[CLIP_DIRECTORY_MAX + 24];
-    const char *text;
     int fd;
 
     if (!settings || ensure_directory(directory) != 0)
@@ -188,7 +190,10 @@ int le_voice_clip_settings_save(const char *directory,
     if (path_join(path, sizeof(path), directory, SETTINGS_NAME) != 0 ||
         path_join(temporary, sizeof(temporary), directory, SETTINGS_TEMP) != 0)
         return -1;
-    text = settings->near_miss_enabled ? "near_miss=1\n" : "near_miss=0\n";
+    char text[32];
+
+    snprintf(text, sizeof(text), "near_miss=%d\nwake=%d\n",
+             settings->near_miss_enabled ? 1 : 0, settings->wake_enabled ? 1 : 0);
     (void)unlink(temporary);
     fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW,
               0600);
@@ -282,6 +287,54 @@ int le_voice_clip_delete(const char *directory, const char *id)
     return unlink(path) == 0 ? 1 : -1;
 }
 
+int le_voice_clip_kind_labelled(const char *kind)
+{
+    return kind && (!strcmp(kind, LE_VOICE_CLIP_KIND_POSITIVE) ||
+                    !strcmp(kind, LE_VOICE_CLIP_KIND_NEGATIVE));
+}
+
+int le_voice_clip_label(const char *directory, const char *id,
+                        const char *label, char *new_id, size_t new_id_size)
+{
+    char kind[LE_VOICE_CLIP_KIND_MAX];
+    char target[LE_VOICE_CLIP_ID_MAX];
+    char from_name[LE_VOICE_CLIP_ID_MAX + CLIP_EXTENSION_BYTES + 1U];
+    char to_name[LE_VOICE_CLIP_ID_MAX + CLIP_EXTENSION_BYTES + 1U];
+    char from[CLIP_DIRECTORY_MAX + LE_VOICE_CLIP_ID_MAX + 8U];
+    char to[CLIP_DIRECTORY_MAX + LE_VOICE_CLIP_ID_MAX + 8U];
+    long long created;
+    unsigned long sequence;
+    struct stat info;
+    int written;
+
+    if (!new_id || new_id_size == 0 || !le_voice_clip_kind_labelled(label) ||
+        !parse_id(id, kind, &created, &sequence))
+        return -1;
+    written = snprintf(target, sizeof(target), "%s-%010lld-%04lu", label,
+                       created, sequence);
+    if (written < 0 || (size_t)written >= sizeof(target) ||
+        (size_t)written >= new_id_size)
+        return -1;
+    if (clip_name_from(id, from_name, sizeof(from_name)) != 0 ||
+        clip_name_from(target, to_name, sizeof(to_name)) != 0 ||
+        path_join(from, sizeof(from), directory, from_name) != 0 ||
+        path_join(to, sizeof(to), directory, to_name) != 0)
+        return -1;
+    if (lstat(from, &info) != 0)
+        return errno == ENOENT ? 0 : -1;
+    if (!S_ISREG(info.st_mode))
+        return -1;
+    if (strcmp(kind, label) != 0) {
+        /* Never replace a different clip that already holds the name. */
+        if (lstat(to, &info) == 0 || errno != ENOENT)
+            return -1;
+        if (rename(from, to) != 0)
+            return -1;
+    }
+    memcpy(new_id, target, (size_t)written + 1U);
+    return 1;
+}
+
 /* List, clear and write share a scratch array and are therefore not
  * reentrant. Each caller is one thread: the web API and the wake worker. */
 int le_voice_clip_clear(const char *directory)
@@ -305,9 +358,9 @@ int le_voice_clip_write(const char *directory, const char *kind,
 {
     static struct le_voice_clip_entry entries[LE_VOICE_CLIP_LIST_MAX];
     unsigned long long new_bytes;
-    unsigned total = 0;
+    unsigned total = 0, remaining;
     unsigned attempt;
-    int listed, i, fd = -1;
+    int listed, i, pass, fd = -1;
     char id[LE_VOICE_CLIP_ID_MAX], final_name[LE_VOICE_CLIP_ID_MAX + CLIP_EXTENSION_BYTES + 1U];
     char final_path[CLIP_DIRECTORY_MAX + LE_VOICE_CLIP_ID_MAX + 8U];
     char temp_path[CLIP_DIRECTORY_MAX + LE_VOICE_CLIP_ID_MAX + 16U];
@@ -330,18 +383,26 @@ int le_voice_clip_write(const char *directory, const char *kind,
     if (new_bytes > LE_VOICE_CLIP_MAX_BYTES)
         return -1;
 
-    /* Retention first: evict oldest-first until the new clip fits both bounds. */
+    /* Retention first: until the new clip fits both bounds, evict the oldest
+     * unlabelled clip, then, only when none is left, the oldest labelled one. */
     listed = le_voice_clip_list(directory, entries, LE_VOICE_CLIP_LIST_MAX, &total);
     if (listed < 0)
         return -1;
-    i = 0;
-    while (i < listed &&
-           ((unsigned)(listed - i) >= LE_VOICE_CLIP_MAX_COUNT ||
-            (unsigned long long)total + new_bytes > LE_VOICE_CLIP_MAX_BYTES)) {
-        if (le_voice_clip_delete(directory, entries[i].id) == 1) {
-            total -= (unsigned)entries[i].bytes;
+    remaining = (unsigned)listed;
+    for (pass = 0; pass < 2; ++pass) {
+        for (i = 0; i < listed &&
+                    (remaining >= LE_VOICE_CLIP_MAX_COUNT ||
+                     (unsigned long long)total + new_bytes > LE_VOICE_CLIP_MAX_BYTES);
+             ++i) {
+            if (!entries[i].id[0] ||
+                (pass == 0 && le_voice_clip_kind_labelled(entries[i].kind)))
+                continue;
+            if (le_voice_clip_delete(directory, entries[i].id) == 1) {
+                total -= (unsigned)entries[i].bytes;
+                --remaining;
+            }
+            entries[i].id[0] = '\0';
         }
-        ++i;
     }
 
     for (attempt = 0; attempt < 10000U && fd < 0; ++attempt) {

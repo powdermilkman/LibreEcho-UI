@@ -58,6 +58,9 @@ struct le_wake_near_miss {
   float accept_threshold;
   float vad_score;
   int playback_active;
+  /* 1 when this window was accepted as a wake: the same callback then hands
+   * over the audio that woke the device, after the wake event went out. */
+  int accepted;
 };
 
 /* `samples` holds the most recent mono S16 PCM, oldest first, `count` samples

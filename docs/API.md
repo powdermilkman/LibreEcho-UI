@@ -3142,20 +3142,37 @@ mutations persist atomically using the existing `0600` configuration store.
 
 #### GET /api/v1/voice/clips
 
-Lists wake near-miss clips. A near miss is a wake score that reaches the
-near-miss floor (0.35) with speech present but stays under the detection
-threshold. Clip capture is off by default. The response reports
-`near_miss_enabled`, `count`, `bytes`, the store `limits` (`max_count` 32,
-`max_bytes` 4 MiB, `max_samples` 32768, `sample_rate` 16000) and the clips
-newest first as `{id, kind, created, bytes}`. Clips are kept under
-`/data/libreecho/voice-clips` as 16 kHz mono WAV files at mode 0600, and the
-oldest are removed first when a bound is reached.
+Lists saved wake training clips. Two kinds are captured, each behind its own
+switch, and both are off by default:
+
+- `near`: a near miss, a wake score that reaches the near-miss floor (0.35)
+  with speech present but stays under the detection threshold.
+- `wake`: an accepted wake, including false wakes, kept so it can be labelled.
+
+Labelled clips have kind `pos` (it was the wake word) or `neg` (it was not).
+The response reports `near_miss_enabled`, `wake_enabled`, `count`, `bytes`,
+`labelled` (`{"positive": N, "negative": N}`), the store `limits`
+(`max_count` 256, `max_bytes` 16 MiB, `max_samples` 32768, `sample_rate`
+16000) and the clips newest first as `{id, kind, created, bytes}`. Clips are
+kept under `/data/libreecho/voice-clips` as 16 kHz mono WAV files at mode
+0600. When a bound is reached the oldest unlabelled clips are removed first,
+then the oldest labelled ones.
 
 #### PUT /api/v1/voice/clips
 
-Enables or disables near-miss clip capture. Requires `X-LibreEcho-CSRF`.
-Body: `{"near_miss_enabled": true}`. Disabling stops new clips; saved clips
-stay until deleted. A non-boolean value returns 400.
+Enables or disables clip capture. Requires `X-LibreEcho-CSRF`. Body:
+`{"near_miss_enabled": true, "wake_enabled": false}`; either field may be
+omitted to keep its saved value, but at least one is required. Disabling stops
+new clips; saved clips stay until deleted. A non-boolean value returns 400.
+The response reports both settings.
+
+#### POST /api/v1/voice/clips/{id}/label
+
+Labels one clip for training. Requires `X-LibreEcho-CSRF`. Body:
+`{"label": "positive"}` or `{"label": "negative"}`. The clip is renamed to
+kind `pos` or `neg` and the response is `{"id": "<new id>", "label": ...}`.
+An unknown clip returns 404 and any other label returns 400. A labelled clip
+can be labelled again to change its label.
 
 #### GET /api/v1/voice/clips/{id}
 
