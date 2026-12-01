@@ -5,7 +5,7 @@ import struct,time,unittest
 from test_esphomed import Daemon,frame,num,receive,text
 from test_esphomed_led_light import all_fields,fixed
 
-ANNOUNCE,PLAY_SOUND,SET_RING,SET_AMBIENT,CLEAR_AMBIENT=60,61,62,63,64
+ANNOUNCE,PLAY_SOUND,SET_RING,SET_AMBIENT,CLEAR_AMBIENT=60,61,62,66,67
 OWNER='esphome-action'
 
 def zigzag(n):return n*2 if n>=0 else -n*2-1

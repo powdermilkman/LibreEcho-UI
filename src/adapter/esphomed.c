@@ -411,8 +411,8 @@ static void device_info(struct client *c){unsigned char b[512];struct ep_writer 
 #define SERVICE_PLAY_SOUND_KEY 61U
 #define SERVICE_SET_RING_KEY 62U
 /* Ambient ring: glanceable colours for Home Assistant states, drawn by ledd's resting-ring layer. */
-#define SERVICE_SET_AMBIENT_KEY 63U
-#define SERVICE_CLEAR_AMBIENT_KEY 64U
+#define SERVICE_SET_AMBIENT_KEY 66U
+#define SERVICE_CLEAR_AMBIENT_KEY 67U
 #define AMBIENT_MAX_MINUTES 1440
 #define LIST_SERVICES_TYPE 41U
 #define EXECUTE_SERVICE_TYPE 42U
