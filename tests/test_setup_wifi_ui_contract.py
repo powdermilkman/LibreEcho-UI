@@ -24,7 +24,7 @@ def test_setup_completion_uses_device_http_port_for_ip_and_mdns_links():
     assert "http://${deviceIp}:8080/" in SETUP_JS
     assert "device's HTTP port `8080`" in API_DOC
     assert "host-side ADB forwarding port" in API_DOC
-    assert "AirPlay" in SETUP_HTML and "Avahi" in SETUP_HTML
+    assert "AirPlay" not in SETUP_HTML and "AirPlay" not in SETUP_JS
     assert "mdns_available" in SETUP_JS
 
 

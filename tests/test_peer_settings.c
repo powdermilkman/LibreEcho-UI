@@ -27,9 +27,6 @@ static void test_copyable_keys(void)
 {
     CHECK(le_settings_key_group("wake_word") == LE_SETTINGS_VOICE);
     CHECK(le_settings_key_group("wake_sensitivity") == LE_SETTINGS_VOICE);
-    CHECK(le_settings_key_group("stt_max_utterance_ms") == LE_SETTINGS_VOICE);
-    CHECK(le_settings_key_group("stt_end_silence_ms") == LE_SETTINGS_VOICE);
-    CHECK(le_settings_key_group("stt_vad_floor_rms") == LE_SETTINGS_VOICE);
     CHECK(le_settings_key_group("volume") == LE_SETTINGS_AUDIO);
     CHECK(le_settings_key_group("microphone_gain") == LE_SETTINGS_AUDIO);
     /* Owner equaliser and speaker boost travel with the audio group. */

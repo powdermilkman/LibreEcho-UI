@@ -28,44 +28,13 @@ curl -fsS "$URL/api/v1/network" | jq -e '.ok and .data.connectivity == "healthy"
 expect "$(curl -fsS "$URL/api/v1/device")" "\"os_version\":\"LibreEcho OS $OS_VERSION\""
 curl -fsS "$URL/api/v1/config" | jq -e --arg version "LibreEcho OS $OS_VERSION" '.ok and .data.os_version == $version' >/dev/null
 expect "$(curl -fsS "$URL/api/v1")" '"swagger":"/swagger.html"'
-# 0.14 split the old assistant history ring in two: the canonical private
-# voice-turn collection stays on /assistant/history, while the legacy latency
-# shape used by the Simulation page moved to /assistant/latency.
-latency=$(curl -fsS "$URL/api/v1/assistant/latency")
-printf '%s' "$latency" | jq -e '.ok and .data.history_generation == 1 and (.data.turns | length == 1) and .data.turns[0].first_pcm_ms == 3100' >/dev/null
-history=$(curl -fsS "$URL/api/v1/assistant/history")
-printf '%s' "$history" | jq -e '.ok and .data.capacity == 10 and .data.history_generation == 1 and (.data.turns | length == 1) and .data.turns[0].id == 4242 and (.data.turns[0].transcript_preview | type == "string")' >/dev/null
-curl -fsS "$URL/api/v1/assistant/history/4242" | jq -e '.ok and .data.id == 4242 and (.data.transcript | type == "string")' >/dev/null
-code=$(curl -sS -o /tmp/le-voice-entry-unknown.out -w '%{http_code}' "$URL/api/v1/assistant/history/999")
-[ "$code" = 404 ]
-code=$(curl -sS -o /tmp/le-live-get.out -w '%{http_code}' "$URL/api/v1/live")
-[ "$code" = 503 ]
-code=$(curl -sS -o /tmp/le-live-post.out -w '%{http_code}' -X POST "$URL/api/v1/live" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
-[ "$code" = 405 ]
-code=$(curl -sS -o /tmp/le-live-csrf.out -w '%{http_code}' -X PUT "$URL/api/v1/live" -H 'Content-Type: application/json' --data '{"enabled":true}')
-[ "$code" = 403 ]
-for body in '{"enabled":"true"}' '{"nested":{"enabled":true}}' '{"note":"\"enabled\":true"}'; do
-    code=$(curl -sS -o /tmp/le-live-invalid.out -w '%{http_code}' -X PUT "$URL/api/v1/live" -H "$CSRF" -H 'Content-Type: application/json' --data "$body")
-    [ "$code" = 400 ]
+# The on-device assistant and GPT-Live are not part of this build.
+for removed in assistant assistant/history assistant/latency live; do
+    code=$(curl -sS -o /tmp/le-removed.out -w '%{http_code}' "$URL/api/v1/$removed")
+    [ "$code" = 404 ]
 done
-code=$(curl -sS -o /tmp/le-history-method.out -w '%{http_code}' -X POST "$URL/api/v1/assistant/history" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
-[ "$code" = 405 ]
-# DELETE clears the canonical voice ring only; the latency ring is untouched.
-code=$(curl -sS -o /tmp/le-voice-delete.out -w '%{http_code}' -X DELETE "$URL/api/v1/assistant/history" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
-[ "$code" = 200 ]
-curl -fsS "$URL/api/v1/assistant/history" | jq -e '.ok and .data.history_generation == 2 and (.data.turns | length == 0)' >/dev/null
-curl -fsS "$URL/api/v1/assistant/latency" | jq -e '.ok and .data.history_generation == 1 and (.data.turns | length == 1)' >/dev/null
-clear_code=$(curl -fsS -o /tmp/le-history-clear.out -w '%{http_code}' -X POST "$URL/api/v1/assistant/history/clear" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
-[ "$clear_code" = 200 ]
-# The POST /assistant/history/clear route scrubs both rings.
-curl -fsS "$URL/api/v1/assistant/latency" | jq -e '.ok and .data.history_generation == 2 and (.data.turns | length == 0)' >/dev/null
-curl -fsS "$URL/api/v1/assistant/history" | jq -e '.ok and .data.history_generation == 3 and (.data.turns | length == 0)' >/dev/null
 code=$(curl -sS -o /tmp/le-usb-nul.out -w '%{http_code}' "$URL/api/v1/storage/usb?path=Music%00/Other")
 [ "$code" = 400 ]
-curl -sS -X POST "$URL/api/v1/assistant/respond" -H "$CSRF" -H 'Content-Type: application/json' --data '{"text":"slow test"}' >/tmp/le-assistant-respond.out &
-respond_pid=$!
-timeout 1 curl -fsS "$URL/api/v1/assistant/latency" | jq -e '.ok and (.data.turns | length == 0)' >/dev/null
-wait "$respond_pid"
 # Owner-staged wake models: listing, the selection and chunk rejections, and a
 # staged folder that fails the check is refused and cleaned up. The test
 # server keeps its configuration in ./build, so models live in ./build/wakeword-models.
@@ -203,17 +172,6 @@ curl -fsS "$URL/api/v1/system/features" |
 expect "$(curl -fsS "$URL/swagger.html")" 'API reference · LibreEcho'
 expect "$(curl -fsS "$URL/js/swagger.js")" 'executeOperation'
 expect "$(curl -fsS "$URL/api/v1/device")" '"serial":"DEV-MOCK'
-spotify=$(curl -fsS "$URL/api/v1/spotify")
-printf '%s' "$spotify" | jq -e '.ok and .data.installed == true and .data.enabled == false and .data.playing == false and .data.device_name == "LibreEcho (mock)" and .data.status == "stopped"' >/dev/null
-code=$(curl -sS -o /tmp/le-spotify-head.out -w '%{http_code}' -I "$URL/api/v1/spotify")
-[ "$code" = 405 ]
-code=$(curl -sS -o /tmp/le-spotify-method.out -w '%{http_code}' -X POST "$URL/api/v1/spotify" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
-[ "$code" = 405 ]
-spotify_name='LibreEcho "Test" \\ Speaker'
-spotify_name_payload=$(jq -cn --arg value "$spotify_name" '{action:"set-spotify-device-name",value:$value}')
-curl -fsS -X POST "$URL/api/v1/dev/mock" -H "$CSRF" -H 'Content-Type: application/json' --data "$spotify_name_payload" | jq -e '.ok' >/dev/null
-curl -fsS "$URL/api/v1/spotify" | jq -e --arg name "$spotify_name" '.ok and .data.device_name == $name' >/dev/null
-curl -fsS -X POST "$URL/api/v1/dev/mock" -H "$CSRF" -H 'Content-Type: application/json' --data '{"action":"set-spotify-device-name","value":"LibreEcho (mock)"}' >/dev/null
 curl -fsS "$URL/api/v1/playback" | jq -e \
     '.ok and .data.state == "playing" and
      .data.source == "airplay2" and .data.buses.media == true and
@@ -313,44 +271,37 @@ code=$(curl -sS -o /tmp/le-ha-url-csrf.out -w '%{http_code}' -X PUT "$URL/api/v1
 curl -fsS -X PUT "$URL/api/v1/home-assistant" -H "$CSRF" -H 'Content-Type: application/json' --data '{"url":"http://ha.example.test:8123"}' |
     jq -e '.ok and .data.url == "http://ha.example.test:8123"' >/dev/null
 jq -e '.home_assistant_url == "http://ha.example.test:8123"' "$CFG" >/dev/null
-curl -fsS "$URL/api/v1/voice-pipeline" | jq -e \
-    '.ok and .data.mode == "local" and
-     .data.stt.engine == "sherpa" and
-     .data.tts.engine == "sherpa" and
-     .data.wake_word.processing == "on-device"' >/dev/null
+# Home Assistant is the only voice pipeline: the mode is home-assistant or
+# off, and the speech engines and listening tunables of the removed on-device
+# assistant are gone from the document.
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"local","max_utterance_ms":6000,"end_silence_ms":1500,"vad_floor_rms":45}' |
-    jq -e '.ok and .data.listening.max_utterance_ms == 6000 and
-           .data.listening.end_silence_ms == 1500 and
-           .data.listening.vad_floor_rms == 45' >/dev/null
-code=$(curl -sS -o /tmp/le-invalid-listening-type.out -w '%{http_code}' \
-    -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"local","max_utterance_ms":"7000"}')
-[ "$code" = 400 ]
-code=$(curl -sS -o /tmp/le-invalid-listening-atomic.out -w '%{http_code}' \
-    -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"invalid","max_utterance_ms":7000}')
-[ "$code" = 400 ]
-curl -fsS "$URL/api/v1/voice-pipeline" |
-    jq -e '.data.listening.max_utterance_ms == 6000' >/dev/null
-# #401: noise suppression on the assistant audio is off by default, a
-# boolean only, persisted as voice_noise_suppression, and leaves the other
-# listening settings alone.
+    -H 'Content-Type: application/json' --data '{"mode":"off"}' |
+    jq -e '.ok and .data.mode == "off" and
+     (.data | has("stt") | not) and (.data | has("tts") | not) and
+     (.data.listening | has("max_utterance_ms") | not) and
+     .data.home_assistant.ready == false and
+     .data.wake_word.processing == "on-device"' >/dev/null
+for body in '{"mode":"local"}' '{"mode":"custom"}' '{"mode":"invalid"}' '{"mode":7}'; do
+    code=$(curl -sS -o /tmp/le-invalid-pipeline.out -w '%{http_code}' \
+        -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
+        -H 'Content-Type: application/json' --data "$body")
+    [ "$code" = 400 ] || { echo "voice mode accepted: $body" >&2; exit 1; }
+done
+curl -fsS "$URL/api/v1/voice-pipeline" | jq -e '.data.mode == "off"' >/dev/null
+# #401: noise suppression on the voice audio is off by default, a boolean
+# only, persisted as voice_noise_suppression, and leaves the mode alone.
 curl -fsS "$URL/api/v1/voice-pipeline" |
     jq -e '.data.listening.noise_suppression == false' >/dev/null
 jq -e '.voice_noise_suppression == false' "$CFG" >/dev/null
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
     -H 'Content-Type: application/json' \
-    --data '{"mode":"local","noise_suppression":true}' |
+    --data '{"noise_suppression":true}' |
     jq -e '.ok and .data.listening.noise_suppression == true and
-           .data.listening.max_utterance_ms == 6000' >/dev/null
+           .data.mode == "off"' >/dev/null
 jq -e '.voice_noise_suppression == true' "$CFG" >/dev/null
-for body in '{"mode":"local","noise_suppression":"true"}' \
-            '{"mode":"local","noise_suppression":1}' \
-            '{"mode":"local","noise_suppression":false,"noise_suppression":true}'; do
+for body in '{"mode":"off","noise_suppression":"true"}' \
+            '{"mode":"off","noise_suppression":1}' \
+            '{"mode":"off","noise_suppression":false,"noise_suppression":true}'; do
     code=$(curl -sS -o /tmp/le-invalid-noise-suppression.out -w '%{http_code}' \
         -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
         -H 'Content-Type: application/json' --data "$body")
@@ -360,15 +311,13 @@ curl -fsS "$URL/api/v1/voice-pipeline" |
     jq -e '.data.listening.noise_suppression == true' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
     -H 'Content-Type: application/json' \
-    --data '{"mode":"local","noise_suppression":false}' |
+    --data '{"mode":"off","noise_suppression":false}' |
     jq -e '.data.listening.noise_suppression == false' >/dev/null
 jq -e '.voice_noise_suppression == false' "$CFG" >/dev/null
+# Local-only processing cannot be required while Home Assistant owns voice.
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"custom","stt_wyoming_uri":"tcp://127.0.0.1:10300","stt_model":"whisper-small","tts_wyoming_uri":"tcp://127.0.0.1:10200","tts_voice":"en_GB-alan-medium"}' |
-    jq -e '.ok and .data.mode == "custom" and
-           .data.stt.engine == "wyoming" and
-           .data.tts.engine == "wyoming"' >/dev/null
+    -H 'Content-Type: application/json' --data '{"mode":"home-assistant"}' |
+    jq -e '.ok and .data.mode == "home-assistant"' >/dev/null
 curl -fsS "$URL/api/v1/privacy" |
     jq -e '.ok and .data.local_only == false' >/dev/null
 code=$(curl -sS -o /tmp/le-local-only-conflict.out -w '%{http_code}' \
@@ -396,15 +345,10 @@ exported=$(curl -fsS "$URL/api/v1/config/export" | jq -c '.data')
 curl -fsS -X POST "$URL/api/v1/config/import" -H "$CSRF" -H 'Content-Type: application/json' --data "$exported" | jq -e '.ok and .data.restored == true' >/dev/null
 curl -fsS "$URL/api/v1/privacy" | jq -e '.data.audio_retention_mode == "remote" and .data.audio_remote_destination.effective_mode == "none"' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' --data '{"mode":"local"}' >/dev/null
+    -H 'Content-Type: application/json' --data '{"mode":"off"}' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/privacy" -H "$CSRF" \
     -H 'Content-Type: application/json' --data '{"local_only":true}' |
     jq -e '.ok and .data.local_only == true' >/dev/null
-code=$(curl -sS -o /tmp/le-invalid-pipeline.out -w '%{http_code}' \
-    -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"custom","stt_wyoming_uri":"http://invalid","tts_wyoming_uri":"tcp://127.0.0.1:10200","stt_model":"whisper-small","tts_voice":"en_GB-alan-medium"}')
-[ "$code" = 400 ]
 expect "$(curl -fsS "$URL/api/v1/system")" '"ntp":false'
 expect "$(curl -fsS "$URL/api/v1/system")" '"clock_valid":true'
 expect "$(curl -fsS "$URL/api/v1/system")" '"ntp_state":"unavailable"'

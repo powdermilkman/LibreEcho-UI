@@ -155,8 +155,7 @@ completion page uses the device's HTTP port `8080` for both the primary `<ip>`
 LAN link and the separate `<hostname>.local` mDNS alternative. It must not copy
 a host-side ADB forwarding port or reverse-proxy port from the setup page's
 visible origin into normal user-facing device links. The `.local` name depends
-on AirPlay 2/Avahi and client mDNS support, so the IP link remains available
-when that service is disabled or unavailable.
+on client mDNS support, so the IP link remains available.
 
 #### POST /api/v1/setup/vendor-import-force-next-boot
 
@@ -263,8 +262,8 @@ Returns device information.
       },
       "streaming": {
         "decoders": [],
-        "available": ["airplay2", "bluetooth-a2dp"],
-        "note": "no compressed-audio decoder on this image; AirPlay 2 and Bluetooth A2DP provide streaming playback"
+        "available": ["sendspin", "bluetooth-a2dp"],
+        "note": "no compressed-audio decoder on this image; Sendspin and Bluetooth A2DP provide streaming playback"
       }
     }
   },
@@ -280,7 +279,7 @@ clients must render what is present rather than assume a field exists.
 `streaming.decoders` being empty is the meaningful case today — the device has
 no compressed-audio decoder, so it cannot play a stream URL itself.
 `streaming.available` lists how audio does reach it: already decoded, over
-AirPlay 2 and Bluetooth A2DP.
+Sendspin and Bluetooth A2DP.
 
 On supported devices, the first-boot hostname is platform-defined and can be
 changed by the user. A selected hostname is stored in
@@ -967,22 +966,22 @@ Requires `X-LibreEcho-CSRF`.
 
 ### Voice assistant
 
-The voice assistant uses local wake-word detection, post-AEC microphone audio,
-local streaming speech recognition, a subscription-authenticated response
-provider, and the same local announcement bus as the announce API. It never
-accepts or falls back to an OpenAI API key.
+Home Assistant is the only voice pipeline. The device detects the wake word
+itself, then streams post-AEC microphone audio to Home Assistant through the
+ESPHome native API; speech recognition, intent handling and replies are Home
+Assistant's. There is no on-device speech recognition or assistant. Timers,
+alarms and the announce action still speak through the on-device
+text-to-speech daemon.
 
 #### GET /api/v1/voice-pipeline
 
-Returns speech-pipeline configuration and endpoint health. The response also
-includes the persisted `listening` object and the latest bounded restart state:
+Returns the voice mode (`home-assistant` or `off`), the ESPHome satellite
+state, the persisted `listening` object and the latest bounded restart state:
 
 ```json
 {
-  "max_utterance_ms": 6000,
-  "end_silence_ms": 1500,
-  "vad_floor_rms": 45,
-  "noise_suppression": false,
+  "mode": "home-assistant",
+  "listening": { "noise_suppression": false },
   "restart": {
     "state": "ready",
     "error": ""
@@ -990,44 +989,33 @@ includes the persisted `listening` object and the latest bounded restart state:
 }
 ```
 
-`max_utterance_ms` accepts 2000–20000 milliseconds, `end_silence_ms` accepts
-200–3000 milliseconds, and `vad_floor_rms` accepts 1–1024. These values are
-read from the same persisted `web-config.json` used by `libreecho-sttd`; they
-are not inferred from the web daemon's environment.
-
 `noise_suppression` (boolean, default `false`, stored as
 `voice_noise_suppression`) runs an on-device steady-noise suppressor on the
-speech sent to the assistant: the audio `libreecho-esphomed` streams to Home
-Assistant and the audio the local pipeline in `libreecho-agentd` sends to
-speech recognition. It is a short-time Wiener filter (256-point frames, 15 dB
-deepest cut, 16 ms added delay) that runs after echo cancellation; the wake
-word keeps hearing the unsuppressed audio. Changing it restarts the voice
-pipeline like the other listening fields.
+speech `libreecho-esphomed` streams to Home Assistant. It is a short-time
+Wiener filter (256-point frames, 15 dB deepest cut, 16 ms added delay) that
+runs after echo cancellation; the wake word keeps hearing the unsuppressed
+audio. Changing it restarts the voice pipeline.
 
 #### PUT /api/v1/voice-pipeline
 
-Updates the pipeline mode and optional Wyoming settings. The listening fields
-are writable here and are validated before any setting is committed:
+Updates the voice mode and noise suppression. Both fields are optional and
+are validated before any setting is committed:
 
 ```json
 {
-  "mode": "local",
-  "max_utterance_ms": 6000,
-  "end_silence_ms": 1500,
-  "vad_floor_rms": 45,
+  "mode": "home-assistant",
   "noise_suppression": true
 }
 ```
 
-Malformed or out-of-range listening fields return HTTP 400 and leave the
-previous configuration unchanged. The request requires `X-LibreEcho-CSRF`.
+A malformed field returns HTTP 400 and leaves the previous configuration
+unchanged. The request requires `X-LibreEcho-CSRF`.
 
 The mode and the Home Assistant integration bit 1 select the same ESPHome
-satellite on TCP 6053. Selecting `home-assistant` enables it; selecting `local`
-or `custom` disables it. Disabling the integration restores the previous Local
-or Custom selection (Local when none was saved). Custom Wyoming Whisper/Piper
-client settings and the local assistant configuration are kept while HA owns
-voice. There is no legacy satellite selector or compatibility state.
+satellite on TCP 6053. Selecting `home-assistant` enables it; selecting `off`
+disables it, which leaves the device without a voice assistant. A device with
+no saved mode, or with the `local` or `custom` mode of an older build, starts
+in `home-assistant`.
 
 On Linux, activation is a bounded tracked restart job without blocking normal
 APIs. The accepted response is `202` with `restart.state: "pending"`; a second
@@ -1097,182 +1085,6 @@ Only `http://` or `https://` addresses (optional port and path, at most 199
 bytes, no spaces, quotes or markup characters) are accepted; anything else
 returns HTTP 400 and leaves the saved address unchanged. Saving the address
 does not restart the voice pipeline.
-
-#### GET /api/v1/assistant
-
-Returns assistant configuration, ChatGPT device-login state, pipeline
-connectivity, local STT timing, and first-audio latency telemetry. The
-returned configuration includes `clock_format`, the format used when the time
-is spoken aloud, and `stop_without_wake` (see below). `stop_listening` is true
-while a wake-free stop window is open; `stop_windows` and `stops_heard` count
-the windows opened and the stops acted on since agentd started. The latency measurement is from the estimated end of speech to
-the first PCM submitted to the announcement bus; the current target is 3000 ms.
-
-#### GET /api/v1/live
-
-Returns the runtime status of `libreecho-lived`, including whether GPT-Live is
-armed, the WebSocket transport metrics, current session state, and bounded audio
-counters. The nested `session.delegation_failures` counts local tool dispatch
-failures; `session.delegation_delivery_failures` separately counts failed result
-deliveries (saturating at UINT64_MAX). A delivery failure closes the transport
-with `last_end: "transport_error"`, rather than reporting `speaking`. Cached
-results survive transport close for same-conversation replay, but a new wake
-starts a new delegation-id scope. The mode is runtime state and is not persisted
-across daemon restarts.
-If the daemon is not installed or running, the endpoint returns HTTP 503.
-
-#### PUT /api/v1/live
-
-Arms or disarms GPT-Live:
-
-```json
-{ "enabled": true }
-```
-
-Arming permits the local wake-word path to start a full-duplex ChatGPT
-subscription conversation. Idle microphone audio is not transmitted; post-AEC
-audio leaves the device only during an active conversation. The request requires
-`X-LibreEcho-CSRF`. Disabling stops an active GPT-Live conversation.
-
-#### GET /api/v1/assistant/history
-
-> **Changed in 0.14.** This route now returns the canonical voice-turn history
-> collection (`voice_history`), not the legacy latency shape. See
-> "Feature-batch additions (0.14)" for `{id}`, `DELETE` and the preserved
-> latency alias at `GET /api/v1/assistant/latency`.
-
-Returns the canonical private voice-turn ring from `agentd`: at most `capacity`
-(10) newest records with `history_generation`, `count`, `preview_chars` and
-per-turn `id`, `timestamp`, `status`, `transcript_preview`, `response_preview`,
-truncation flags, stored lengths, timings and a fixed `error` reason. Transcripts
-and replies are RAM only. The JSON below is the **legacy latency shape**, still
-served unchanged at `GET /api/v1/assistant/latency`:
-
-```json
-{
-  "history_generation": 7,
-  "turns": [
-    {
-      "at_ms": 1724457600123,
-      "stt_audio_ms": 1200,
-      "stt_processing_ms": 2800,
-      "stt_total_ms": 4000,
-      "first_text_ms": 2500,
-      "first_announce_ms": 3000,
-      "first_pcm_ms": 3100,
-      "follow_up": false
-    }
-  ]
-}
-```
-
-The ring retains up to 12 newest turns and is persisted by `agentd`, so records
-are restored after that daemon restarts. `history_generation` is persisted on
-the device and increments on every device-wide clear; clients must discard
-cached rows when the generation changes, but may preserve them when an empty
-response has the same generation. Clients should keep their last non-empty
-cached result when a successful response contains no turns. `at_ms` is Unix
-epoch milliseconds; latency fields are device-local durations. Other verbs
-return 405.
-
-#### POST /api/v1/assistant/history/clear
-
-Clears the device-side history ring. This is a state-changing request and
-requires `X-LibreEcho-CSRF`; the response is an empty success object. The
-browser clears its cache only after this device operation succeeds.
-
-#### PUT /api/v1/assistant
-
-Updates the provider-neutral assistant configuration:
-
-```json
-{
-  "enabled": true,
-  "provider": "openai-codex",
-  "model": "gpt-5.4",
-  "clock_format": "12",
-  "stop_without_wake": false,
-  "prompt": "Reply in concise, natural spoken English without markdown."
-}
-```
-
-The prompt is sent as the response provider's instruction text. Keep it
-voice-safe: concise prose, no markdown, URLs, citations, emoji, or claims that
-an external action succeeded without tool confirmation.
-
-`clock_format` selects how the assistant says times aloud, for both providers:
-`"12"` reads "1:57 PM" and `"24"` reads "13:57". The default is `"12"`; a
-device that has never stored a choice receives it, while an explicit `"12"` or
-`"24"` is kept. Any other value is rejected with HTTP 400 and the previous
-configuration is left unchanged.
-
-`stop_without_wake` (boolean, default `false`) lets a bare "stop" end a ringing
-timer or alarm, or a reply that is playing, without the wake word first. Only
-while one of those is sounding, agentd keeps short wake-free recognition windows
-open on the on-device recogniser (sttd's Zipformer). A window's transcript is
-never a turn: unless the whole utterance is one of the local stop phrases
-("stop", "stop the timer", "quiet", "dismiss the alarm", ...) it is dropped
-without being logged, kept or sent anywhere. A heard stop dismisses every
-ringing timer and alarm and cancels the reply; music and pending timers are left
-alone, as the wake-word stop does while something rings. It appears in the voice
-history as a completed turn. With a Wyoming (`custom` pipeline) recogniser no
-window is ever opened, because that would carry room audio to another machine;
-in Home Assistant mode agentd is not running and the wake word is still needed.
-The listening ring does not light for a stop window. A non-boolean value is
-rejected with HTTP 400.
-
-`home_location`, `latitude` and `longitude` place the device for weather and
-local answers: the place name is what the assistant says back, the coordinates
-are what the providers query. A field that is omitted keeps its stored value, and
-a coordinate cannot be blanked through this endpoint at all — an empty or
-malformed value is rejected with HTTP 400, so a place has to be replaced rather
-than cleared.
-
-`weather_provider` selects where that reading comes from:
-
-| Value | Source |
-|---|---|
-| `"open-meteo"` | Open-Meteo best-match model (the default) |
-| `"ukmo"` | UK Met Office UKMO models served through Open-Meteo — keyless, and the blend falls back to the global UKMO model outside the UK domain of the 2 km model |
-| `"met-no"` | MET Norway, compact forecast |
-| `"off"` | no weather lookup; the assistant declines weather questions |
-
-Any other value is rejected with HTTP 400 and the previous configuration is
-left unchanged. All four sources are keyless: no account, API key or
-attribution-bearing credential is stored on the device.
-
-#### POST /api/v1/assistant/auth/start
-
-Starts ChatGPT subscription device login. The response contains a
-`verification_url` and `user_code`; no account password or API key is entered
-on LibreEcho.
-
-#### POST /api/v1/assistant/auth/poll
-
-Checks whether device login has completed. Respect the `auth_state` and
-server-derived polling interval exposed by assistant status. Successful OAuth
-credentials are written with mode `0600` below
-`/data/libreecho/secrets/` and are excluded from configuration exports,
-diagnostics, image builds, and logs.
-
-#### POST /api/v1/assistant/logout
-
-Deletes the persistent ChatGPT OAuth credentials from the device.
-
-#### POST /api/v1/assistant/respond
-
-Streams a text request through the configured provider and speaks response
-segments as soon as a voice-safe boundary is available:
-
-```json
-{
-  "text": "What is the weather likely to be like today?"
-}
-```
-
-This endpoint is primarily a setup and diagnostics path. Normal operation is:
-wake event, continuous post-AEC audio, local streaming STT, streamed response
-text, warm local TTS, then `audiod` announcement playback.
 
 #### POST /api/v1/audio/noise
 
@@ -1758,7 +1570,7 @@ or applied:
 
 | Group | Keys |
 |---|---|
-| `voice` | `wake_word`, `wake_sensitivity`, `stt_max_utterance_ms`, `stt_end_silence_ms`, `stt_vad_floor_rms` |
+| `voice` | `wake_word`, `wake_sensitivity` |
 | `audio` | `volume`, `microphone_gain`, `eq_preset`, `eq_bass`, `eq_low_mid`, `eq_high_mid`, `eq_treble`, `boost_db` |
 | `ha` | `home_assistant_url` (sent only when this device has one set) |
 | `led` | `led_brightness`, `led_visualizer_enabled`, `button_action_brightness`, `button_mute_brightness` |
@@ -2716,10 +2528,8 @@ therefore displays the adapter-reported word read-only and saves sensitivity
 only. Owner-staged models are managed by the endpoints below; training is not
 part of this API.
 
-Custom voice mode selects STT/TTS engines, not another wake model. Home
-Assistant can select or disable the installed Alexa model through the ESPHome
-native API; its `esphome_active_wake_word` setting is separate from saved
-Local/Custom preferences. The web page reports the wake adapter, not that HA
+Home Assistant can select or disable the installed Alexa model through the
+ESPHome native API with its `esphome_active_wake_word` setting. The web page reports the wake adapter, not that HA
 selection or proof that voice capture is active. Existing settings are not
 migrated or rewritten by viewing the page or saving sensitivity.
 
@@ -3107,6 +2917,10 @@ a compatibility alias for `local`.
 Remote mode without a valid HTTPS destination is rejected with `400`. All
 mutations persist atomically using the existing `0600` configuration store.
 
+`local_only: true` means no microphone audio leaves the device. It is accepted
+only while the Home Assistant integration is off and is rejected with `409`
+while it is on; turning the integration on clears it.
+
 ### Integrations
 
 #### GET /api/v1/voice/clips
@@ -3140,32 +2954,6 @@ not exist.
 
 Deletes every saved clip. Requires `X-LibreEcho-CSRF`. Returns
 `{"removed": N}`.
-
-#### GET /api/v1/spotify
-
-Returns the current Spotify Connect status. This endpoint is read-only; `HEAD`
-and other unsupported methods return `405`.
-
-**Response:**
-```json
-{
-  "ok": true,
-  "data": {
-    "installed": true,
-    "enabled": false,
-    "playing": false,
-    "device_name": "LibreEcho (mock)",
-    "status": "stopped"
-  },
-  "error": null
-}
-```
-
-`installed` reports whether the Spotify Connect daemon is present in the image;
-it is separate from `enabled`. `status` is `unavailable` when the daemon is not
-installed, `stopped` when installed but disabled, `ready` when enabled, and
-`playing` during playback. `device_name` is the name shown by Spotify and is
-JSON-escaped, including when it contains quotes or backslashes.
 
 #### GET /api/v1/sendspin
 
@@ -3267,12 +3055,11 @@ and the CSRF header.
 Update integration toggles. The `rest` integration is the canonical LAN REST API access control: its `enabled` value mirrors the effective LAN API state, and its `forced` value is true when development binding keeps access enabled regardless of persisted `api_lan`.
 
 The `home-assistant` toggle also selects the active voice pipeline. Enabling it
-persists `home-assistant` mode, records the previous pipeline so a later disable
-restores it, and clears local-only processing in the same transition (microphone
-audio leaves the device). Disabling it persists and restores the saved pipeline,
-or `local` when none was recorded. Home Assistant mode stops the local
-assistant and speech-to-text daemons but keeps the text-to-speech daemon
-running, because reminders and the `announce` device action speak through it.
+persists `home-assistant` mode and clears local-only processing in the same
+transition (microphone audio leaves the device). Disabling it persists the
+`off` mode, which stops the ESPHome satellite. The text-to-speech daemon keeps
+running in both modes, because timers, alarms and the `announce` device action
+speak through it.
 
 Because the pipeline transition restarts daemons, the response is asynchronous
 on the Linux backend:
@@ -3520,16 +3307,6 @@ recovery routes included) bypasses the management auth/CSRF gate.
   Opus): refused with `415` unless `radiod` reports the decoder, checked before
   the file is opened so an unknown capability fails closed; the
   `playable_formats` hint is not the enforcement. Path confinement unchanged.
-
-### Voice history
-- `GET /api/v1/assistant/history` -> `voice_history` collection (capacity 10,
-  `history_generation`, bounded previews).
-- `GET /api/v1/assistant/history/{id}` -> `voice_history_entry` (bounded full
-  transcript/response); a non-numeric or unknown id is `404`.
-- `DELETE /api/v1/assistant/history` -> `voice_history_clear` (requires CSRF).
-- `POST /api/v1/assistant/history/clear` -> `history_clear` (clears both rings).
-- `GET /api/v1/assistant/latency` -> the unchanged legacy latency history
-  (twelve timing-only records) the Simulation page depends on.
 
 ### Network / recovery
 - `GET /api/v1/network` — adds `mode` and a `recovery` object matching `networkd`

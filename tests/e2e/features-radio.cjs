@@ -52,6 +52,9 @@ async function openRadioPanel(page) {
   return panel;
 }
 
+const INTEGRATION_CARDS = ['Voice Assistants', 'Home Assistant', 'Local REST API',
+  'Bluetooth audio', 'Sendspin (Music Assistant)', 'Internet radio'];
+
 async function main() {
   const browser = await chromium.launch();
   const context = await browser.newContext({ baseURL });
@@ -252,6 +255,12 @@ async function main() {
   await page.locator('#save-radio').click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('1 station saved'), null, { timeout: 5000 });
   await page.waitForFunction(() => document.querySelectorAll('.radio-row').length === 1, null, { timeout: 5000 });
+  /* The save re-renders the page: the old panel is dropped before the new
+     one is appended, so a count taken in between reads 0. Wait for the
+     render to settle, then require exactly one panel, never two. */
+  await page.waitForFunction(() => document.querySelectorAll('.radio-stations').length >= 1
+    && document.querySelectorAll('.radio-row').length === 1, null, { timeout: 5000 });
+  await page.waitForTimeout(400);
   assert.equal(await page.locator('.radio-stations').count(), 1, 'exactly one radio panel after a re-render');
   pass('radio: panel is present exactly once after integrationsPage re-renders');
 
@@ -272,7 +281,7 @@ async function main() {
       output: { rate_hz: 48000, channels: 2, format: 'pcm_s16_le',
         mixer_volume_range: '0-175, unity at 127',
         buses: ['media', 'system', 'announcement', 'alarm'] },
-      streaming: { decoders: [], available: ['airplay2', 'bluetooth-a2dp'],
+      streaming: { decoders: [], available: ['sendspin', 'bluetooth-a2dp'],
         note: 'no compressed-audio decoder on this image' }
     }
   };
@@ -289,11 +298,11 @@ async function main() {
                           '16 kHz', '9 raw channels', '7 microphones', '2 transport',
                           'pcm_s24_3le', '16 valid bits', '80 Hz', '4.0x', '-65.3 dBFS', 'up to 0.2 %',
                           '48 kHz', 'pcm_s16_le', '0-175, unity at 127', 'media, system, announcement, alarm',
-                          'AirPlay 2, Bluetooth A2DP', 'None on this image']) {
+                          'Sendspin, Bluetooth A2DP', 'None on this image']) {
     assert.ok(hwText.includes(expected), `hardware card is missing ${JSON.stringify(expected)}`);
   }
   assert.match(hwText, /no compressed-audio decoder, so the device cannot play a stream URL by itself/);
-  assert.match(hwText, /already decoded, over AirPlay 2 and Bluetooth A2DP/);
+  assert.match(hwText, /already decoded, over Sendspin and Bluetooth A2DP/);
   assert.doesNotMatch(hwText, /undefined|\[object/);
   pass('device: hardware and audio capability card renders every reported field');
 
@@ -318,50 +327,21 @@ async function main() {
   pass('device: a partial audio object renders only the fields that are present');
   await page.unroute('**/api/v1/device');
 
-  // ---- Home location card -------------------------------------------------
-  await page.route('**/api/v1/assistant', async route => {
-    if (route.request().method() !== 'GET') return route.fallback();
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data: {
-      enabled: false, provider: 'openai-codex', provider_name: 'ChatGPT', model: 'gpt-5.4', prompt: 'Reply briefly.',
-      authenticated: false, auth_state: 'idle', weather_provider: 'open-meteo',
-      home_location: 'Austin, Texas', latitude: '30.2672', longitude: '-97.7431' }, error: null }) });
-  });
+  // ---- Removed assistant panels ------------------------------------------
+  /* The on-device assistant, its providers and the home location card are
+     gone: the page must not render them, nor ask the daemon for them. */
+  const assistantRequests = [];
+  page.on('request', request => { if (/\/api\/v1\/(assistant|live)(\/|$|\?)/.test(request.url())) assistantRequests.push(request.url()); });
   await page.goto('/integrations');
   await waitForPage(page, 'Integrations');
-  const home = page.locator('.weather-provider');
-  await home.waitFor({ timeout: 5000 });
-  assert.equal(await home.count(), 1, 'exactly one home-location card');
-  assert.match(await home.locator('summary h3').innerText(), /Home location & weather/);
-  /* Non-auth panels remain collapsed. The signed-out ChatGPT panel is the
-     exception: account setup must be reachable before activation (#272).
-     GPT-Live is deferred from 0.14 and its panel is not rendered. */
-  assert.equal(await home.evaluate(el => el.open), false, 'the card starts collapsed');
-  const providerPanels = page.locator('.assistant-provider');
-  assert.equal(await providerPanels.count(), 2, 'Local LLM and ChatGPT provider panels render; deferred GPT-Live is hidden');
-  assert.deepEqual(await providerPanels.evaluateAll(els => els.map(el => el.open)), [false, true], 'only the signed-out ChatGPT account panel starts open');
-  assert.equal(await page.locator('#assistant-auth-start').isVisible(), true, 'Connect is visible before activation');
-  assert.equal(await page.locator('#use-device-provider').isDisabled(), true, 'ChatGPT cannot enable while signed out');
-  assert.equal(await page.locator('#use-live-provider').count(), 0, 'deferred GPT-Live toggle is not rendered');
-  assert.equal(await page.locator('#use-local-provider').isDisabled(), false, 'Local LLM is independent of ChatGPT sign-in');
-  await home.locator('summary').click();
-  assert.match(await home.innerText(), /Home address or place/);
-  assert.match(await home.innerText(), /weather, local time and, in future, directions/);
-  assert.equal(await page.locator('#wx-location').inputValue(), 'Austin, Texas');
-  assert.equal(await page.locator('#wx-lat').inputValue(), '30.2672');
-  assert.equal(await page.locator('#wx-lon').inputValue(), '-97.7431');
-  assert.equal(await page.locator('#save-wx').isDisabled(), true);
-  await page.locator('#wx-location').fill('Round Rock, Texas');
-  /* A place edit makes the existing coordinates stale: Save stays shut until
-     the new place is looked up or both coordinates are entered explicitly. */
-  assert.equal(await page.locator('#save-wx').isDisabled(), true);
-  assert.match(await page.locator('#wx-lookup-note').innerText(), /look it up again/i);
-  assert.deepEqual(
-    await page.$$eval('.integration-grid > *', els => els.map(e => (e.querySelector('h3') || {}).textContent)),
-    ['Voice Assistants', 'Home location & weather', 'Home Assistant', 'Local REST API',
-     'Bluetooth audio', 'AirPlay 2', 'Spotify Connect', 'Sendspin (Music Assistant)', 'Internet radio'],
-    'the home location card sits directly under Voice Assistants, not buried at the bottom'
-  );
-  pass('home location: retitled, expanded, labelled as an address, prefilled and dirty-tracked');
+  await page.locator('.integration-grid').waitFor({ timeout: 5000 });
+  for (const selector of ['.weather-provider', '.assistant-provider', '#assistant-auth-start',
+    '#use-device-provider', '#use-live-provider', '#use-local-provider', '#wx-location'])
+    assert.equal(await page.locator(selector).count(), 0, selector + ' is not rendered');
+  const cards = await page.$$eval('.integration-grid > *', els => els.map(e => (e.querySelector('h3') || {}).textContent));
+  assert.deepEqual(cards, INTEGRATION_CARDS, 'only the kept integrations render');
+  assert.deepEqual(assistantRequests, [], 'the page never requests the removed assistant endpoints');
+  pass('integrations: assistant, provider and home location panels are gone');
 
   await page.route('**/api/v1/light', route => route.fulfill({
     status: 200,

@@ -85,7 +85,7 @@
           <label class="range-label"><span>Initial volume <output id="volume-output">64%</output></span><input id="setup-volume" type="range" min="0" max="100" value="64"></label>
           <label><span>Wake word</span><select id="setup-wake"><option>Alexa</option></select><small>This image currently includes the Alexa wake model.</small></label>
           <label class="range-label"><span>Wake-word sensitivity <output id="sensitivity-output">68%</output></span><input id="setup-sensitivity" type="range" min="0" max="100" value="68"></label>
-          <label><span>Time zone</span><select id="setup-timezone"></select><small>Taken from this browser; used for night mode and the spoken clock. You can change it, or let Home Assistant set it, in Device settings.</small></label>
+          <label><span>Time zone</span><select id="setup-timezone"></select><small>Taken from this browser; used for night mode, alarms and timers. You can change it, or let Home Assistant set it, in Device settings.</small></label>
         </div>
       </section>
 
@@ -95,7 +95,7 @@
         <p class="lead">Your voice, your home and your settings stay on this device. Everything below can be changed later on the Privacy page.</p>
         <div class="privacy-note" id="setup-active-ping"><strong>Weekly active-device count</strong><span>Once a week LibreEcho sends one anonymous ping to stats.libreecho.org, purely to count how many devices are running and on which version. It contains only the hardware model, LibreEcho version, update channel (and build on development builds) and the week, month and year. There is no device ID, serial number, MAC address, or anything about you or your home. LibreEcho does not store your IP address; Cloudflare processes the request to deliver it. You can switch it off on the Privacy page, which also shows the exact contents.</span></div>
         <div class="choice-list">
-          <label><span><strong>Local processing only</strong><small>Keep supported speech and automation processing on this device.</small></span><input id="setup-local" type="checkbox" checked><i></i></label>
+          <label><span><strong>Local processing only</strong><small>Keep all microphone audio on this device. This turns off the Home Assistant voice assistant; leave it off to use voice with Home Assistant.</small></span><input id="setup-local" type="checkbox"><i></i></label>
           <label><span><strong>Future health and usage reports</strong><small>Not available in this release: nothing is sent, on or off. This only records whether a future release that adds anonymous reliability and feature-use totals may send them. Never audio, transcripts, Wi-Fi names or device identifiers. You can change this later.</small></span><input id="setup-telemetry" type="checkbox" checked><i></i></label>
           <label><span><strong>Future crash reports</strong><small>Not available in this release: nothing is sent, on or off. This only records whether a future release that adds anonymous crash signatures may send them. You can change this later.</small></span><input id="setup-crash-reports" type="checkbox" checked><i></i></label>
         </div>
@@ -119,7 +119,7 @@
           <a id="lan-link" class="device-address primary-address" href="/">LAN address will appear after the device joins Wi-Fi</a>
           <a id="mdns-link" class="device-address" href="/">mDNS address will appear after setup</a>
         </div>
-        <p id="mdns-warning" class="notice unsupported">The .local name is an mDNS alternative. It depends on AirPlay 2/Avahi being enabled on LibreEcho and supported by your client; the LAN IP above remains the reliable link when mDNS is disabled or unavailable.</p>
+        <p id="mdns-warning" class="notice unsupported">The .local name is an mDNS alternative. It needs a client that supports mDNS; the LAN IP above remains the reliable link.</p>
       </section>
 
       <section class="setup-page" id="recovery-login">
@@ -155,6 +155,6 @@
       </footer>
     </section>
   </main>
-  <script src="/js/setup.js?rev=2"></script>
+  <script src="/js/setup.js?rev=4"></script>
 </body>
 </html>

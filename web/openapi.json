@@ -43,9 +43,6 @@
    "name": "Privacy"
   },
   {
-   "name": "Assistant"
-  },
-  {
    "name": "Integrations"
   },
   {
@@ -68,407 +65,6 @@
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
-     }
-    }
-   }
-  },
-  "/assistant": {
-   "get": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Read voice-assistant state and latency telemetry",
-    "description": "Reports subscription authentication, wake/STT stream health, measured speech-end-to-first-PCM latency, the configured spoken time format, and stop-without-the-wake-word state (stop_without_wake, stop_listening, stop_windows, stops_heard).",
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   },
-   "put": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Configure the wake-to-reply assistant",
-    "description": "Configures ChatGPT or an OpenAI-compatible local endpoint, model, voice-safe instruction prompt, the spoken time format, and whether wake-to-reply is enabled. API keys are write-only and never returned.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "requestBody": {
-     "required": true,
-     "content": {
-      "application/json": {
-       "schema": {
-        "type": "object",
-        "properties": {
-         "enabled": {
-          "type": "boolean"
-         },
-         "provider": {
-          "type": "string",
-          "enum": [
-           "openai-codex",
-           "openai-compatible"
-          ]
-         },
-         "base_url": {
-          "type": "string",
-          "format": "uri",
-          "description": "Configured OpenAI-compatible endpoint, usually ending in /v1"
-         },
-         "api_key": {
-          "type": "string",
-          "writeOnly": true
-         },
-         "model": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 95
-         },
-         "clock_format": {
-          "type": "string",
-          "enum": [
-           "12",
-           "24"
-          ],
-          "default": "12",
-          "description": "Spoken time format: \"12\" reads times as 1:57 PM, \"24\" as 13:57. Applies to ChatGPT and OpenAI-compatible providers."
-         },
-         "stop_without_wake": {
-          "type": "boolean",
-          "default": false,
-          "description": "While a timer or alarm rings or a reply is playing, a bare \"stop\" (no wake word) ends it. Recognised on the device only; never used with a Wyoming speech server. Off by default."
-         },
-         "prompt": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 2047
-         },
-         "home_location": {
-          "type": "string",
-          "maxLength": 95,
-          "description": "Place name the assistant says back. Not used for lookups; the coordinates are."
-         },
-         "latitude": {
-          "type": "string",
-          "maxLength": 15,
-          "description": "Signed decimal latitude. Omit the field to keep the stored coordinate; an empty or malformed value is rejected with HTTP 400 rather than clearing it."
-         },
-         "longitude": {
-          "type": "string",
-          "maxLength": 15,
-          "description": "Signed decimal longitude. Omit the field to keep the stored coordinate; an empty or malformed value is rejected with HTTP 400 rather than clearing it."
-         },
-         "weather_provider": {
-          "type": "string",
-          "enum": [
-           "open-meteo",
-           "ukmo",
-           "met-no",
-           "off"
-          ],
-          "description": "Weather source for the location: open-meteo (default best-match model), ukmo (UK Met Office UKMO models served through Open-Meteo, keyless), met-no (MET Norway), or off."
-         }
-        }
-       }
-      }
-     }
-    },
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "400": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/live": {
-   "get": {
-    "tags": ["Assistant"],
-    "summary": "Read GPT-Live runtime state",
-    "description": "Returns the live GPT-Live daemon status, including whether the mode is armed, transport metrics, session state, and bounded output counters. session.delegation_failures counts local dispatch failures; session.delegation_delivery_failures separately counts failed result deliveries (saturating at UINT64_MAX). Delivery failure closes the transport with last_end transport_error rather than reporting speaking. Cached results survive close for same-conversation replay; a new wake resets the delegation-id scope. This is runtime state and is not persisted across daemon restarts.",
-    "responses": {
-     "200": {"$ref": "#/components/responses/Success"},
-     "503": {"$ref": "#/components/responses/Error"}
-    }
-   },
-   "put": {
-    "tags": ["Assistant"],
-    "summary": "Arm or disarm GPT-Live",
-    "description": "Arms or disarms the GPT-Live daemon. Arming allows the local wake-word path to start a full-duplex subscription conversation; idle microphone audio is not sent. The request requires X-LibreEcho-CSRF.",
-    "parameters": [{"$ref": "#/components/parameters/Csrf"}],
-    "requestBody": {
-     "required": true,
-     "content": {
-      "application/json": {
-       "schema": {
-        "type": "object",
-        "required": ["enabled"],
-        "properties": {"enabled": {"type": "boolean"}}
-       }
-      }
-     }
-    },
-    "responses": {
-     "200": {"$ref": "#/components/responses/Success"},
-     "400": {"$ref": "#/components/responses/Error"},
-     "503": {"$ref": "#/components/responses/Error"}
-    }
-   }
-  },
-  "/assistant/history": {
-   "get": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Read the bounded voice-turn history collection (voice_history)",
-    "description": "Returns the canonical private voice-turn ring from agentd: at most capacity (10) newest records with history_generation, count and preview_chars, and per-turn id, timestamp, status, transcript_preview, response_preview, truncation flags, stored lengths, timings and a fixed error reason. Transcripts and replies are RAM-only; text is cut on UTF-8 codepoint boundaries. Full text comes from GET /assistant/history/{id}. Clients discard cached rows when history_generation changes.",
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   },
-   "delete": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Clear the canonical voice-turn ring (voice_history_clear)",
-    "description": "Scrubs the canonical RAM ring immediately and bumps history_generation. Requires the CSRF token.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/history/{id}": {
-   "get": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Read one full voice-turn record (voice_history_entry)",
-    "description": "Returns the bounded full transcript and response for one record id from GET /assistant/history. The id must be a positive decimal integer; a non-numeric id or an unknown id is 404. Text is bounded and codepoint-safe and the serialized error reason is always a fixed status reason, never provider text.",
-    "parameters": [
-     {
-      "name": "id",
-      "in": "path",
-      "required": true,
-      "schema": {
-       "type": "integer",
-       "minimum": 1
-      }
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "404": {
-      "$ref": "#/components/responses/Error"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "502": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/latency": {
-   "get": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Read the legacy latency history (unchanged shape, Simulation page)",
-    "description": "Preserved alias for the twelve-record device-measured latency history the Simulation page depends on. Its old shape is kept: history_generation plus timing-only turns (at_ms, first_pcm_ms, and related timings). This legacy timing ring is persisted by agentd and restored after restart; the canonical GET /assistant/history ring is RAM-only. New UI should use GET /assistant/history.",
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/history/clear": {
-   "post": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Clear device-side voice turn history",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/auth/poll": {
-   "post": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Check ChatGPT device-login completion",
-    "description": "Polls at the server-provided interval and stores successful OAuth credentials in the device's private persistent secret store.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "502": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/auth/start": {
-   "post": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Start ChatGPT subscription device login",
-    "description": "Returns a verification URL and user code. LibreEcho does not request an OpenAI API key.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "502": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/logout": {
-   "post": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Disconnect the ChatGPT subscription",
-    "description": "Deletes the locally stored OAuth credentials and disables authenticated requests until device login is completed again.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "502": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/respond": {
-   "post": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Stream a text request into spoken playback",
-    "description": "Sends text through the configured subscription provider, segments streamed response text at voice-safe boundaries, and queues it on the local announcement bus.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "requestBody": {
-     "required": true,
-     "content": {
-      "application/json": {
-       "schema": {
-        "type": "object",
-        "required": [
-         "text"
-        ],
-        "properties": {
-         "text": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4095
-         }
-        }
-       }
-      }
-     }
-    },
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "400": {
-      "$ref": "#/components/responses/Error"
-     },
-     "502": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
      }
     }
    }
@@ -2679,26 +2275,6 @@
     }
    }
   },
-  "/spotify": {
-   "get": {
-    "tags": [
-     "Integrations"
-    ],
-    "summary": "Read Spotify Connect status",
-    "description": "Returns whether the Spotify Connect daemon is installed in the image, whether it is enabled, whether it is playing, the device name shown in Spotify, and its current status. The device name is escaped as JSON and may contain quotes or backslashes. This endpoint is read-only; unsupported methods, including HEAD, receive 405.",
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "501": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
   "/sendspin": {
    "get": {
     "tags": [
@@ -3049,7 +2625,7 @@
      "Integrations"
     ],
     "summary": "Enable or disable an integration",
-    "description": "The home-assistant integration bit 1 selects only ESPHome native API on TCP 6053. Enabling saves the previous Local/Custom selection; disabling restores it (Local when none was saved). Local/Custom engine settings are preserved. Linux activation may return 202/pending; concurrent voice changes receive 409. Failures roll back persisted voice intent and the previous service graph; missing esphomed returns 501. HA clears local_only because microphone audio leaves the device after wake.",
+    "description": "The home-assistant integration bit 1 selects only ESPHome native API on TCP 6053. Enabling selects the home-assistant voice mode; disabling selects off. Linux activation may return 202/pending; concurrent voice changes receive 409. Failures roll back persisted voice intent and the previous service graph; missing esphomed returns 501. HA clears local_only because microphone audio leaves the device after wake.",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -5018,11 +4594,11 @@
     "tags": [
      "Assistant"
     ],
-    "summary": "Read speech pipeline configuration and endpoint health",
-    "description": "Reports Local/Custom speech engines and saved Wyoming Whisper/Piper endpoints. Home Assistant uses only ESPHome native API on TCP 6053; ready and connected come from the live esphomed status file, not listening-port inference. Custom endpoints are not probed in HA mode. restart.state is ready, pending, or failed; restart.error reports transition or rollback failure.",
+    "summary": "Read voice pipeline state",
+    "description": "Home Assistant is the only voice pipeline; mode is home-assistant or off. Home Assistant uses the ESPHome native API on TCP 6053; ready and connected come from the live esphomed status file, not listening-port inference. restart.state is ready, pending, or failed; restart.error reports transition or rollback failure.",
     "responses": {
      "200": {
-      "description": "Speech pipeline and persisted listening settings",
+      "description": "Voice pipeline state and persisted listening settings",
       "content": {
        "application/json": {
         "schema": {
@@ -5037,8 +4613,8 @@
     "tags": [
      "Assistant"
     ],
-    "summary": "Configure and activate the speech pipeline",
-    "description": "Persists and applies Local, Custom, or Home Assistant mode. Custom Wyoming Whisper/Piper clients remain available. HA uses libreecho-esphomed on TCP 6053 and retains Local/Custom settings. Selecting HA records the prior Local/Custom mode; disabling the integration restores it. Linux activation returns 202/pending; concurrent voice changes receive 409. A failed transition restores prior persisted voice intent and the running service graph without reverting unrelated settings. Missing ESPHome daemon returns 501. All mutations require CSRF.",
+    "summary": "Turn the Home Assistant voice pipeline on or off",
+    "description": "Persists and applies home-assistant or off, and the noise suppression setting. home-assistant runs libreecho-esphomed on TCP 6053 and sets integration bit 1; off stops it and clears the bit. Linux activation returns 202/pending; concurrent voice changes receive 409. A failed transition restores prior persisted voice intent and the running service graph without reverting unrelated settings. Missing ESPHome daemon returns 501. All mutations require CSRF.",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -5050,52 +4626,17 @@
       "application/json": {
        "schema": {
         "type": "object",
-        "required": [
-         "mode"
-        ],
         "properties": {
          "mode": {
           "type": "string",
           "enum": [
-           "local",
-           "custom",
-           "home-assistant"
+           "home-assistant",
+           "off"
           ]
-         },
-         "stt_wyoming_uri": {
-          "type": "string",
-          "pattern": "^tcp://.+:[0-9]+$"
-         },
-         "stt_model": {
-          "type": "string",
-          "example": "whisper-small"
-         },
-         "tts_wyoming_uri": {
-          "type": "string",
-          "pattern": "^tcp://.+:[0-9]+$"
-         },
-         "tts_voice": {
-          "type": "string",
-          "example": "en_GB-alan-medium"
-         },
-         "max_utterance_ms": {
-          "type": "integer",
-          "minimum": 2000,
-          "maximum": 20000
-         },
-         "end_silence_ms": {
-          "type": "integer",
-          "minimum": 200,
-          "maximum": 3000
-         },
-         "vad_floor_rms": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 1024
          },
          "noise_suppression": {
           "type": "boolean",
-          "description": "Run the on-device noise suppressor on the speech sent to the assistant (Home Assistant or the local pipeline). Off by default; restarts the voice pipeline like the other listening fields."
+          "description": "Run the on-device noise suppressor on the speech sent to Home Assistant. Off by default; restarts the voice pipeline."
          }
         }
        }
@@ -6837,30 +6378,12 @@
    "ListeningSettings": {
     "type": "object",
     "required": [
-     "max_utterance_ms",
-     "end_silence_ms",
-     "vad_floor_rms",
      "noise_suppression"
     ],
     "properties": {
-     "max_utterance_ms": {
-      "type": "integer",
-      "minimum": 2000,
-      "maximum": 20000
-     },
-     "end_silence_ms": {
-      "type": "integer",
-      "minimum": 200,
-      "maximum": 3000
-     },
-     "vad_floor_rms": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 1024
-     },
      "noise_suppression": {
       "type": "boolean",
-      "description": "Steady-noise suppression on the speech sent to the assistant; false unless turned on."
+      "description": "Steady-noise suppression on the speech sent to Home Assistant; false unless turned on."
      }
     }
    },
@@ -6901,15 +6424,14 @@
        "mode": {
         "type": "string",
         "enum": [
-         "local",
-         "custom",
-         "home-assistant"
+         "home-assistant",
+         "off"
         ],
         "description": "Active voice pipeline."
        },
        "home_assistant": {
         "type": "object",
-        "description": "ESPHome daemon readiness and authenticated HA connection status. Gated by the live esphomed pidfile and bounded status JSON; both false outside HA mode. Dormant Custom endpoints are preserved and not probed.",
+        "description": "ESPHome daemon readiness and authenticated HA connection status. Gated by the live esphomed pidfile and bounded status JSON; both false while voice is off.",
         "properties": {
          "protocol": {
           "type": "string",
