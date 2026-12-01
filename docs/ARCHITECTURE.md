@@ -223,6 +223,8 @@ Each daemon owns one hardware domain and exposes it via the adapter protocol.
 | `speech_level` | `{level: 0-255, owner}` | Loudness of the reply for a running speech pattern; ignored for any other pattern or owner |
 | `set_speech_reactive` | `{enabled}` | Persistent preference, on by default |
 | `set_speech_style` | `{style: "glow"\|"bloom"\|"drift"}` | Persistent look of the speech pattern, `glow` by default |
+| `ring_direction` | `{deg: 0-359, owner}` or `{owner, clear:true}` | Where the talker is (clockwise from the front, viewed from above). Aims the owner's running pulse or speech pattern at that side, gliding and fading in; ends with the owner's pattern or `clear`. Answers `aimed:false` while `ring_aim` is off. esphomed sends it from micd's `beams` snapshot while listening only, so the device's own reply never moves it |
+| `set_ring_aim` | `{enabled}` | Persistent preference, on by default |
 
 **Hardware detection:**
 1. Try `/sys/class/leds/` (sysfs LED class)

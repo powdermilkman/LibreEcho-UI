@@ -119,6 +119,33 @@
 #define SPEECH_STYLE_DRIFT 2
 #define SPEECH_STYLE_COUNT 3
 #define SPEECH_DRIFT_TURN_S 5.0
+/*
+ * Pointing at the talker.  The voice owner (esphomed) sends the direction
+ * the speech came from, in degrees clockwise from the front viewed from
+ * above (micd's frame, docs/MICROPHONE_ARCHITECTURE.md).  While that owner's
+ * pulse or speech pattern holds the ring, the light gathers towards that
+ * side: the pulse and Glow brighten an arc there over a dimmer ring, Bloom
+ * opens from there instead of the front, and Drift sways about it instead of
+ * circling.  The aim glides to a new direction over AIM_GLIDE_S and fades in
+ * over AIM_FADE_S; it ends when the owner's pattern ends.
+ *
+ * Pixel 10.5 is the front (the two front-centre pixels were found on
+ * hardware).  Which way the index runs round the ring has not been checked
+ * on a device yet: RING_INDEX_CLOCKWISE flips it if the light points to the
+ * mirror side of the talker.
+ */
+#define RING_FRONT_PIXEL 10.5
+#define RING_PIXEL_STEP_DEG 30.0
+#ifndef RING_INDEX_CLOCKWISE
+#define RING_INDEX_CLOCKWISE 1
+#endif
+#define AIM_GLIDE_S 0.25
+#define AIM_FADE_S 0.30
+#define AIM_WIDTH_PX 3.0
+#define AIM_PULSE_BASE 0.25
+#define AIM_GLOW_BASE 0.45
+#define AIM_DRIFT_SWAY_PX 1.2
+#define AIM_DRIFT_SWAY_S 4.0
 
 /* Idle base ring modes (#110).  The indicator is the default: a resting
    device shows two dim green front-centre pixels, so "powered and listening for the
@@ -222,6 +249,8 @@ struct led_state {
        default.  Off leaves the turn's own pattern running instead. */
     int speech_reactive;
     int speech_style;
+    /* Point the voice ring at the talker; on by default. */
+    int ring_aim;
 };
 
 static const char *const speech_style_names[SPEECH_STYLE_COUNT] = {
@@ -314,6 +343,15 @@ struct daemon_context {
     double speech_level_at;
     double speech_rendered_at;
     double speech_from;
+    /* Aim at the talker: the owner it belongs to, the target and shown
+       positions in pixels (0..12, see RING_FRONT_PIXEL), and the fade. */
+    char aim_owner[32];
+    int aim_active;
+    unsigned int aim_deg;
+    double aim_target_px;
+    double aim_shown_px;
+    double aim_weight;
+    double aim_rendered_at;
     int visualizer_enabled;
     int visualizer_active;
     char visualizer_owner[32];
@@ -1792,6 +1830,7 @@ static void default_state(struct led_state *state)
     state->sleep_restore_on_boot = 0;
     state->speech_reactive = 1;
     state->speech_style = SPEECH_STYLE_GLOW;
+    state->ring_aim = 1;
 }
 
 static void read_colour(struct json_span object, struct colour *colour,
@@ -1922,6 +1961,8 @@ static void load_state(struct led_state *state)
             state->speech_reactive = (int)v;
         if (get_arg_unsigned(&r, "style", &v, SPEECH_STYLE_COUNT - 1U) == 0)
             state->speech_style = (int)v;
+        if (get_arg_unsigned(&r, "aim", &v, 1) == 0)
+            state->ring_aim = (int)v;
     }
 }
 
@@ -1961,7 +2002,7 @@ static int persist_state(const struct led_state *state)
         "\"idle\":{\"mode\":%d,\"policy\":%u,\"auto_off_minutes\":%d},"
         "\"sleep\":{\"mode\":%d,\"brightness\":%u,\"period_ms\":%u,"
         "\"timer_minutes\":%d,\"restore_on_boot\":%d},"
-        "\"speech\":{\"reactive\":%d,\"style\":%d},"
+        "\"speech\":{\"reactive\":%d,\"style\":%d,\"aim\":%d},"
         "\"profiles\":{",
         state->current.r, state->current.g, state->current.b,
         state->current.brightness, state->boot.r, state->boot.g, state->boot.b,
@@ -1971,7 +2012,8 @@ static int persist_state(const struct led_state *state)
         state->sleep_mode,
         state->sleep_brightness, state->sleep_period_ms,
         state->sleep_timer_minutes, state->sleep_restore_on_boot,
-        state->speech_reactive ? 1 : 0, state->speech_style);
+        state->speech_reactive ? 1 : 0, state->speech_style,
+        state->ring_aim ? 1 : 0);
     if (n < 0 || (size_t)n >= sizeof(text))
         return -1;
     for (i = 0; i < PROFILE_COUNT; i++) {
@@ -2899,6 +2941,11 @@ static void copy_pattern_owner(char *destination, const char *source)
 static void stop_pattern(struct daemon_context *ctx, const char *owner,
                          double now)
 {
+    /* The aim belongs to one turn: it ends with its owner's pattern. */
+    if (!owner || !owner[0] || !strcmp(owner, ctx->aim_owner)) {
+        ctx->aim_active = 0;
+        ctx->aim_weight = 0.0;
+    }
     if (!owner || !owner[0] || !strcmp(owner, "mute"))
         ctx->mute_pattern_active = 0;
     if (!ctx->pattern_active)
@@ -3046,64 +3093,143 @@ static void start_speech_pattern(struct daemon_context *ctx,
     ctx->speech_rendered_at = now;
 }
 
-/* Brightness fraction of pixel i for the shaped looks at envelope `env`. */
-static double speech_pixel(int style, size_t i, double env, double elapsed)
+/* A ring position in pixels, wrapped into [0, 12). */
+static double ring_wrap(double p)
 {
-    double distance, lobe;
+    while (p < 0.0) p += (double)RING_PIXELS;
+    while (p >= (double)RING_PIXELS) p -= (double)RING_PIXELS;
+    return p;
+}
+
+/* Shortest signed step from one ring position to another, -6..6 pixels. */
+static double ring_delta(double from, double to)
+{
+    double d = ring_wrap(to - from);
+    return d > (double)RING_PIXELS / 2.0 ? d - (double)RING_PIXELS : d;
+}
+
+static double ring_distance(double a, double b)
+{
+    double d = ring_delta(a, b);
+    return d < 0.0 ? -d : d;
+}
+
+/* Where a direction in degrees (0 front, clockwise from above) sits on the ring. */
+static double aim_position_px(unsigned int deg)
+{
+    double step = (double)deg / RING_PIXEL_STEP_DEG;
+    return ring_wrap(RING_FRONT_PIXEL + (RING_INDEX_CLOCKWISE ? step : -step));
+}
+
+/*
+ * Advance the aim to `now` and return how much of it to show (0..1): it
+ * applies only to the pattern of the owner that set it, and only while the
+ * setting is on.  The shown position glides along the shorter way round.
+ */
+static double aim_advance(struct daemon_context *ctx, double now)
+{
+    double dt = now - ctx->aim_rendered_at;
+    int on = ctx->state.ring_aim && ctx->aim_active && ctx->pattern_active &&
+             !strcmp(ctx->aim_owner, ctx->pattern_owner);
+
+    if (dt < 0.0) dt = 0.0;
+    if (dt > 0.2) dt = 0.2;
+    ctx->aim_rendered_at = now;
+    ctx->aim_shown_px = ring_wrap(ctx->aim_shown_px +
+        ring_delta(ctx->aim_shown_px, ctx->aim_target_px) * dt / (AIM_GLIDE_S + dt));
+    ctx->aim_weight += ((on ? 1.0 : 0.0) - ctx->aim_weight) * dt / (AIM_FADE_S + dt);
+    if (!on && ctx->aim_weight < 0.001)
+        ctx->aim_weight = 0.0;
+    return ctx->aim_weight;
+}
+
+/* 1 at the aim, easing to 0 AIM_WIDTH_PX pixels away. */
+static double aim_lobe(const struct daemon_context *ctx, size_t i)
+{
+    double x = 1.0 - ring_distance(ctx->aim_shown_px, (double)i) / AIM_WIDTH_PX;
+
+    if (x <= 0.0)
+        return 0.0;
+    return x * x * (3.0 - 2.0 * x);
+}
+
+/* A uniform level reshaped towards the aim: base..1 of `level`, faded by w. */
+static double aim_shape(const struct daemon_context *ctx, size_t i,
+                        double level, double base, double w)
+{
+    return level * ((1.0 - w) + w * (base + (1.0 - base) * aim_lobe(ctx, i)));
+}
+
+/* One colour, a brightness fraction per pixel.  The colour's own brightness
+   and the night cap bound the frame exactly as for a solid ring. */
+static void commit_fractions(struct daemon_context *ctx, const struct colour *c,
+                             const double f[RING_PIXELS])
+{
+    struct colour capped = night_capped(ctx, *c);
+    struct led_rgb logical[RING_PIXELS];
+    size_t i;
+
+    for (i = 0; i < RING_PIXELS; i++) {
+        double v = f[i] < 0.0 ? 0.0 : f[i] > 1.0 ? 1.0 : f[i];
+        logical[i] = (struct led_rgb){
+            (unsigned int)((double)capped.r * v + 0.5),
+            (unsigned int)((double)capped.g * v + 0.5),
+            (unsigned int)((double)capped.b * v + 0.5)};
+    }
+    output_commit_level(ctx, logical, (double)capped.brightness);
+}
+
+/* Brightness fraction of pixel i for the shaped looks at envelope `env`.
+   w is how far the look is turned towards the aim. */
+static double speech_pixel(const struct daemon_context *ctx, int style,
+                           size_t i, double env, double elapsed, double w)
+{
+    double distance, lobe, head;
 
     if (style == SPEECH_STYLE_BLOOM) {
-        /* Pixels away from the front centre: 0.5, 1.5, ... 5.5. */
+        /* Centred on the front (pixel 10.5), or on the talker when aimed. */
         double half = 1.2 + 4.3 * env, edge;
-        distance = (double)((i + 2U) % RING_PIXELS) - 0.5;
-        if (distance > (double)RING_PIXELS / 2.0)
-            distance = (double)RING_PIXELS - distance;
-        if (distance < 0.0)
-            distance = -distance;
+        double centre = ring_wrap(RING_FRONT_PIXEL +
+            w * ring_delta(RING_FRONT_PIXEL, ctx->aim_shown_px));
+        distance = ring_distance(centre, (double)i);
         edge = half - distance + 0.5;
         if (edge < 0.0) edge = 0.0;
         if (edge > 1.0) edge = 1.0;
         return (0.30 + 0.70 * env) * edge;
     }
-    /* Drift: distance round the ring from the circling head. */
+    /* Drift: the head circles the ring, or sways about the talker. */
     if (elapsed < 0.0)
         elapsed = 0.0;
-    distance = elapsed / SPEECH_DRIFT_TURN_S;
-    distance = (distance - (double)(unsigned long)distance) * (double)RING_PIXELS;
-    distance = (double)i - distance;
-    if (distance < 0.0)
-        distance = -distance;
-    if (distance > (double)RING_PIXELS / 2.0)
-        distance = (double)RING_PIXELS - distance;
+    head = elapsed / SPEECH_DRIFT_TURN_S;
+    head = (head - (double)(unsigned long)head) * (double)RING_PIXELS;
+    if (w > 0.0) {
+        double phase = elapsed / AIM_DRIFT_SWAY_S;
+        double sway = ctx->aim_shown_px + AIM_DRIFT_SWAY_PX *
+            sine_approx((phase - (double)(unsigned long)phase) * 6.28318530717958647692);
+        head = ring_wrap(head + w * ring_delta(head, sway));
+    }
+    distance = ring_distance(head, (double)i);
     lobe = 1.0 - distance / 3.2;
     if (lobe < 0.0)
         lobe = 0.0;
     return 0.14 + 0.20 * env + (0.18 + 0.62 * env) * lobe * lobe;
 }
 
-/* Bloom and Drift: one colour, a brightness per pixel.  The colour's own
-   brightness and the night cap bound the frame exactly as for a solid ring. */
+/* Bloom and Drift. */
 static void apply_speech_shape(struct daemon_context *ctx,
-                               const struct colour *c, double elapsed)
+                               const struct colour *c, double elapsed, double w)
 {
-    struct colour capped = night_capped(ctx, *c);
-    struct led_rgb logical[RING_PIXELS];
-    double blend = 1.0;
+    double f[RING_PIXELS], blend = 1.0;
     size_t i;
 
     if (elapsed >= 0.0 && elapsed < SPEECH_BLEND_S)
         blend = elapsed / SPEECH_BLEND_S;
     for (i = 0; i < RING_PIXELS; i++) {
-        double f = speech_pixel(ctx->state.speech_style, i, ctx->speech_env,
-                                elapsed);
-        f = ctx->speech_from + (f - ctx->speech_from) * blend;
-        if (f < 0.0) f = 0.0;
-        if (f > 1.0) f = 1.0;
-        logical[i] = (struct led_rgb){
-            (unsigned int)((double)capped.r * f + 0.5),
-            (unsigned int)((double)capped.g * f + 0.5),
-            (unsigned int)((double)capped.b * f + 0.5)};
+        double v = speech_pixel(ctx, ctx->state.speech_style, i,
+                                ctx->speech_env, elapsed, w);
+        f[i] = ctx->speech_from + (v - ctx->speech_from) * blend;
     }
-    output_commit_level(ctx, logical, (double)capped.brightness);
+    commit_fractions(ctx, c, f);
 }
 
 static void update_pattern(struct daemon_context *ctx, double now)
@@ -3113,14 +3239,24 @@ static void update_pattern(struct daemon_context *ctx, double now)
     int on = 1;
 
     if (ctx->pattern_kind == PATTERN_PULSE) {
+        double wave = pattern_pulse_wave(elapsed), w = aim_advance(ctx, now);
+
+        if (w > 0.0) {
+            double f[RING_PIXELS];
+            size_t i;
+
+            for (i = 0; i < RING_PIXELS; i++)
+                f[i] = aim_shape(ctx, i, wave, AIM_PULSE_BASE, w);
+            commit_fractions(ctx, &output, f);
+            return;
+        }
         hardware_apply_level(ctx, &output,
-                             (double)ctx->pattern_colour.brightness *
-                             pattern_pulse_wave(elapsed));
+                             (double)ctx->pattern_colour.brightness * wave);
         return;
     } else if (ctx->pattern_kind == PATTERN_SPEECH) {
         double dt = now - ctx->speech_rendered_at;
         double target = ctx->speech_target;
-        double shown;
+        double shown, w = aim_advance(ctx, now);
 
         if (now - ctx->speech_level_at > SPEECH_STALE_S)
             target = 0.0;
@@ -3131,13 +3267,22 @@ static void update_pattern(struct daemon_context *ctx, double now)
             ((target > ctx->speech_env ? SPEECH_ATTACK_S : SPEECH_RELEASE_S) + dt);
         ctx->speech_rendered_at = now;
         if (ctx->state.speech_style != SPEECH_STYLE_GLOW) {
-            apply_speech_shape(ctx, &output, elapsed);
+            apply_speech_shape(ctx, &output, elapsed, w);
             return;
         }
         shown = SPEECH_FLOOR + (1.0 - SPEECH_FLOOR) * ctx->speech_env;
         if (elapsed >= 0.0 && elapsed < SPEECH_BLEND_S)
             shown = ctx->speech_from +
                     (shown - ctx->speech_from) * elapsed / SPEECH_BLEND_S;
+        if (w > 0.0) {
+            double f[RING_PIXELS];
+            size_t i;
+
+            for (i = 0; i < RING_PIXELS; i++)
+                f[i] = aim_shape(ctx, i, shown, AIM_GLOW_BASE, w);
+            commit_fractions(ctx, &output, f);
+            return;
+        }
         hardware_apply_level(ctx, &output,
                              (double)ctx->pattern_colour.brightness * shown);
         return;
@@ -3163,6 +3308,20 @@ static void update_pattern(struct daemon_context *ctx, double now)
             return;
         }
         if (!on) output.brightness = 0;
+    } else if (ctx->pattern_kind == PATTERN_SOLID) {
+        /* A steady listening light (a follow-up turn) leans towards the
+           talker like the pulse; other owners' solids never carry an aim. */
+        double w = aim_advance(ctx, now);
+
+        if (w > 0.0) {
+            double f[RING_PIXELS];
+            size_t i;
+
+            for (i = 0; i < RING_PIXELS; i++)
+                f[i] = aim_shape(ctx, i, 1.0, AIM_PULSE_BASE, w);
+            commit_fractions(ctx, &output, f);
+            return;
+        }
     }
     hardware_apply(ctx, &output);
 }
@@ -3508,6 +3667,7 @@ static int status_json(const struct daemon_context *ctx, char *out,
         "\"visualizer_owner\":\"%s\","
         "\"visualizer_mood\":\"%s\","
         "\"speech_reactive\":%s,\"speech_style\":\"%s\","
+        "\"ring_aim\":%s,\"aim_deg\":%d,"
         "\"meter_active\":%s,\"meter_value\":%u,\"meter_owner\":\"%s\","
         "\"night\":{\"enabled\":%s,\"active\":%s,"
         "\"start_minute\":%d,\"end_minute\":%d},"
@@ -3542,6 +3702,8 @@ static int status_json(const struct daemon_context *ctx, char *out,
         speech_style_names[ctx->state.speech_style >= 0 &&
                            ctx->state.speech_style < SPEECH_STYLE_COUNT
                                ? ctx->state.speech_style : SPEECH_STYLE_GLOW],
+        ctx->state.ring_aim ? "true" : "false",
+        ctx->aim_active ? (int)ctx->aim_deg : -1,
         ctx->meter_active ? "true" : "false", ctx->meter_value,
         ctx->meter_owner,
         ctx->state.night_enabled ? "true" : "false",
@@ -3648,7 +3810,8 @@ static int handle_request(struct daemon_context *ctx, int fd,
        hold the ring awake.  Every other request is activity on receipt. */
     if (strcmp(request.command, "pattern") != 0 &&
         strcmp(request.command, "meter") != 0 &&
-        strcmp(request.command, "speech_level") != 0)
+        strcmp(request.command, "speech_level") != 0 &&
+        strcmp(request.command, "ring_direction") != 0)
         idle_note_activity(ctx, now);
 
     if (strcmp(request.command, "activity") == 0)
@@ -3718,6 +3881,66 @@ static int handle_request(struct daemon_context *ctx, int fd,
                                  ? "{\"speech_reactive\":true}"
                                  : "{\"speech_reactive\":false}",
                              NULL);
+    }
+
+    if (strcmp(request.command, "set_ring_aim") == 0) {
+        int enabled, previous = ctx->state.ring_aim;
+        if (!request.have_args ||
+            json_get_boolean(request.args, "enabled", &enabled) != 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "enabled must be boolean");
+        ctx->state.ring_aim = enabled ? 1 : 0;
+        if (ctx->state.ring_aim != previous &&
+            persist_state(&ctx->state) != 0) {
+            ctx->state.ring_aim = previous;
+            return send_response(fd, request.id, 0, NULL,
+                                 "aim setting could not be saved");
+        }
+        return send_response(fd, request.id, 1,
+                             enabled ? "{\"ring_aim\":true}"
+                                     : "{\"ring_aim\":false}", NULL);
+    }
+
+    /*
+     * Where the talker is, from the voice owner: {deg 0..359, owner}, or
+     * {clear:true, owner}.  Stored whatever the ring shows now; it applies
+     * to that owner's pulse and speech patterns until the owner stops.
+     */
+    if (strcmp(request.command, "ring_direction") == 0) {
+        char owner[32] = "";
+        unsigned int deg;
+        int clear = 0;
+        struct json_span span;
+
+        if (!request.have_args ||
+            json_get_string(request.args, "owner", owner, sizeof(owner)) != 0 ||
+            !owner[0])
+            return send_response(fd, request.id, 0, NULL,
+                                 "ring_direction requires an owner");
+        if (json_object_find(request.args, "clear", &span) == 1) {
+            if (json_get_boolean(request.args, "clear", &clear) != 0 || !clear)
+                return send_response(fd, request.id, 0, NULL,
+                                     "clear must be true");
+            if (!strcmp(owner, ctx->aim_owner))
+                ctx->aim_active = 0;
+            return send_response(fd, request.id, 1, "{\"aimed\":false}", NULL);
+        }
+        if (get_arg_unsigned(&request, "deg", &deg, 359) != 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "ring_direction requires deg in 0..359");
+        if (!ctx->aim_active || strcmp(owner, ctx->aim_owner)) {
+            /* A new turn starts where the talker is, then fades in. */
+            copy_pattern_owner(ctx->aim_owner, owner);
+            ctx->aim_shown_px = aim_position_px(deg);
+            ctx->aim_weight = 0.0;
+            ctx->aim_rendered_at = now;
+        }
+        ctx->aim_active = 1;
+        ctx->aim_deg = deg;
+        ctx->aim_target_px = aim_position_px(deg);
+        return send_response(fd, request.id, 1,
+                             ctx->state.ring_aim ? "{\"aimed\":true}"
+                                                 : "{\"aimed\":false}", NULL);
     }
 
     if (strcmp(request.command, "set_speech_style") == 0) {

@@ -1335,6 +1335,7 @@ requests retain their normal unavailable-adapter error behavior.
     "visualizer_mood": "idle",
     "speech_reactive": true,
     "speech_style": "glow",
+    "ring_aim": true,
     "visualizer_levels": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     "pixels": [
       { "r": 50, "g": 151, "b": 83 }
@@ -1364,7 +1365,14 @@ announcement while it plays. When false, the Thinking pulse carries on until
 the reply ends. `speech_style` is the look while it follows the voice:
 `glow` (the default) brightens the whole ring, `bloom` widens an arc at the
 front of the device, and `drift` circles a soft highlight round a dim ring.
-`ledd` stores both in its own state file.
+`ring_aim` points that light at the person talking. When true (the default),
+the Listening pulse after the wake word is brightest on the side the
+microphone array hears the talker (micd's beam direction, see
+`GET /api/v1/microphones/beams`), and the bearing taken while listening is held
+through the reply: the glow leans that way, the bloom opens there and the
+drift highlight sways about it. Only clearly directional sound moves it, and
+a diffuse room leaves the ring evenly lit. When false the ring looks as it
+did before. `ledd` stores all three in its own state file.
 
 #### PUT /api/v1/led
 
@@ -1379,12 +1387,13 @@ Update LED settings.
   "brightness": 80,
   "visualizer_enabled": true,
   "speech_reactive": true,
-  "speech_style": "glow"
+  "speech_style": "glow",
+  "ring_aim": true
 }
 ```
 
-Every field is optional. `visualizer_enabled` and `speech_reactive` must be
-booleans and `speech_style` one of `glow`, `bloom` or `drift`; anything else
+Every field is optional. `visualizer_enabled`, `speech_reactive` and
+`ring_aim` must be booleans and `speech_style` one of `glow`, `bloom` or `drift`; anything else
 is `400` and nothing is applied.
 
 #### PUT /api/v1/led/profile

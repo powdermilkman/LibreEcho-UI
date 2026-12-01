@@ -1635,6 +1635,8 @@ static int led(struct le_backend *b, struct le_led_state *o)
                         sizeof(o->speech_style)) <= 0 ||
         (strcmp(o->speech_style, "bloom") && strcmp(o->speech_style, "drift")))
         snprintf(o->speech_style, sizeof(o->speech_style), "glow");
+    if (json_get_bool(response, "ring_aim", &o->ring_aim) <= 0)
+        o->ring_aim = 1;
     (void)json_get_string(response, "pattern", o->pattern, sizeof(o->pattern));
     (void)json_get_string(response, "visualizer_owner",
                           o->visualizer_owner, sizeof(o->visualizer_owner));
@@ -3453,6 +3455,16 @@ static int led_speech_style(struct le_backend *b, const char *style)
     return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_speech_style", args);
 }
 
+static int led_ring_aim(struct le_backend *b, int enabled)
+{
+    (void)b;
+    if (enabled != 0 && enabled != 1)
+        return LE_INVALID;
+    return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_ring_aim",
+                                enabled ? "{\"enabled\":true}"
+                                        : "{\"enabled\":false}");
+}
+
 static int led_idle_mode(struct le_backend *b, const char *mode, int auto_off)
 {
     char args[96];
@@ -3614,7 +3626,7 @@ static const struct le_backend_ops ops = {
     sound_sample,
     timers, timer_add, timer_cancel, timer_dismiss, timer_add_alarm,
     noise_start_ex, led_idle_mode, led_sleep, led_speech_reactive,
-    led_speech_style,
+    led_speech_style, led_ring_aim,
     recovery_configure, recovery_prepare, recovery_stop,
     network_portal,
     linux_reboot_bootloader,

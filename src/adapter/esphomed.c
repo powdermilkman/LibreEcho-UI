@@ -102,7 +102,10 @@
 struct client { int fd,mode,phase,hello,states,closing,light,led_light,text_speech,level;unsigned char rx[RX_CAP],tx[TX_CAP];size_t rx_n,tx_n,tx_sent;uint64_t deadline,last_seen,ping_at,time_at;struct en_session noise; };
 struct io {int fd,stage,kind;char tx[2048],rx[4096];size_t tx_n,tx_sent,rx_n;uint64_t deadline;int target;};
 struct state {
- struct client clients[CLIENTS];struct io jobs[JOBS],wake,mic,timer_cleanup,speech;
+ struct client clients[CLIENTS];struct io jobs[JOBS],wake,mic,timer_cleanup,speech,aimq;
+ /* Ring aimed at the talker: micd's socket, ledd's ring_aim setting (read back by the status poll, on until known),
+  * the smoothed bearing as a unit vector and when a confident reading last moved it, and what ledd was last sent. */
+ const char *mic_path;int ring_aim,aim_known,aim_sent_ok;double aim_x,aim_y,aim_sent_deg;uint64_t aim_poll,aim_at,aim_sent_at;
  /* Speech-reactive ring: ledd's setting (read back by the status poll, on until known), whether this
   * playback holds the speech pattern, and the loudest level not yet sent. */
  int speech_reactive,speech_on,speech_dirty;unsigned speech_level;uint64_t speech_sent;
@@ -200,6 +203,35 @@ static void speech_tick(void){struct io *j=&S.speech;unsigned level;char a[64];
  if(!S.speech_dirty||j->fd>=0||S.now<S.speech_sent+SPEECH_LEVEL_MS)return;
  snprintf(a,sizeof a,"{\"level\":%u,\"owner\":\"esphome\"}",S.speech_level);S.speech_dirty=0;S.speech_level=0;
  if(!io_open(j,S.led_path,"speech_level",a,0))S.speech_sent=S.now;}
+/* Point the ring at the talker. micd's beam snapshot gives a direction of arrival (doa_deg, clockwise from the front)
+ * and how directional the sound is (contrast_db: diffuse noise reads near 0). Only confident readings move the bearing,
+ * a unit vector averaged so it never jumps across north. It is polled lightly whenever Home Assistant is connected, so
+ * the wake word's own direction is known the moment it is detected, and faster while the device listens. The ring is
+ * aimed only while listening and keeps that aim through thinking and the reply: by then the loudest sound in the room
+ * is the device's own speaker. ledd ends the aim with this owner's pattern. */
+#define AIM_IDLE_MS 250U
+#define AIM_POLL_MS 100U
+#define AIM_CONTRAST_DB 3.0
+#define AIM_STALE_MS 200
+#define AIM_FRESH_MS 1500U
+#define AIM_SEND_MS 150U
+#define AIM_STEP_DEG 8.0
+#define AIM_PI 3.14159265358979323846
+static double aim_number(const char *rx,const char *key,int *ok){const char *p=strstr(rx,key);char *end;double v;*ok=0;if(!p)return 0.0;p+=strlen(key);v=strtod(p,&end);if(end==p)return 0.0;*ok=1;return v;}
+static void aim_read(const char *rx){int running=0,ok_doa,ok_contrast,ok_age;double doa=aim_number(rx,"\"doa_deg\":",&ok_doa),contrast=aim_number(rx,"\"contrast_db\":",&ok_contrast),age=aim_number(rx,"\"age_ms\":",&ok_age),x,y,w;
+ if(json_get_bool(rx,"running",&running)<=0||!running||!ok_doa||!ok_contrast||!ok_age||age<0||age>AIM_STALE_MS||doa<0||doa>=360||contrast<AIM_CONTRAST_DB)return;
+ x=cos(doa*AIM_PI/180.0);y=sin(doa*AIM_PI/180.0);w=0.15+0.35*(contrast-AIM_CONTRAST_DB)/6.0;if(w>0.5)w=0.5;
+ if(!S.aim_known||S.now>S.aim_at+AIM_FRESH_MS){S.aim_x=x;S.aim_y=y;}else{S.aim_x+=w*(x-S.aim_x);S.aim_y+=w*(y-S.aim_y);}S.aim_known=1;S.aim_at=S.now;}
+static void aim_tick(void){struct io *j=&S.aimq;int listening=S.turn==1||S.turn==2;double deg,diff;char a[80];
+ if(j->fd>=0){int rc=io_tick(j);if(rc){if(rc>0){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;aim_read(j->rx);}io_close(j);}}
+ if(!S.ring_aim||S.owner<0||mic_muted()){S.aim_known=0;return;}
+ if(j->fd<0&&S.now>=S.aim_poll+(listening?AIM_POLL_MS:AIM_IDLE_MS)){S.aim_poll=S.now;(void)io_open(j,S.mic_path,"beams","{}",0);}
+ /* Readings that disagree average towards the centre: no confident bearing yet. */
+ if(!listening||!S.aim_known||S.now>S.aim_at+AIM_FRESH_MS||S.aim_x*S.aim_x+S.aim_y*S.aim_y<0.09)return;
+ deg=atan2(S.aim_y,S.aim_x)*180.0/AIM_PI;if(deg<0)deg+=360.0;diff=fmod(deg-S.aim_sent_deg+540.0,360.0)-180.0;if(diff<0)diff=-diff;
+ if(S.aim_sent_ok&&(diff<AIM_STEP_DEG||S.now<S.aim_sent_at+AIM_SEND_MS))return;
+ snprintf(a,sizeof a,"{\"deg\":%u,\"owner\":\"esphome\"}",(unsigned)(deg+0.5)%360U);
+ if(!job(S.led_path,"ring_direction",a,0,0)){S.aim_sent_ok=1;S.aim_sent_deg=deg;S.aim_sent_at=S.now;}}
 static void light_state(struct client *c){unsigned char b[16];struct ep_writer w={b,sizeof b,0,0};float f=(float)(S.lux<0?0:S.lux);uint32_t bits;memcpy(&bits,&f,4);ep_fixed32(&w,1,LIGHT_KEY);ep_fixed32(&w,2,bits);if(S.lux<0)ep_uint(&w,3,1);(void)send_writer(c,25,&w);}
 /* Room level (#399): a level window is computed from the stream frames ring_frame() already receives, so there
  * is no second capture or subscriber. Muted, stale or disabled input reads as missing; only the number leaves. */
@@ -332,7 +364,7 @@ static int announce_done(int success){unsigned char b[4];struct ep_writer w={b,s
 static void capture_end(void){if(S.turn==2&&S.owner>=0){unsigned char b[4];struct ep_writer w={b,sizeof b,0,0};ep_uint(&w,2,1);(void)send_writer(&S.clients[S.owner],106,&w);}if(S.turn==1||S.turn==2){S.turn=3;event_send(ACTIVITY_VOICE_KEY,"thinking");}if(!S.speech_on)profile("thinking");}
 /* Playback ends through turn_clear or the tick; report it once, when S.playing drops. */
 static void playback_stopped(void){if(!S.playing)return;S.playing=0;event_send(ACTIVITY_PLAYBACK_KEY,"stopped");}
-static void turn_clear(const char *result,int notify){int active=S.turn||S.playing,server=S.server_turn;if(notify)(void)announce_done(0);playback_stopped();esp_playback_close(&S.playback);S.playing=S.turn=S.continue_turn=S.run_end=S.early_tts=S.announcement=S.pipeline=S.tts_done=S.server_turn=0;S.next_url[0]=S.tts_url[0]=S.conversation[0]=0;snprintf(S.result,sizeof S.result,"%s",result);S.result_time=time(NULL);
+static void turn_clear(const char *result,int notify){S.aim_sent_ok=0;int active=S.turn||S.playing,server=S.server_turn;if(notify)(void)announce_done(0);playback_stopped();esp_playback_close(&S.playback);S.playing=S.turn=S.continue_turn=S.run_end=S.early_tts=S.announcement=S.pipeline=S.tts_done=S.server_turn=0;S.next_url[0]=S.tts_url[0]=S.conversation[0]=0;snprintf(S.result,sizeof S.result,"%s",result);S.result_time=time(NULL);
  /* A server-wake stream ends by timeout or HA error; retry after a second so a rejected run cannot spin. */
  if(server)S.server_retry=S.now+1000;
  /* One voice event per opened turn (wake, announcement or continued turn). */
@@ -357,7 +389,7 @@ static void client_close(unsigned i){struct client *c=&S.clients[i];if(c->fd>=0)
  * keeps Home Assistant 2026.12+ from inheriting proto3's 0.0 default and
  * silencing microphone audio. */
 static void voice_audio_settings(struct ep_writer *w){unsigned char a[8];struct ep_writer s={a,sizeof a,0,0};put_float(&s,3,1.0f);ep_bytes(w,4,s.data,s.length);}
-static int voice_start(uint64_t sample,int continued){unsigned char b[256];struct ep_writer w={b,sizeof b,0,0};if(!S.ha_selected||S.owner<0||S.turn||S.now<S.cancel_guard||mic_muted()||(!continued&&!S.active_wake))return -1;
+static int voice_start(uint64_t sample,int continued){S.aim_sent_ok=0;unsigned char b[256];struct ep_writer w={b,sizeof b,0,0};if(!S.ha_selected||S.owner<0||S.turn||S.now<S.cancel_guard||mic_muted()||(!continued&&!S.active_wake))return -1;
  ep_uint(&w,1,1);ep_string(&w,2,S.conversation);/* flags: USE_VAD only. USE_WAKE_WORD asks Home Assistant to run its own
     wake-word engine on the stream (ESPHome use_wake_word: true); the word was
     already detected here, so HA must start at STT -- with no HA wake engine the
@@ -661,7 +693,7 @@ static void jobs_tick(void){for(unsigned i=0;i<JOBS;i++){struct io *j=&S.jobs[i]
  if(j->kind==HISTORY_GENERATION_KIND){long long generation=-1;if(json_get_int64(j->rx,"history_generation",&generation)>0&&generation>=0)history_generation_seen(generation);}
  if(j->kind==12){S.sensitivity=j->target;S.sensitivity_known=1;(void)config_set_int("wake_sensitivity",j->target);}
  /* ledd status is flat: the first "brightness" is the global ring brightness (set_brightness). */
- if(j->kind==10){int v;if(json_get_int(j->rx,"brightness",&v)>0&&v>=0&&v<=100){S.led_master=v;S.led_master_known=1;}if(json_get_bool(j->rx,"speech_reactive",&v)>0)S.speech_reactive=v;}
+ if(j->kind==10){int v;if(json_get_int(j->rx,"brightness",&v)>0&&v>=0&&v<=100){S.led_master=v;S.led_master_known=1;}if(json_get_bool(j->rx,"speech_reactive",&v)>0)S.speech_reactive=v;if(json_get_bool(j->rx,"ring_aim",&v)>0)S.ring_aim=v;}
  if(j->kind==11){int v;if(json_get_int(j->rx,"sensitivity",&v)>0&&v>=0&&v<=100){S.sensitivity=v;S.sensitivity_known=1;}}
  if(j->kind==3){S.muted=j->target;S.local_mute_gate=j->target;}if(j->kind==4)S.volume=j->target;if(j->kind==JOB_REPLY)S.reply_volume=j->target;if(j->kind==6){S.output_muted=j->target;S.volume=j->target?0:S.restore_volume;}
  }else if(j->kind>=3&&j->kind<=6&&S.turn)cancel_turn("adapter_error");io_close(j);all_states();settings_sync();}timer_cleanup_tick();}
@@ -720,13 +752,13 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
   return le_esphome_health(argv[2],argv[3],argv[5],(unsigned)p,argv[6],!strcmp(argv[1],"--process-check"))?0:1;
  }
  memset(&S,0,sizeof S);le_ble_proxy_init(&B);S.owner=-1;S.mdns_fd=-1;S.muted=1;S.privacy=-1;S.radio_state=1;S.active_wake=1;S.restore_volume=66;S.turn_limit=120000;S.lux=S.lux_sent=-1;S.led_r=S.led_g=S.led_b=255;S.led_brightness=100;
- S.config_path=getenv("LE_CONFIG_PATH");if(!S.config_path||!S.config_path[0])S.config_path="/etc/libreecho/web-config.json";S.status_path="/run/libreecho/esphome-status.json";S.control_path="/run/libreecho/esphome-control.sock";S.agent_path=LE_ADAPTER_AGENT_SOCK;S.control_fd=-1;S.audio_path="/run/libreecho/audio.sock";S.wake_path="/run/libreecho/wakeword.sock";S.radio_path="/run/libreecho/radio.sock";S.timer_path="/run/libreecho/timer.sock";S.led_path="/run/libreecho/led.sock";S.mdns_path=LE_MDNS_SOCKET;S.bus_path="/run/libreecho-audio/system.pcm";S.privacy_path="/sys/devices/platform/amz_privacy/privacy_state";S.idme_path="/sys/firmware/devicetree/base/idme";
- for(unsigned i=0;i<CLIENTS;i++)S.clients[i].fd=-1;for(unsigned i=0;i<JOBS;i++)S.jobs[i].fd=-1;S.wake.fd=S.mic.fd=S.timer_cleanup.fd=S.speech.fd=-1;S.speech_reactive=1;S.button_fd=-1;esp_playback_init(&S.playback);
+ S.config_path=getenv("LE_CONFIG_PATH");if(!S.config_path||!S.config_path[0])S.config_path="/etc/libreecho/web-config.json";S.status_path="/run/libreecho/esphome-status.json";S.control_path="/run/libreecho/esphome-control.sock";S.agent_path=LE_ADAPTER_AGENT_SOCK;S.control_fd=-1;S.audio_path="/run/libreecho/audio.sock";S.wake_path="/run/libreecho/wakeword.sock";S.radio_path="/run/libreecho/radio.sock";S.timer_path="/run/libreecho/timer.sock";S.led_path="/run/libreecho/led.sock";S.mic_path=LE_ADAPTER_MIC_SOCK;S.mdns_path=LE_MDNS_SOCKET;S.bus_path="/run/libreecho-audio/system.pcm";S.privacy_path="/sys/devices/platform/amz_privacy/privacy_state";S.idme_path="/sys/firmware/devicetree/base/idme";
+ for(unsigned i=0;i<CLIENTS;i++)S.clients[i].fd=-1;for(unsigned i=0;i<JOBS;i++)S.jobs[i].fd=-1;S.wake.fd=S.mic.fd=S.timer_cleanup.fd=S.speech.fd=S.aimq.fd=-1;S.speech_reactive=1;S.ring_aim=1;S.button_fd=-1;esp_playback_init(&S.playback);
  snprintf(S.button_path,sizeof S.button_path,"%s",LE_ADAPTER_BUTTON_EVENT_SOCK);
  for(int i=1;i<argc;i++){const char *v=i+1<argc?argv[i+1]:NULL;if(!strcmp(argv[i],"--plaintext")){S.plaintext=1;continue;}if(!v)return 2;
  if(!strcmp(argv[i],"--port")){char *end;unsigned long p=strtoul(v,&end,10);if(*end||p<1||p>65535)return 2;port=(unsigned)p;}
  else if(!strcmp(argv[i],"--bind")||!strcmp(argv[i],"--listen"))bind_addr=v;else if(!strcmp(argv[i],"--config"))S.config_path=v;else if(!strcmp(argv[i],"--status-file"))S.status_path=v;else if(!strcmp(argv[i],"--control-socket"))S.control_path=v;
- else if(!strcmp(argv[i],"--audio-socket"))S.audio_path=v;else if(!strcmp(argv[i],"--agent-socket"))S.agent_path=v;else if(!strcmp(argv[i],"--wake-socket"))S.wake_path=v;else if(!strcmp(argv[i],"--radio-socket"))S.radio_path=v;else if(!strcmp(argv[i],"--timer-socket"))S.timer_path=v;else if(!strcmp(argv[i],"--led-socket"))S.led_path=v;else if(!strcmp(argv[i],"--mdns-socket"))S.mdns_path=v;else if(!strcmp(argv[i],"--button-socket")){if(strlen(v)>=sizeof S.button_path)return 2;snprintf(S.button_path,sizeof S.button_path,"%s",v);}else if(!strcmp(argv[i],"--audio-bus"))S.bus_path=v;else if(!strcmp(argv[i],"--privacy-state"))S.privacy_path=v;else if(!strcmp(argv[i],"--tls-ca"))S.ca_path=v;else if(!strcmp(argv[i],"--idme-root"))S.idme_path=v;
+ else if(!strcmp(argv[i],"--audio-socket"))S.audio_path=v;else if(!strcmp(argv[i],"--agent-socket"))S.agent_path=v;else if(!strcmp(argv[i],"--wake-socket"))S.wake_path=v;else if(!strcmp(argv[i],"--radio-socket"))S.radio_path=v;else if(!strcmp(argv[i],"--timer-socket"))S.timer_path=v;else if(!strcmp(argv[i],"--led-socket"))S.led_path=v;else if(!strcmp(argv[i],"--mic-socket"))S.mic_path=v;else if(!strcmp(argv[i],"--mdns-socket"))S.mdns_path=v;else if(!strcmp(argv[i],"--button-socket")){if(strlen(v)>=sizeof S.button_path)return 2;snprintf(S.button_path,sizeof S.button_path,"%s",v);}else if(!strcmp(argv[i],"--audio-bus"))S.bus_path=v;else if(!strcmp(argv[i],"--privacy-state"))S.privacy_path=v;else if(!strcmp(argv[i],"--tls-ca"))S.ca_path=v;else if(!strcmp(argv[i],"--idme-root"))S.idme_path=v;
  else if(!strcmp(argv[i],"--light-sensor")){if(!v[0]||strlen(v)>=sizeof S.light_path)return 2;snprintf(S.light_path,sizeof S.light_path,"%s",v);}
  else if(!strcmp(argv[i],"--name")){if(strlen(v)>=sizeof S.name)return 2;snprintf(S.name,sizeof S.name,"%s",v);}else if(!strcmp(argv[i],"--mac")){if(normalize_mac(v,S.mac))return 2;}
  else if(!strcmp(argv[i],"--turn-timeout-ms")){char *end;unsigned long p=strtoul(v,&end,10);if(*end||p<100||p>120000)return 2;S.turn_limit=p;}else return 2;i++;}
@@ -759,7 +791,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  if(S.turn&&S.now>S.turn_deadline)cancel_turn("timeout");
  /* next_url is set only while a preannounce plays: the announcement follows whether the chime finished or failed. */
  if(S.playing){int rc=esp_playback_tick(&S.playback,S.now);if(rc){playback_stopped();if(S.next_url[0]){char next[1024];snprintf(next,sizeof next,"%s",S.next_url);S.next_url[0]=0;if(playback_start(next)<0)turn_clear("playback_error",1);}else if(rc<0)turn_clear("playback_error",1);else completed();}}
- speech_tick();
+ speech_tick();aim_tick();
  /* Thinking: the reply is coming, so power the speaker output up now (about
   * 1.2 s) behind STT and the LLM instead of after the reply's first byte. */
  if(S.turn==3&&!S.playing)esp_playback_warm(&S.playback,S.bus_path,S.now);
@@ -774,5 +806,5 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  for(unsigned i=0;i<JOBS;i++)if(S.jobs[i].kind!=JOB_TIMER_RETIRED)io_close(&S.jobs[i]);
  uint64_t cleanup_limit=S.now+1500;
  while(S.timer_pending&&S.now<cleanup_limit){jobs_tick();if(S.timer_pending)(void)poll(NULL,0,10);S.now=now_ms();}
- for(unsigned i=0;i<JOBS;i++)io_close(&S.jobs[i]);io_close(&S.timer_cleanup);io_close(&S.speech);mbedtls_platform_zeroize(S.psk,sizeof S.psk);return 0;
+ for(unsigned i=0;i<JOBS;i++)io_close(&S.jobs[i]);io_close(&S.timer_cleanup);io_close(&S.speech);io_close(&S.aimq);mbedtls_platform_zeroize(S.psk,sizeof S.psk);return 0;
 }

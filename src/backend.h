@@ -91,6 +91,8 @@ struct le_led_state {
     int speech_reactive;
     /* Its look: "glow" (default), "bloom" or "drift". */
     char speech_style[8];
+    /* Listening and speaking light leans towards the talker (micd beam direction); on by default. */
+    int ring_aim;
     char pattern[16], visualizer_owner[32], visualizer_mood[16];
     uint8_t visualizer_levels[LE_LED_PIXELS];
     struct le_led_pixel pixels[LE_LED_PIXELS];
@@ -223,6 +225,7 @@ int le_set_led_sleep(struct le_backend*,const struct le_led_sleep_request*);
 int le_set_led_speech_reactive(struct le_backend*,int enabled);
 /* style: "glow", "bloom" or "drift". */
 int le_set_led_speech_style(struct le_backend*,const char*style);
+int le_set_led_ring_aim(struct le_backend*,int enabled);
  int le_play_sound_sample(struct le_backend*,const char*);int le_get_network_state(struct le_backend*,struct le_network_state*); int le_scan_wifi(struct le_backend*,struct le_wifi_scan*); int le_connect_wifi(struct le_backend*,const struct le_wifi_credentials*); int le_disconnect_wifi(struct le_backend*); int le_set_hostname(struct le_backend*,const char*);
 /* Portal probe with a bounded adapter I/O timeout (falls back to the normal
    network op on a backend that does not implement it). */
