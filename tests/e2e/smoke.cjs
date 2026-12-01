@@ -47,7 +47,12 @@ async function selectPage(page, name) {
 
 async function checkPwa(context, page) {
   assert.equal(await page.locator('link[rel="manifest"]').getAttribute('href'), '/manifest.webmanifest');
-  assert.equal(await page.locator('meta[name="theme-color"]').getAttribute('content'), '#081622');
+  /* theme.js keeps the browser chrome on the page background, which follows the
+     light or dark theme in use, so compare against the live token rather than
+     one palette's value. */
+  const pageBackground = await page.evaluate(() => getComputedStyle(document.body).getPropertyValue('--bg').trim());
+  assert.match(pageBackground, /^#[0-9a-f]{6}$/);
+  assert.equal(await page.locator('meta[name="theme-color"]').getAttribute('content'), pageBackground);
   assert.equal(await page.locator('link[rel="apple-touch-icon"]').getAttribute('href'), '/assets/apple-touch-icon.png');
 
   const manifestResponse = await context.request.get(`${baseURL}/manifest.webmanifest`);
