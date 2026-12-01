@@ -48,15 +48,17 @@ boot shows up at HA's next reconnect.
 The last turn is offered as text sensors. **Last wake word** (the wake model
 waked reports, on by default) updates when a wake word is heard. **Last
 transcript** and **Last reply** carry speech text, so they are listed only when
-the owner sets `"esphome_speech_text_sensors": true` in the web configuration;
-they are off by default and nothing else is published about speech. The
+the owner turns on **Transcript sensors** in the control centre's Home Assistant
+panel (`"esphome_speech_text_sensors": true` in the web configuration); they are
+off by default and nothing else is published about speech. The
 sensors clear to empty when the voice history is cleared. Values are kept in
 memory only, and a change reaches HA only while HA is subscribed.
 
 **Room level** is a dBFS sensor (one decimal, not calibrated to dB SPL) of the
 room's sound level, averaged over one-second windows. It is off by default and
-listed only when the owner sets `"esphome_room_level_sensor": true` in the web
-configuration. It reuses the audio stream the satellite already reads for its
+listed only when the owner turns on **Room level sensor** in the control
+centre's Home Assistant panel (`"esphome_room_level_sensor": true` in the web
+configuration). It reuses the audio stream the satellite already reads for its
 ring, so it opens no second capture. No audio leaves the device for it. It is
 published at most every 5 s, and only when the level moves by 2 dB or more, or
 once a minute. It reads missing while the microphone is muted or the stream is
@@ -154,8 +156,9 @@ from the stopped run can never attach to a new one. `buttond` reaches
 By default the wake word is detected on the device by `waked`, and that stays
 the only path that starts a turn. The owner can instead let Home Assistant run
 wake detection, as in ESPHome's "wake word on Home Assistant" mode, by setting
-`"esphome_server_wake": true` in `web-config.json` (no web control yet). The
-option is read when the daemon starts or on SIGHUP.
+`"esphome_server_wake": true` in `web-config.json`, switched by **Wake word in
+Home Assistant** in the control centre's Home Assistant panel. The option is
+read when the daemon starts or on SIGHUP, which a save from the panel sends.
 
 While it is on, Home Assistant owns voice, and the satellite is subscribed,
 `esphomed` opens a run with `USE_VAD|USE_WAKE_WORD` and no wake phrase, then
@@ -177,8 +180,9 @@ The satellite can offer Home Assistant a Bluetooth proxy that forwards raw LE
 advertisements from `btd`. This is experimental: on current hardware no LE
 advertisements have been observed reaching the device, so it is not advertised
 unless the owner opts in with `"esphome_bluetooth_proxy": true` in
-`web-config.json` (no web control yet). The option is read when the daemon
-starts or on SIGHUP, and web saves keep the key.
+`web-config.json`, switched by **Bluetooth proxy (experimental)** in the control
+centre's Home Assistant panel. The option is read when the daemon starts or on
+SIGHUP, which a save from the panel sends, and web saves keep the key.
 
 While it is off (the default) the device info reports
 `bluetooth_proxy_feature_flags = 0`, Home Assistant creates no Bluetooth

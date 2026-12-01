@@ -42,5 +42,7 @@ int config_esphome_read(const char *path, struct le_esphome_config *config)
     /* Owner option: invalid or absent means off, and is then dropped on the next save. */
     {int server=0;config->esphome_server_wake_present=json_get_bool(data,"esphome_server_wake",&server)>0;config->esphome_server_wake=config->esphome_server_wake_present&&server;}
     {int ble=0;config->esphome_bluetooth_proxy_present=json_get_bool(data,"esphome_bluetooth_proxy",&ble)>0;config->esphome_bluetooth_proxy=config->esphome_bluetooth_proxy_present&&ble;}
+    {int speech=0;config->esphome_speech_text_sensors_present=json_get_bool(data,"esphome_speech_text_sensors",&speech)>0;config->esphome_speech_text_sensors=config->esphome_speech_text_sensors_present&&speech;}
+    {int room=0;config->esphome_room_level_sensor_present=json_get_bool(data,"esphome_room_level_sensor",&room)>0;config->esphome_room_level_sensor=config->esphome_room_level_sensor_present&&room;}
     return 0;
 }
