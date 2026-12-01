@@ -111,7 +111,7 @@ overlay; the ring returns to the saved ring settings. The light's state is kept
 in the daemon, so a restart of the satellite turns the light off and returns
 the ring to its saved settings.
 
-The satellite also offers five **device actions** for Home Assistant automations
+The satellite also offers six **device actions** for Home Assistant automations
 (ESPHome user services, under the device's ESPHome services in HA, for example
 `esphome.<device>_announce`). Each validates its arguments first; a malformed
 call disconnects that Home Assistant client and changes nothing. A call that
@@ -134,9 +134,14 @@ than queued, so the device's own activity keeps priority.
   exactly as `PUT /api/v1/audio/room` does.
 - **room_eq_sweep**: `repeats` (integer 1-16 plays the room calibration sweep,
   0 stops it). Ignored while a voice turn or playback is running.
+- **room_ident**: `slot` and `slots` (integers, slots 1-8, slot 0 to slots-1).
+  Plays this Echo's identifying chord so the Room EQ page can tell which Echo
+  the phone is nearest; each Echo asked at once gets its own slot. Ignored
+  while a voice turn or playback is running; audiod refuses it during a sweep.
 
 The ha-libreecho companion integration's **Room EQ** page uses the last two to
-measure the room with a phone over Home Assistant's own HTTPS address. The
+measure the room with a phone over Home Assistant's own HTTPS address, and
+`room_ident` to find which Echo the phone is next to. The
 **Room EQ** switch (configuration category) turns the measured filters on and
 off without losing them, and the diagnostic **Room EQ filters** text sensor
 shows the list audiod is running. Both follow audiod's status, so a change made

@@ -402,6 +402,11 @@ static void device_info(struct client *c){unsigned char b[512];struct ep_writer 
 #define SERVICE_SET_RING_KEY 62U
 #define SERVICE_SET_ROOM_EQ_KEY 63U
 #define SERVICE_ROOM_EQ_SWEEP_KEY 64U
+#define SERVICE_ROOM_IDENT_KEY 65U
+/* room_eq.h defines it with the identifying chord; the same limit before that lands. */
+#ifndef LE_ROOM_IDENT_SLOTS_MAX
+#define LE_ROOM_IDENT_SLOTS_MAX 8
+#endif
 #define LIST_SERVICES_TYPE 41U
 #define EXECUTE_SERVICE_TYPE 42U
 #define SERVICE_TEXT_MAX 200U
@@ -416,13 +421,15 @@ static const struct service_arg announce_args[]={{"text",SERVICE_ARG_STRING}};
 static const struct service_arg play_sound_args[]={{"name",SERVICE_ARG_STRING}};
 static const struct service_arg set_room_eq_args[]={{"filters",SERVICE_ARG_STRING},{"enabled",SERVICE_ARG_INT}};
 static const struct service_arg room_eq_sweep_args[]={{"repeats",SERVICE_ARG_INT}};
+static const struct service_arg room_ident_args[]={{"slot",SERVICE_ARG_INT},{"slots",SERVICE_ARG_INT}};
 static const struct service_arg set_ring_args[]={{"colour",SERVICE_ARG_STRING},{"effect",SERVICE_ARG_STRING},{"duration",SERVICE_ARG_INT}};
 static const struct user_service user_services[]={
  {"announce",SERVICE_ANNOUNCE_KEY,announce_args,NELEM(announce_args)},
  {"play_sound",SERVICE_PLAY_SOUND_KEY,play_sound_args,NELEM(play_sound_args)},
  {"set_ring",SERVICE_SET_RING_KEY,set_ring_args,NELEM(set_ring_args)},
  {"set_room_eq",SERVICE_SET_ROOM_EQ_KEY,set_room_eq_args,NELEM(set_room_eq_args)},
- {"room_eq_sweep",SERVICE_ROOM_EQ_SWEEP_KEY,room_eq_sweep_args,NELEM(room_eq_sweep_args)}};
+ {"room_eq_sweep",SERVICE_ROOM_EQ_SWEEP_KEY,room_eq_sweep_args,NELEM(room_eq_sweep_args)},
+ {"room_ident",SERVICE_ROOM_IDENT_KEY,room_ident_args,NELEM(room_ident_args)}};
 /* ListEntitiesServicesResponse: name, key, then one ListEntitiesServicesArgument (name, type) per argument. */
 static void services_list(struct client *c){for(unsigned i=0;i<NELEM(user_services);i++){unsigned char b[256];struct ep_writer w={b,sizeof b,0,0};ep_string(&w,1,user_services[i].name);ep_fixed32(&w,2,user_services[i].key);
  for(unsigned a=0;a<user_services[i].count;a++){unsigned char x[64];struct ep_writer n={x,sizeof x,0,0};ep_string(&n,1,user_services[i].args[a].name);ep_uint(&n,2,user_services[i].args[a].type);ep_bytes(&w,3,n.data,n.length);}
@@ -462,6 +469,10 @@ static int service_execute(const void *p,size_t n){struct svc_value v[3];unsigne
  if(key==SERVICE_ROOM_EQ_SWEEP_KEY){int repeats;if(count!=1||svc_int(&v[0],&repeats)||repeats<0||repeats>LE_ROOM_SWEEP_REPEATS_MAX)return -1;
   if(!repeats)return job(S.audio_path,"room_sweep_stop","{}",0,0)?-1:0;if(S.turn||S.playing)return 0;
   snprintf(args,sizeof args,"{\"repeats\":%d}",repeats);return job(S.audio_path,"room_sweep",args,0,0)?-1:0;}
+ /* room_ident: play this Echo's identifying chord, slot 0..slots-1 of slots 1-8, so the room EQ page can
+  * tell which Echo the phone is nearest. audiod refuses it while a sweep plays. */
+ if(key==SERVICE_ROOM_IDENT_KEY){int slot,slots;if(count!=2||svc_int(&v[0],&slot)||svc_int(&v[1],&slots)||slots<1||slots>LE_ROOM_IDENT_SLOTS_MAX||slot<0||slot>=slots)return -1;
+  if(S.turn||S.playing)return 0;snprintf(args,sizeof args,"{\"slot\":%d,\"slots\":%d}",slot,slots);return job(S.audio_path,"room_ident",args,0,0)?-1:0;}
  if(key==SERVICE_SET_RING_KEY){char colour[8],effect[16];unsigned r,g,b;int index,seconds;
   if(count!=3||svc_text(&v[0],colour,sizeof colour)||svc_colour(colour,&r,&g,&b))return -1;
   if(svc_text(&v[1],effect,sizeof effect))return -1;index=svc_effect(effect);if(index<0)return -1;

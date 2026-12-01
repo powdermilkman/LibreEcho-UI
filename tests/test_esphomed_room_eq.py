@@ -7,7 +7,7 @@ from test_esphomed_buttons import parse,key_of
 from test_esphomed_led_light import all_fields,fixed
 from test_esphomed_services import Services,call,string_arg,int_arg
 
-SWITCH,TEXT,SET_ROOM_EQ,SWEEP=45,74,63,64
+SWITCH,TEXT,SET_ROOM_EQ,SWEEP,IDENT=45,74,63,64,65
 FILTERS='63.0,4.50,-6.5;118.5,2.00,-3.0'
 
 class RoomEq(Services):
@@ -37,6 +37,7 @@ class RoomEq(Services):
   args=lambda name:[(dict(all_fields(v))[1],dict(all_fields(v))[2]) for k,v in svc[name] if k==3]
   self.assertEqual(args(b'set_room_eq'),[(b'filters',3),(b'enabled',1)])
   self.assertEqual(args(b'room_eq_sweep'),[(b'repeats',1)])
+  self.assertEqual(args(b'room_ident'),[(b'slot',1),(b'slots',1)])
 
  def test_audiod_state_is_published_and_follows_changes(self):
   self.subscribe();self.assertEqual(sorted(self.states(2)),[('filters',FILTERS),('switch',True)])
@@ -66,5 +67,13 @@ class RoomEq(Services):
   for bad in (-1,17):
    self.fresh_client();self.s.sendall(call(SWEEP,int_arg(bad)));self.assert_closed()
   self.assertEqual(len(self.calls('audio','room_sweep')),1)
+
+
+ def test_room_ident_plays_its_slot(self):
+  self.subscribe();self.s.sendall(call(IDENT,int_arg(2),int_arg(3)))
+  self.assertEqual(self.wait_for(lambda:self.last_args('audio','room_ident')),{'slot':2,'slots':3})
+  for bad in ((3,3),(-1,3),(0,0),(0,9)):
+   self.fresh_client();self.s.sendall(call(IDENT,int_arg(bad[0]),int_arg(bad[1])));self.assert_closed()
+  self.assertEqual(len(self.calls('audio','room_ident')),1)
 
 if __name__=='__main__':unittest.main()
