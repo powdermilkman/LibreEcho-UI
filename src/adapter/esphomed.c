@@ -410,6 +410,10 @@ static void device_info(struct client *c){unsigned char b[512];struct ep_writer 
 #define SERVICE_ANNOUNCE_KEY 60U
 #define SERVICE_PLAY_SOUND_KEY 61U
 #define SERVICE_SET_RING_KEY 62U
+/* Ambient ring: glanceable colours for Home Assistant states, drawn by ledd's resting-ring layer. */
+#define SERVICE_SET_AMBIENT_KEY 66U
+#define SERVICE_CLEAR_AMBIENT_KEY 67U
+#define AMBIENT_MAX_MINUTES 1440
 #define LIST_SERVICES_TYPE 41U
 #define EXECUTE_SERVICE_TYPE 42U
 #define SERVICE_TEXT_MAX 200U
@@ -423,10 +427,14 @@ struct user_service { const char *name; unsigned key; const struct service_arg *
 static const struct service_arg announce_args[]={{"text",SERVICE_ARG_STRING}};
 static const struct service_arg play_sound_args[]={{"name",SERVICE_ARG_STRING}};
 static const struct service_arg set_ring_args[]={{"colour",SERVICE_ARG_STRING},{"effect",SERVICE_ARG_STRING},{"duration",SERVICE_ARG_INT}};
+static const struct service_arg set_ambient_args[]={{"name",SERVICE_ARG_STRING},{"colour",SERVICE_ARG_STRING},{"effect",SERVICE_ARG_STRING},{"brightness",SERVICE_ARG_INT},{"minutes",SERVICE_ARG_INT}};
+static const struct service_arg clear_ambient_args[]={{"name",SERVICE_ARG_STRING}};
 static const struct user_service user_services[]={
  {"announce",SERVICE_ANNOUNCE_KEY,announce_args,NELEM(announce_args)},
  {"play_sound",SERVICE_PLAY_SOUND_KEY,play_sound_args,NELEM(play_sound_args)},
- {"set_ring",SERVICE_SET_RING_KEY,set_ring_args,NELEM(set_ring_args)}};
+ {"set_ring",SERVICE_SET_RING_KEY,set_ring_args,NELEM(set_ring_args)},
+ {"set_ambient",SERVICE_SET_AMBIENT_KEY,set_ambient_args,NELEM(set_ambient_args)},
+ {"clear_ambient",SERVICE_CLEAR_AMBIENT_KEY,clear_ambient_args,NELEM(clear_ambient_args)}};
 /* ListEntitiesServicesResponse: name, key, then one ListEntitiesServicesArgument (name, type) per argument. */
 static void services_list(struct client *c){for(unsigned i=0;i<NELEM(user_services);i++){unsigned char b[256];struct ep_writer w={b,sizeof b,0,0};ep_string(&w,1,user_services[i].name);ep_fixed32(&w,2,user_services[i].key);
  for(unsigned a=0;a<user_services[i].count;a++){unsigned char x[64];struct ep_writer n={x,sizeof x,0,0};ep_string(&n,1,user_services[i].args[a].name);ep_uint(&n,2,user_services[i].args[a].type);ep_bytes(&w,3,n.data,n.length);}
@@ -447,7 +455,9 @@ static int svc_colour(const char *s,unsigned *r,unsigned *g,unsigned *b){unsigne
  *r=v[0];*g=v[1];*b=v[2];return 0;}
 /* Index into led_effects (Solid, Pulse, Flash), exact match as listed to Home Assistant. */
 static int svc_effect(const char *s){for(unsigned i=0;i<NELEM(led_effects);i++)if(!strcmp(s,led_effects[i]))return (int)i;return -1;}
-static int service_execute(const void *p,size_t n){struct svc_value v[3];unsigned count=0;unsigned key=(unsigned)ep_get_uint(p,n,1,0);
+/* Ambient glance names: 1-15 of a-z, 0-9, _ and -, as ledd takes them. "all" is reserved for clear_ambient. */
+static int svc_ambient_name(const char *s){size_t n=strlen(s);if(!n||n>15||!strcmp(s,"all"))return 0;for(size_t i=0;i<n;i++){char c=s[i];if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_'))return 0;}return 1;}
+static int service_execute(const void *p,size_t n){struct svc_value v[5];unsigned count=0;unsigned key=(unsigned)ep_get_uint(p,n,1,0);
  char text[SERVICE_TEXT_MAX+1],escaped[2*SERVICE_TEXT_MAX+16],args[512];
  if(service_call(p,n,v,NELEM(v),&count))return -1;
  if(key==SERVICE_ANNOUNCE_KEY){if(count!=1||svc_text(&v[0],text,sizeof text)||!svc_plain_text(text))return -1;
@@ -461,6 +471,18 @@ static int service_execute(const void *p,size_t n){struct svc_value v[3];unsigne
   if(led_busy()||led_job_pending())return 0;
   snprintf(args,sizeof args,"{\"name\":\"%s\",\"r\":%u,\"g\":%u,\"b\":%u,\"brightness\":100,\"repeats\":0,\"owner\":\"" SERVICE_RING_OWNER "\"}",led_ledd_names[index],r,g,b);
   if(job(S.led_path,"pattern",args,0,0))return -1;S.action_ring_end=S.now+(uint64_t)seconds*1000U;return 0;}
+ /* set_ambient(name, colour "#RRGGBB", effect "Solid"|"Breathe", brightness 1-100, minutes 0-1440 with 0 = until cleared).
+  * Not refused while ledd is busy: the glance waits under whatever is showing. */
+ if(key==SERVICE_SET_AMBIENT_KEY){char name[24],colour[8],effect[16];unsigned r,g,b;int brightness,minutes;
+  if(count!=5||svc_text(&v[0],name,sizeof name)||!svc_ambient_name(name)||svc_text(&v[1],colour,sizeof colour)||svc_colour(colour,&r,&g,&b))return -1;
+  if(svc_text(&v[2],effect,sizeof effect)||(strcmp(effect,"Solid")&&strcmp(effect,"Breathe")))return -1;
+  if(svc_int(&v[3],&brightness)||brightness<1||brightness>100||svc_int(&v[4],&minutes)||minutes<0||minutes>AMBIENT_MAX_MINUTES)return -1;
+  snprintf(args,sizeof args,"{\"action\":\"set\",\"id\":\"%s\",\"r\":%u,\"g\":%u,\"b\":%u,\"brightness\":%d,\"effect\":\"%s\",\"seconds\":%d}",name,r,g,b,brightness,effect[0]=='B'?"breathe":"solid",minutes*60);
+  return job(S.led_path,"ambient",args,0,0)?-1:0;}
+ /* clear_ambient(name): one glance, or "all". */
+ if(key==SERVICE_CLEAR_AMBIENT_KEY){char name[24];if(count!=1||svc_text(&v[0],name,sizeof name))return -1;
+  if(!strcmp(name,"all"))return job(S.led_path,"ambient","{\"action\":\"clear_all\"}",0,0)?-1:0;
+  if(!svc_ambient_name(name))return -1;snprintf(args,sizeof args,"{\"action\":\"clear\",\"id\":\"%s\"}",name);return job(S.led_path,"ambient",args,0,0)?-1:0;}
  return -1;}
 /* A set_ring overlay ends after its duration. Only its own owner is stopped, so ledd restores the layer beneath it. */
 static void action_ring_tick(void){if(!S.action_ring_end||S.now<S.action_ring_end||led_job_pending())return;S.action_ring_end=0;(void)job(S.led_path,"pattern","{\"name\":\"stop\",\"owner\":\"" SERVICE_RING_OWNER "\"}",0,0);}

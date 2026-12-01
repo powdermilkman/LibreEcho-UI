@@ -116,7 +116,7 @@ acknowledged as finished without playing, unless they are allowed in the web
 page (`PUT /api/v1/dnd` with `"announcements": true`). The ring look's pulse,
 the indicator dot and the announcement setting are only in the web page.
 
-The satellite also offers three **device actions** for Home Assistant automations
+The satellite also offers five **device actions** for Home Assistant automations
 (ESPHome user services, under the device's ESPHome services in HA, for example
 `esphome.<device>_announce`). Each validates its arguments first; a malformed
 call disconnects that Home Assistant client and changes nothing. A call that
@@ -133,6 +133,49 @@ than queued, so the device's own activity keeps priority.
   `Flash`) and `duration` (integer, 1-300 seconds). Shows the colour on the ring
   for the duration, then releases only that overlay; the ring returns to what it
   was showing before.
+- **set_ambient**: `name` (string, 1-15 of `a-z`, `0-9`, `_`, `-`; not `all`),
+  `colour` (`#RRGGBB`), `effect` (`Solid` or `Breathe`), `brightness` (integer
+  1-100) and `minutes` (integer 0-1440; 0 keeps it until cleared). Shows an
+  **ambient glance**, see below. Setting a name again updates it in place.
+  Unlike the other actions it is not ignored while the device is busy: the
+  glance simply waits under whatever is showing.
+- **clear_ambient**: `name` (a glance name, or `all`).
+
+### Ambient ring
+
+Ambient glances are quiet colours for Home Assistant states you want to see
+at a glance: rain in the next hour, a door left unlocked, trash day. They are
+the resting ring, so anything else the ring has to say comes first: a voice
+turn, a timer countdown or ringing, the volume meter, `set_ring` and the LED
+ring light, the music visualizer, a sunrise alarm and Do not disturb all hide
+them, and they come back afterwards. Idle auto-off does not hide them, since
+they were asked for. Up to four glances share the ring in equal arcs (three
+pixels each with four), starting at the front, in the order they were first
+set; a fifth is refused until one is cleared. `Breathe` slowly pulses its arc
+(about 4 s). Brightness is relative between glances: the brightest sets the
+ring's level and the others are drawn dimmer beside it, all under the ring's
+own brightness limits and the Do not disturb cap.
+
+Glances live in memory, so a reboot clears them: have your automation set
+them again when the device reconnects, or use the blueprint in
+`docs/blueprints/libreecho_ambient_glance.yaml`, which shows a colour while
+an entity is in a chosen state and re-applies it when Home Assistant starts
+and every 10 minutes.
+For example:
+
+```yaml
+triggers:
+  - trigger: state
+    entity_id: lock.front_door
+actions:
+  - if: "{{ is_state('lock.front_door', 'unlocked') }}"
+    then:
+      - action: esphome.kitchen_echo_set_ambient
+        data: {name: door, colour: "#ff3000", effect: Breathe, brightness: 30, minutes: 0}
+    else:
+      - action: esphome.kitchen_echo_clear_ambient
+        data: {name: door}
+```
 
 Disabling HA restores the previously selected **Local** or **Custom** mode and
 its settings. Custom Whisper/Piper addresses, model/voice choices and assistant
