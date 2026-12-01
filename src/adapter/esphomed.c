@@ -44,7 +44,7 @@
 #define MUTE_KEY 2U
 /* "Cancel request" button (#404); distinct from small sequential keys. */
 #define CANCEL_KEY 404U
-/* "Stop alarms and timers" button: dismisses everything timerd is ringing, the Home Assistant stand-in for a spoken "stop". */
+/* "Stop alarms and timers" button: dismisses everything timerd is ringing, from dashboards and automations. */
 #define STOP_RINGING_KEY 405U
 /* Separate reply volume (#409): a 0-100 % config number in Home Assistant. */
 #define REPLY_KEY 50U
