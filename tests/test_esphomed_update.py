@@ -72,7 +72,7 @@ class Update(Daemon):
   time.sleep(1.5);self.assertEqual(self.calls(),['install'])
  def test_wrong_key_is_rejected(self):
   # Like every other unknown entity key, this closes the connection and runs nothing.
-  self.subscribed();self.s.sendall(frame(118,pack_key(81)+bytes([0x10,2])))
+  self.subscribed();self.s.sendall(frame(118,pack_key(199)+bytes([0x10,2])))
   with self.assertRaises(EOFError):
    for _ in range(64):receive(self.s)
   time.sleep(.5);self.assertEqual(self.calls(),[])
