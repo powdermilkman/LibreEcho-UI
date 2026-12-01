@@ -1,6 +1,4 @@
 #define _POSIX_C_SOURCE 200809L
-#define LE_INIT_AGENTD "build/libreecho-pr152-agentd.init"
-#define LE_INIT_STTD "build/libreecho-pr152-sttd.init"
 #define LE_INIT_TTSD "build/libreecho-pr152-ttsd.init"
 #define LE_INIT_MDNSD "build/test-control-no-mdns.init"
 #define LE_INIT_ESPHOMED "build/libreecho-pr152-esphomed.init"
@@ -13,7 +11,7 @@
 #include <unistd.h>
 
 static const char *const init_paths[] = {
-    LE_INIT_AGENTD, LE_INIT_STTD, LE_INIT_TTSD, LE_INIT_ESPHOMED
+    LE_INIT_TTSD, LE_INIT_ESPHOMED
 };
 
 static void write_init_script(const char *path, int status)
@@ -57,19 +55,19 @@ int main(void)
         write_init_script(init_paths[i], 0);
 
     /* One restart is accepted; a second cannot create another worker. */
-    assert(apply_voice_pipeline_mode("local") == LE_BUSY);
-    assert(apply_voice_pipeline_mode("local") == LE_BUSY);
+    assert(apply_voice_pipeline_mode("off") == LE_BUSY);
+    assert(apply_voice_pipeline_mode("off") == LE_BUSY);
     wait_for_restart();
     assert(!strcmp(voice_pipeline_restart_state(), "ready"));
 
     /* A child failure is observable and is returned on the next PUT attempt. */
-    write_init_script(LE_INIT_AGENTD, 1);
-    assert(apply_voice_pipeline_mode("local") == LE_BUSY);
+    write_init_script(LE_INIT_ESPHOMED, 1);
+    assert(apply_voice_pipeline_mode("off") == LE_BUSY);
     wait_for_restart();
     assert(!strcmp(voice_pipeline_restart_state(), "failed"));
-    assert(apply_voice_pipeline_mode("local") == LE_IO);
+    assert(apply_voice_pipeline_mode("off") == LE_IO);
 
-    /* Home Assistant is rejected before any local daemon is stopped. */
+    /* Home Assistant is rejected before any daemon is stopped. */
     unlink(LE_INIT_ESPHOMED);
     assert(apply_voice_pipeline_mode("home-assistant") == LE_NOT_SUPPORTED);
 

@@ -2,8 +2,8 @@
  *
  * The real web/js/app.js is driven under a small DOM shim with a recording
  * api() so every control is exercised through its actual on-page handler, not
- * by grepping source text: LED idle/sleep + output/music diagnostics, nursery
- * sounds, USB Opus capability gating, the recent-voice ring (collection,
+ * by grepping source text: LED idle/sleep + output/music diagnostics,
+ * USB Opus capability gating, the recent-voice ring (collection,
  * detail, clear, stale/generation ownership), the Simulation latency alias and
  * the network recovery panel (opt-in auto fallback, owner-prepared secret,
  * stop). web/js/setup.js is driven in its own context for the configured-device
@@ -125,18 +125,11 @@ for (const file of ['web/js/bluetooth.js', 'web/js/integrations-ui.js', 'web/js/
 const state = vm.runInThisContext('state');
 const ledPage = vm.runInThisContext('ledPage');
 const audioPage = vm.runInThisContext('audioPage');
-const nurseryPage = vm.runInThisContext('nurseryPage');
 const pageFromLocation = vm.runInThisContext('pageFromLocation');
 const navItems = vm.runInThisContext('navItems');
 const networkPage = vm.runInThisContext('networkPage');
 const devicePage = vm.runInThisContext('devicePage');
-const newsHtml = vm.runInThisContext('newsHtml');
 const systemPage = vm.runInThisContext('systemPage');
-const bindVoiceHistory = vm.runInThisContext('bindVoiceHistory');
-const voiceHistoryLoad = vm.runInThisContext('voiceHistoryLoad');
-const voiceHistoryDetail = vm.runInThisContext('voiceHistoryDetail');
-const voiceHistoryClear = vm.runInThisContext('voiceHistoryClear');
-const voiceTurnTime = vm.runInThisContext('voiceTurnTime');
 const simHistoryLoad = vm.runInThisContext('simHistoryLoad');
 const recoveryPanel = vm.runInThisContext('recoveryPanel');
 
@@ -146,7 +139,6 @@ function defaultRoute(path, method) {
     if (path === '/led') return LED;
     if (path === '/buttons') return BUTTONS;
     if (path === '/audio') return AUDIO;
-    if (path === '/baby-monitor') return { sources: [] };
     if (path === '/network') return NETWORK;
     if (path === '/status') return { device_state: 'online', uptime_seconds: 1 };
     if (path === '/device') return { name: 'LibreEcho', hostname: 'libreecho', os_version: '0.14.0', room: 'Kitchen <b>' };
@@ -180,8 +172,7 @@ const LED = {
 const BUTTONS = { short_press: 'Start listening', long_press: 'Open pairing mode', hardware_mute: true, action: 'sound', action_sounds: '', action_brightness: 70, mute_brightness: 60, tones: true };
 const AUDIO = {
     volume: 40, notification_volume: 50, microphone_gain: 60, microphone_muted: false, startup_sound: true,
-    amplifier_on: true, output_available: true, tts_voice: 'southern-female', tts_voices: [],
-    noise: { active: false, source: 'brown', bed: 'none', tempo: 60, fade_seconds: 0, level: 40, remaining_seconds: -1 }
+    amplifier_on: true, output_available: true, tts_voice: 'southern-female', tts_voices: []
 };
 const NETWORK = {
     state: 'connected', connectivity: 'healthy', ssid: 'HomeNet', signal: 80, hostname: 'libreecho', dhcp: true,
@@ -256,25 +247,24 @@ async function caseLedControls() {
     checkEqual(callsFor('/led/sleep', 'PUT').length, 0, 'an out-of-range sleep brightness is rejected without a request');
 }
 
-async function caseActionButtonNoise() {
-    /* The action button can be a sleep-sound switch (LibreEcho-Platform#253). */
+async function caseNurseryRemoved() {
+    /* The Nursery page, its sleep sounds and the sleep-sound button action are gone. */
     resetDom(); resetCalls();
     state.page = 'LED & Buttons'; state.renderGeneration++;
     await ledPage(); clearTimers();
-    has(content.innerHTML, '<option >Sleep sound on/off</option>', 'Action button offers Sleep sound on/off');
-    has(content.innerHTML, 'starts white noise that plays until the next press', 'the help text explains the toggle');
-    $app('#action-behaviour').value = 'Sleep sound on/off';
-    await $app('#save-buttons').onclick();
-    clearTimers();
-    const body = lastBody('/buttons', 'PUT');
-    checkEqual(body && body.action, 'noise', 'saving Sleep sound on/off PUTs action "noise"');
-
-    routes['/buttons'] = Object.assign({}, BUTTONS, { action: 'noise' });
-    resetDom();
-    state.page = 'LED & Buttons'; state.renderGeneration++;
-    await ledPage(); clearTimers();
-    delete routes['/buttons'];
-    has(content.innerHTML, '<option selected>Sleep sound on/off</option>', 'a saved "noise" action shows as Sleep sound on/off');
+    check(!content.innerHTML.includes('Sleep sound'), 'the action button no longer offers a sleep sound');
+    checkEqual(navItems().some(([n]) => n === 'Nursery' || n === 'Baby Monitor'), false, 'the menu lists no Nursery page');
+    state.page = 'Audio'; state.renderGeneration++;
+    await audioPage(); clearTimers();
+    check(!content.innerHTML.includes('id="noise-colour"'), 'the Audio page carries no sleep-sounds panel');
+    checkEqual(callsFor('/baby-monitor', 'GET').length + callsFor('/audio/noise', 'POST').length, 0,
+        'no page asks for the removed endpoints');
+    const saved = { loc: globalThis.location, hist: globalThis.history };
+    globalThis.location = { pathname: '/nursery', hash: '', host: 'fake-device' };
+    globalThis.history = { pushState() {}, replaceState() {} };
+    try {
+        checkEqual(pageFromLocation(), 'Overview', 'the old /nursery address falls back to Overview');
+    } finally { globalThis.location = saved.loc; globalThis.history = saved.hist; }
 }
 
 /* #372: Start listening and Play / pause are real, and a long press can do
@@ -456,119 +446,6 @@ async function caseDeviceRoom() {
     checkEqual(JSON.stringify(lastBody('/device', 'PUT')), JSON.stringify({ room: '' }), 'an empty room clears it');
 }
 
-/* #121: the news card says what turning it on fetches, escapes feed text and
-   only links to the project's own HTTPS sites. */
-async function caseNewsCard() {
-    let html = newsHtml({ enabled: false, state: 'disabled', items: [] });
-    has(html, 'id="news-on"', 'news off offers Turn on');
-    has(html, 'nothing about this device is sent', 'news off explains what is fetched');
-    const items = [
-        { id: 'a', type: 'release', date: '2026-10-16', title: '0.14 <img src=x>', summary: 'S', url: 'https://github.com/aslater3/LibreEcho/releases' },
-        { id: 'b', type: 'security', date: '2026-10-15', title: 'Bad link', summary: '', url: 'https://evil.example/x' },
-        { id: 'c', type: 'progress', date: '2026-10-14', title: 'C', summary: '', url: 'https://libreecho.org/c' },
-        { id: 'd', type: 'progress', date: '2026-10-13', title: 'Fourth', summary: '', url: 'https://libreecho.org/d' }
-    ];
-    html = newsHtml({ enabled: true, state: 'stale', last_success_epoch: 1760000000, items });
-    check(!html.includes('<img src=x>'), 'feed titles are escaped');
-    has(html, 'href="https://github.com/aslater3/LibreEcho/releases"', 'project links are kept');
-    check(!html.includes('evil.example'), 'links to other hosts are dropped');
-    has(html, 'Bad link', 'an item with a dropped link still shows as text');
-    has(html, "couldn't refresh", 'stale news says so quietly');
-    check(!html.includes('Fourth'), 'only the newest three show by default');
-    has(html, 'id="news-more"', 'Show all is offered when there are more');
-    check(newsHtml({ enabled: true, state: 'fresh', items }, true).includes('Fourth'), 'Show all shows every item');
-    has(newsHtml(null), 'News unavailable', 'a failed news request shows a quiet note');
-}
-
-async function caseNurserySounds() {
-    /* Issue LibreEcho-Platform#253: sleep sounds moved off the Audio page onto Nursery. */
-    resetDom(); resetCalls();
-    state.page = 'Audio'; state.renderGeneration++;
-    await audioPage(); clearTimers();
-    check(!content.innerHTML.includes('id="noise-colour"'), 'Audio page no longer carries the sleep-sounds panel');
-
-    resetDom(); resetCalls();
-    state.page = 'Nursery'; state.renderGeneration++;
-    await nurseryPage(); clearTimers();
-    const html = content.innerHTML;
-    has(html, 'Sleep sounds', 'Nursery page renders the sleep-sounds panel');
-    has(html, 'Heart rate (beats per minute', 'heartbeat tempo is labelled as a heart rate');
-    has(html, 'Background whoosh', 'the bed is labelled as a background whoosh');
-    check(!/\bBed\b/.test(html), 'the unexplained "Bed" label is gone');
-    has(html, 'Your master volume is not changed', 'the level copy states the master volume is untouched');
-    has(html, 'id="noise-heartbeat-options" hidden', 'heartbeat-only options are hidden for a noise source');
-    has(html, 'id="noise-fade"', 'sleep-sounds panel offers a fade field');
-    {
-        /* A stray </div> once closed the page grid early and pushed the
-           panels after it out of the layout. */
-        state.page = 'Nursery'; state.renderGeneration++;
-        routes['/baby-monitor'] = { sources: [{ id: '0:24', name: 'Array', card: 0, device: 24, microphones: [{ channel: 0, name: 'Mic 1' }] }], calibration: { complete: false } };
-        await nurseryPage(); clearTimers();
-        const full = content.innerHTML;
-        delete routes['/baby-monitor'];
-        checkEqual((full.match(/<div\b/g) || []).length, (full.match(/<\/div>/g) || []).length,
-            'Nursery markup has balanced <div> tags with a microphone source present');
-        check(full.includes('Microphone source') && full.includes('Listen in') && full.includes('Sleep sounds'), 'all three Nursery panels render with a source present');
-        state.page = 'Nursery'; state.renderGeneration++;
-        await nurseryPage(); clearTimers();
-    }
-    has(html, '<option value="heartbeat"', 'heartbeat source is selectable');
-
-    $app('#noise-colour').value = 'heartbeat';
-    $app('#noise-colour').onchange();
-    checkEqual($app('#noise-heartbeat-options').hidden, false, 'choosing Heartbeat reveals heart rate and background');
-    $app('#noise-bed').value = 'brown';
-    $app('#noise-level').value = '30';
-    $app('#noise-minutes').value = '60';
-    $app('#noise-tempo').value = '72';
-    $app('#noise-fade').value = '120';
-    const monitorReads = callsFor('/baby-monitor', 'GET').length;
-    await $app('#noise-start').onclick();
-    clearTimers();
-    const body = lastBody('/audio/noise', 'POST');
-    checkEqual(JSON.stringify(body),
-        JSON.stringify({ colour: 'heartbeat', source: 'heartbeat', bed: 'brown', level: 30, minutes: 60, fade_seconds: 120, tempo: 72 }),
-        'starting a heartbeat POSTs source/bed/tempo/fade/timer/level');
-    checkEqual(callsFor('/baby-monitor', 'GET').length, monitorReads,
-        'starting a sleep sound refreshes its panel only, so a live monitor stream keeps its controls');
-
-    /* A plain noise sends no heart rate and no background, whatever the hidden fields hold. */
-    resetCalls();
-    $app('#noise-colour').value = 'pink';
-    $app('#noise-tempo').value = '5';
-    await $app('#noise-start').onclick();
-    clearTimers();
-    const plain = lastBody('/audio/noise', 'POST');
-    check(plain && plain.bed === 'none' && !('tempo' in plain), 'a noise source omits tempo and sends no background');
-
-    /* A fade longer than the timer is rejected before any request. */
-    resetCalls();
-    $app('#noise-minutes').value = '15';
-    $app('#noise-fade').value = '3000';
-    await $app('#noise-start').onclick();
-    clearTimers();
-    checkEqual(callsFor('/audio/noise', 'POST').length, 0, 'a fade longer than the timer is rejected client-side');
-
-    checkEqual(typeof $app('#noise-stop').onclick, 'function', 'the Stop control is bound to a handler');
-    checkEqual(state.busy, false, 'the page is not busy before Stop');
-    await $app('#noise-stop').onclick();
-    clearTimers();
-    checkEqual(callsFor('/audio/noise', 'DELETE').length, 1, 'Stop DELETEs the sleep-sounds endpoint');
-    check(callsFor('/audio/noise', 'DELETE')[0].headers['X-LibreEcho-CSRF'] !== undefined, 'Stop carries the CSRF header');
-}
-
-async function caseNurseryLegacyRoute() {
-    const replaced = [];
-    const saved = { loc: globalThis.location, hist: globalThis.history };
-    globalThis.location = { pathname: '/baby-monitor', hash: '', host: 'fake-device' };
-    globalThis.history = { pushState() {}, replaceState(_s, _t, url) { replaced.push(url); } };
-    try {
-        checkEqual(pageFromLocation(), 'Nursery', 'the old /baby-monitor address opens the Nursery page');
-        checkEqual(replaced[0], '/nursery', 'the old address is rewritten to /nursery');
-        checkEqual(navItems().some(([n]) => n === 'Baby Monitor'), false, 'the menu no longer lists Baby Monitor');
-    } finally { globalThis.location = saved.loc; globalThis.history = saved.hist; }
-}
-
 async function caseUsbCapabilityGate() {
     const OTA = { supported: true, current_slot: 'a', inactive_slot: 'b', state: 'idle', progress: 0, channel: 'stable', latest_version: '0.14.0', automatic_updates: false, rollback_available: false, source_reachable: 'true' };
     routes['/system/update'] = OTA;
@@ -617,197 +494,6 @@ async function caseUsbCapabilityGate() {
     await systemPage(); await settle(5); clearTimers();
     check(!/clip\.opus[\s\S]{0,80}Play/.test($app('#usb-storage').innerHTML),
         'a missing capability is treated as mp3-only, never opus');
-}
-
-function voiceTurns() {
-    return [
-        { id: 6, at_ms: 6000, status: 'complete', preview: 'sixth' },
-        { id: 12, at_ms: 12000, status: 'complete', preview: 'twelfth' },
-        { id: 3, at_ms: 3000, status: 'complete', preview: 'third' },
-        { id: 11, at_ms: 11000, status: 'error', preview: 'eleventh' },
-        { id: 1, at_ms: 1000, status: 'complete', preview: 'first' },
-        { id: 10, at_ms: 10000, status: 'complete', preview: 'tenth' },
-        { id: 2, at_ms: 2000, status: 'complete', preview: 'second' },
-        { id: 9, at_ms: 9000, status: 'complete', preview: 'ninth' },
-        { id: 4, at_ms: 4000, status: 'complete', preview: 'fourth' },
-        { id: 8, at_ms: 8000, status: 'complete', preview: 'eighth' },
-        { id: 5, at_ms: 5000, status: 'complete', preview: 'fifth' },
-        { id: 7, at_ms: 7000, status: 'complete', preview: 'seventh' }
-    ];
-}
-
-async function caseRecentVoiceCollection() {
-    resetDom(); resetCalls();
-    $app('#voice-history').innerHTML = '';
-    routes['/assistant/history'] = { history_generation: 4, capacity: 10, turns: voiceTurns() };
-    bindVoiceHistory();
-    await settle(8);
-    const html = $app('#voice-history').innerHTML;
-    const order = [...html.matchAll(/class="voice-turn" role="listitem" data-id="(\d+)"/g)].map(m => Number(m[1]));
-    checkEqual(order.length, 10, 'the recent-voice ring is capped at 10 rows');
-    checkEqual(order[0], 12, 'recent voice is newest-first');
-    checkEqual(order[1], 11, 'newest-first ordering continues');
-    check(html.indexOf('twelfth') < html.indexOf('sixth'), 'the newest preview precedes older previews');
-    check(!/role="listitem" data-id="1"/.test(html), 'older turns beyond the cap are omitted');
-    has(html, 'error', 'a failed turn renders its error status');
-}
-
-/* Canonical schema. voice_history.c serializes each turn's moment as an ISO
-   8601 `timestamp` with a numeric offset (e.g. 2026-09-30T21:00:12+00:00), not
-   the pre-0.14 latency `at_ms`. The panel must render that time, order by it,
-   and never print "—" for a valid canonical record; a missing or unparseable
-   value must still degrade to "—" rather than "Invalid Date"/NaN. */
-function canonicalStamp(id) {
-    return new Date(Date.UTC(2026, 8, 30, 21, 0, id)).toISOString().replace(/\.000Z$/, '+00:00');
-}
-function canonicalVoiceTurns() {
-    return voiceTurns().map(t => ({
-        id: t.id, timestamp: canonicalStamp(t.id), status: t.status,
-        transcript_preview: t.preview, response_preview: '',
-        transcript_truncated: false, response_truncated: false,
-        transcript_length: 0, response_length: 0, stt_ms: 0, assistant_ms: 0, tts_ms: 0, error: null
-    }));
-}
-
-async function caseRecentVoiceCanonicalTimestamp() {
-    resetDom(); resetCalls();
-    routes['/assistant/history'] = { history_generation: 7, capacity: 10, count: 12, preview_chars: 64, turns: canonicalVoiceTurns() };
-    bindVoiceHistory();
-    await settle(8);
-    const html = $app('#voice-history').innerHTML;
-    const order = [...html.matchAll(/class="voice-turn" role="listitem" data-id="(\d+)"/g)].map(m => Number(m[1]));
-    checkEqual(order.length, 10, 'the canonical ring is capped at 10 rows');
-    checkEqual(order[0], 12, 'canonical turns are ordered newest-first by their ISO timestamp');
-    checkEqual(order[1], 11, 'canonical newest-first ordering continues');
-    const times = [...html.matchAll(/<time>([^<]*)<\/time>/g)].map(m => m[1]);
-    checkEqual(times.length, 10, 'every canonical row renders a <time>');
-    check(times.every(v => v && v !== '—'), 'no canonical row shows a placeholder dash for a valid timestamp');
-    checkEqual(times[0], new Date(canonicalStamp(12)).toLocaleTimeString(), 'the newest canonical row renders its ISO timestamp');
-    /* transcript_preview (not the legacy `preview`) is the canonical text field. */
-    has(html, 'twelfth', 'the canonical transcript_preview is rendered');
-    check(!/—/.test(html), 'no placeholder dash leaks into the canonical list');
-
-    /* Safe fallback: missing, empty or unparseable times degrade to "—". */
-    checkEqual(voiceTurnTime({}), '—', 'a turn with no time field falls back to a dash');
-    checkEqual(voiceTurnTime({ timestamp: '' }), '—', 'an empty timestamp falls back to a dash');
-    checkEqual(voiceTurnTime({ timestamp: 'not-a-date' }), '—', 'an unparseable timestamp falls back to a dash');
-    checkEqual(voiceTurnTime({ timestamp: '1970-01-01T00:00:00+00:00' }), '—', 'the device epoch fallback stamp still reads as unknown');
-
-    /* Legacy at_ms/at is preserved for the pre-0.14 shape. */
-    checkEqual(voiceTurnTime({ at_ms: 9000 }), new Date(9000).toLocaleTimeString(), 'legacy at_ms still renders its time');
-    checkEqual(voiceTurnTime({ at: 12000 }), new Date(12000).toLocaleTimeString(), 'legacy at still renders its time');
-    checkEqual(voiceTurnTime({ at_ms: 9000, timestamp: canonicalStamp(12) }), new Date(canonicalStamp(12)).toLocaleTimeString(),
-        'the canonical timestamp wins over a stale legacy at_ms');
-}
-
-async function caseRecentVoiceLegacyOrderingPreserved() {
-    resetDom(); resetCalls();
-    routes['/assistant/history'] = { history_generation: 4, turns: voiceTurns() };
-    bindVoiceHistory();
-    await settle(8);
-    const html = $app('#voice-history').innerHTML;
-    const order = [...html.matchAll(/class="voice-turn" role="listitem" data-id="(\d+)"/g)].map(m => Number(m[1]));
-    checkEqual(order[0], 12, 'legacy at_ms fixtures still order newest-first');
-    check(!/—/.test(html), 'legacy at_ms fixtures still render a time, not a dash');
-}
-
-/* Regression (Codex review on d650caf): the row status pill used a
-   `not error|fail -> success` test, so a timed_out or cancelled turn rendered
-   green. Only the canonical `completed` status may read as success; timed_out
-   (and the stt/tts failures) are failures and a cancelled turn is neutral. */
-async function caseRecentVoiceStatusClasses() {
-    resetDom(); resetCalls();
-    routes['/assistant/history'] = { history_generation: 9, capacity: 10, turns: [
-        { id: 5, timestamp: canonicalStamp(5), status: 'completed', transcript_preview: 'done' },
-        { id: 4, timestamp: canonicalStamp(4), status: 'timed_out', transcript_preview: 'late' },
-        { id: 3, timestamp: canonicalStamp(3), status: 'cancelled', transcript_preview: 'stopped' },
-        { id: 2, timestamp: canonicalStamp(2), status: 'stt_failed', transcript_preview: '' },
-        { id: 1, timestamp: canonicalStamp(1), status: 'tts_failed', transcript_preview: 'heard' }
-    ] };
-    bindVoiceHistory();
-    await settle(8);
-    const html = $app('#voice-history').innerHTML;
-    check(/<span class="status ok">completed<\/span>/.test(html), 'a completed turn is styled success');
-    check(/<span class="status error">timed_out<\/span>/.test(html), 'a timed_out turn is styled as a failure');
-    check(/<span class="status neutral">cancelled<\/span>/.test(html), 'a cancelled turn is neutral, never success');
-    check(/<span class="status error">stt_failed<\/span>/.test(html), 'an stt_failed turn is styled as a failure');
-    check(/<span class="status error">tts_failed<\/span>/.test(html), 'a tts_failed turn is styled as a failure');
-    check(!/class="status ok">(timed_out|cancelled|stt_failed|tts_failed)/.test(html), 'no non-completed status is ever styled success');
-}
-
-async function caseRecentVoiceDetailEscaped() {
-    resetDom();
-    const body = makeElement('detail-body'); body.innerHTML = ''; body.hidden = true;
-    const box = makeElement('turn'); box.querySelector = sel => sel === '.voice-detail-body' ? body : null;
-    const btn = makeElement('detail'); btn.closest = () => box; btn.dataset = { id: '11' };
-    routes['/assistant/history/11'] = { id: 11, transcript: '<b>hello</b>', response: 'hi & bye', status: 'complete' };
-    await voiceHistoryDetail('11', btn);
-    has(body.innerHTML, '&lt;b&gt;hello&lt;/b&gt;', 'the transcript is escaped when opened');
-    has(body.innerHTML, 'hi &amp; bye', 'the response is escaped when opened');
-    checkEqual(callsFor('/assistant/history/11').length, 1, 'opening a turn fetches its detail endpoint');
-}
-
-async function caseRecentVoiceStaleDetail() {
-    resetDom();
-    const body = makeElement('detail-body'); body.hidden = true; body.isConnected = true;
-    const box = makeElement('turn'); box.querySelector = () => body;
-    const btn = makeElement('detail'); btn.closest = () => box; btn.dataset = { id: '5' };
-    let release;
-    routes['/assistant/history/5'] = () => new Promise(resolve => { release = resolve; });
-    const pending = voiceHistoryDetail('5', btn);
-    await settle();
-    /* Clearing bumps the generation: the in-flight detail must not paint. */
-    await voiceHistoryClear();
-    release({ id: 5, transcript: 'stale transcript', response: 'stale', status: 'complete' });
-    await pending;
-    check(!body.innerHTML.includes('stale transcript'), 'a detail response superseded by clear does not overwrite the list');
-}
-
-/* Regression (Codex review on bcfef3e): the shared api() helper only attached
- * the CSRF header when a body was present, so the bodyless DELETE the Recent
- * voice Clear button sends was refused with 403 and history was never cleared.
- * Assert on the fetch options the shipped helper actually built. */
-async function caseVoiceClearSendsCsrf() {
-    resetDom(); resetCalls();
-    state.csrf = 'csrf-token';
-    routes['/assistant/history'] = { turns: [], history_generation: 2 };
-    await voiceHistoryClear();
-    const del = callsFor('/assistant/history', 'DELETE');
-    checkEqual(del.length, 1, 'Clear issues a DELETE for the voice history');
-    checkEqual(del[0].headers['X-LibreEcho-CSRF'], 'csrf-token',
-        'the bodyless DELETE carries the CSRF header');
-    check(!('Content-Type' in del[0].headers), 'a bodyless DELETE sends no Content-Type');
-    resetCalls();
-    await voiceHistoryLoad();
-    const get = callsFor('/assistant/history', 'GET');
-    checkEqual(get.length, 1, 'Refresh GETs the voice history');
-    check(!('X-LibreEcho-CSRF' in get[0].headers), 'a GET is not sent a CSRF header');
-    delete routes['/assistant/history'];
-}
-
-async function caseRecentVoiceLoadRace() {
-    resetDom(); resetCalls();
-    const box = $app('#voice-history');
-    let release;
-    routes['/assistant/history'] = () => new Promise(resolve => { release = resolve; });
-    const first = voiceHistoryLoad();
-    await settle();
-    routes['/assistant/history'] = { history_generation: 9, turns: [{ id: 99, at_ms: 9000, status: 'complete', preview: 'fresh' }] };
-    const second = voiceHistoryLoad();
-    await settle(8);
-    check(box.innerHTML.includes('fresh'), 'the newer collection renders');
-    release({ history_generation: 8, turns: [{ id: 1, at_ms: 1000, status: 'complete', preview: 'stale-old' }] });
-    await first; await second;
-    check(!box.innerHTML.includes('stale-old'), 'a stale collection response cannot overwrite the newer list');
-}
-
-async function caseSimulationLatencyAlias() {
-    resetDom(); resetCalls();
-    routes['/assistant/latency'] = { history_generation: 5, turns: [{ at_ms: 1000, first_pcm_ms: 250 }] };
-    localStorage.removeItem('libreecho-simulation-device-history');
-    await simHistoryLoad();
-    checkEqual(callsFor('/assistant/latency').length, 1, 'the Simulation history reads the new latency alias');
-    checkEqual(callsFor('/assistant/history', 'GET').length, 0, 'the Simulation history no longer reads the voice collection');
 }
 
 async function caseNetworkRecovery() {
@@ -1055,7 +741,7 @@ async function main() {
     const watchdog = setTimeout(() => { console.error('feature batch UI: timed out'); process.exit(1); }, 30000);
     const cases = [
         ['LED idle/sleep controls and diagnostics', caseLedControls],
-        ['action button sleep-sound toggle', caseActionButtonNoise],
+        ['nursery page and sleep sounds are removed', caseNurseryRemoved],
         ['action button start listening, play/pause and long press', caseActionButtonLongPress],
         ['LED diagnostics escape untrusted text', caseLedDiagnosticsEscaped],
         ['SSH status note (#24)', caseSshStatusNote],
@@ -1063,19 +749,7 @@ async function main() {
         ['appearance panel (#188)', caseAppearance],
         ['local services panel (#170)', caseLocalServices],
         ['device room field (#64)', caseDeviceRoom],
-        ['news card (#121)', caseNewsCard],
-        ['nursery sounds source/bed/tempo/fade/timer', caseNurserySounds],
-        ['nursery legacy route', caseNurseryLegacyRoute],
         ['USB .opus gated by advertised capability', caseUsbCapabilityGate],
-        ['recent voice newest-first cap of 10', caseRecentVoiceCollection],
-        ['recent voice canonical ISO timestamp rendering', caseRecentVoiceCanonicalTimestamp],
-        ['recent voice legacy at_ms ordering preserved', caseRecentVoiceLegacyOrderingPreserved],
-        ['recent voice status classes are truthful', caseRecentVoiceStatusClasses],
-        ['recent voice detail fetch and escaping', caseRecentVoiceDetailEscaped],
-        ['recent voice stale detail after clear', caseRecentVoiceStaleDetail],
-        ['recent voice Clear sends the CSRF header', caseVoiceClearSendsCsrf],
-        ['recent voice stale collection race', caseRecentVoiceLoadRace],
-        ['Simulation history uses the latency alias', caseSimulationLatencyAlias],
         ['network recovery save/validate', caseNetworkRecovery],
         ['network recovery owner-prepared secret', caseRecoverySecret],
         ['LED and recovery Save controls are wired through bindDirty', caseSaveControlsBindDirty],

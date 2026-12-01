@@ -53,16 +53,20 @@ curl -fsS -X POST "$URL/api/v1/setup" \
   --data '{"hostname":"airplay-setup-test","ssid":"Open Test Network","security":"open","password":"","volume":52,"wake_word":"LibreEcho","wake_sensitivity":70,"local_only":true,"diagnostic_telemetry":false}' \
   >"$TMP/setup.json"
 jq -e '.ok == true and .data.completed == true' "$TMP/setup.json" >/dev/null
-jq -e '.integrations == 20 and .wake_word == "LibreEcho" and .wake_sensitivity == 70' "$CFG" >/dev/null
+jq -e '.integrations == 4 and .wake_word == "LibreEcho" and .wake_sensitivity == 70' "$CFG" >/dev/null
 test -f "$ACTIVATOR_MARKER"
 test -f "$READY"
 
-curl -fsS -X PUT "$URL/api/v1/integrations/airplay2" \
-  -H "X-LibreEcho-CSRF: $CSRF" \
-  -H 'Content-Type: application/json' \
-  --data '{"enabled":false}' \
-  >"$TMP/disable.json"
-jq -e '.ok == true and (.data.items[] | select(.id == "airplay2") | .enabled == false)' "$TMP/disable.json" >/dev/null
+# AirPlay 2 and Spotify Connect are not part of this build: no toggle, no list entry.
+for removed in airplay2 spotify; do
+  code=$(curl -sS -o "$TMP/removed.json" -w '%{http_code}' -X PUT "$URL/api/v1/integrations/$removed" \
+    -H "X-LibreEcho-CSRF: $CSRF" -H 'Content-Type: application/json' --data '{"enabled":true}')
+  [ "$code" = 404 ]
+done
+code=$(curl -sS -o "$TMP/removed.json" -w '%{http_code}' "$URL/api/v1/spotify")
+[ "$code" = 404 ]
+curl -fsS "$URL/api/v1/integrations" |
+  jq -e '[.data.items[].id] | index("airplay2") == null and index("spotify") == null' >/dev/null
 jq -e '.integrations == 4' "$CFG" >/dev/null
 
 kill "$pid"
@@ -70,10 +74,14 @@ wait "$pid" 2>/dev/null || true
 pid=0
 PORT=$((PORT + 1))
 URL="http://127.0.0.1:$PORT"
+# A configuration saved by an older build may still carry the removed bits
+# (16 AirPlay, 32 Spotify); they are dropped on load and stay dropped on save.
+jq '.integrations = (.integrations + 48)' "$CFG" >"$TMP/old-config.json"
+cp "$TMP/old-config.json" "$CFG"
 start_server
-curl -fsS "$URL/api/v1/integrations" >"$TMP/restarted-integrations.json"
-jq -e '.data.items[] | select(.id == "airplay2") | .enabled == false' \
-  "$TMP/restarted-integrations.json" >/dev/null
+curl -fsS "$URL/api/v1/config/export" | jq -e '.data.integrations == 4' >/dev/null
+curl -fsS "$URL/api/v1/integrations" |
+  jq -e '[.data.items[].id] | index("airplay2") == null and index("spotify") == null' >/dev/null
 kill "$pid"
 wait "$pid" 2>/dev/null || true
 pid=0
@@ -117,4 +125,4 @@ jq -e '.ok == false and (.error.message | test("feature services"; "i"))' \
   "$TMP/setup-failure.json" >/dev/null
 [ ! -e "$CFG.setup-complete" ]
 
-printf '%s\n' 'AirPlay setup default and explicit disable persistence: ok'
+printf '%s\n' 'setup leaves AirPlay off; removed integrations stay removed: ok'

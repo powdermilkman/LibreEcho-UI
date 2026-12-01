@@ -14,14 +14,19 @@ Echo microphones -> calibration / AEC / beam selection
 
 The satellite is `libreecho-esphomed`, implemented in C99 for ARM32; it does not
 require the Python Linux Voice Assistant runtime. The Wyoming satellite daemon
-is removed for 0.14. Wyoming Whisper and Piper **clients** remain supported in
-Custom mode, independently of Home Assistant mode.
+is removed for 0.14, and the on-device Local and Custom pipelines (speech
+recognition, the assistant, and the Wyoming Whisper and Piper clients) are
+removed too: Home Assistant is the only voice pipeline.
 
 ## Home Assistant setup
 
-Enable **Home Assistant** on the Integrations page. Add the device through Home
-Assistant's **ESPHome** integration, using the device's LAN address and TCP port
-`6053` if discovery is unavailable. Select an Assist pipeline in Home Assistant.
+Voice with Home Assistant is on from first setup (the setup wizard's **Use
+voice with Home Assistant** switch, on by default; it can be changed later on
+the Integrations page). Add the device through Home Assistant's **ESPHome**
+integration: it is normally discovered, otherwise use the device's hostname or
+LAN address and TCP port `6053`. Until Home Assistant connects, the control
+centre's overview shows these steps, and its status panel shows whether Home
+Assistant is connected. Select an Assist pipeline in Home Assistant.
 Local STT, local assistant dispatch and local TTS stay stopped while HA owns
 voice. `waked`, `micd`, `audiod`, calibration and AEC remain device-side owners.
 Only final post-AEC mono 16-bit PCM at 16 kHz is sent upstream; raw microphone
@@ -243,7 +248,7 @@ Whisper/Piper endpoints in HA mode.
 
 Native wake selection is persisted independently as `esphome_active_wake_word`
 (default Alexa, empty disabled, or `alexa_v0.1`) and survives ordinary config
-saves without replacing Local/Custom wake settings. Validated `set_word` reloads
+saves. Validated `set_word` reloads
 the existing inference worker with a bounded five-second wait; the satellite
 allows six seconds for that transaction while ordinary adapter deadlines stay
 at 500 ms. Host lifecycle tests script only ONNX compute; trained-model quality

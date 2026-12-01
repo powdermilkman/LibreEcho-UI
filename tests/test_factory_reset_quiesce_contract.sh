@@ -8,7 +8,6 @@ assert '"/etc/init.d/libreecho-btd.init"' in source
 assert '"/etc/init.d/libreecho-ledd.init"' in source
 assert '"/etc/init.d/libreecho-networkd.init"' in source
 assert '"/etc/init.d/libreecho-timerd.init"' in source
-assert '"/etc/init.d/libreecho-agentd.init"' in source
 assert '"/etc/init.d/libreecho-waked.init"' in source
 start = source.index('static const char *const factory_reset_services[]')
 table = source[start:source.index('};', start)]
@@ -18,7 +17,7 @@ services = [line for line in table.splitlines() if '"/etc/init.d/' in line]
 assert services[0].strip().startswith('"/etc/init.d/libreecho-watchdogd.init"'), services
 for expected in ('libreecho-btd.init', 'libreecho-ledd.init',
                  'libreecho-networkd.init', 'libreecho-timerd.init',
-                 'libreecho-agentd.init', 'libreecho-waked.init',
+                 'libreecho-waked.init',
                  'libreecho-micd.init'):
     assert expected in table, expected
 # waked is quiesced because it is not a reader: the one-shot dump request has it

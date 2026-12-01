@@ -71,8 +71,9 @@ static int make_listener(const char *path)
 
 /*
  * Mock state is seeded from a control file so each case can set up "radio
- * playing", "sleep sound on" or "muted" without restarting the mock:
- * "muted noise radio_playing radio_paused" as four integers.
+ * playing" or "muted" without restarting the mock: "muted unused
+ * radio_playing radio_paused" as four integers (the second was the removed
+ * sleep sound and stays 0).
  */
 static char state_path[256];
 
@@ -119,14 +120,8 @@ static void mock_daemon(int listen_fd, int kind)
         snprintf(response, sizeof(response), "{\"v\":1,\"id\":1,\"ok\":true,\"data\":{}}\n");
         if (kind == MOCK_AUDIO && strstr(request, "\"cmd\":\"status\"")) {
             snprintf(response, sizeof(response),
-                     "{\"v\":1,\"id\":1,\"ok\":true,\"data\":{\"volume\":50,\"muted\":%s,"
-                     "\"noise_active\":%s,\"noise_source\":\"pink\",\"noise_bed\":\"rain\","
-                     "\"noise_level\":55}}\n",
-                     muted ? "true" : "false", noise ? "true" : "false");
-        } else if (kind == MOCK_AUDIO && strstr(request, "\"cmd\":\"noise_stop\"")) {
-            write_state(muted, 0, playing, paused);
-        } else if (kind == MOCK_AUDIO && strstr(request, "\"cmd\":\"noise_start\"")) {
-            write_state(muted, 1, playing, paused);
+                     "{\"v\":1,\"id\":1,\"ok\":true,\"data\":{\"volume\":50,\"muted\":%s}}\n",
+                     muted ? "true" : "false");
         } else if (kind == MOCK_RADIO && strstr(request, "\"cmd\":\"status\"")) {
             /* A title that spells a member name must not be read as one. */
             snprintf(response, sizeof(response),
@@ -244,30 +239,7 @@ int main(void)
     CHECK(count_in(MOCK_LED, "\"owner\":\"action\"") == 2);
     CHECK(count_in(MOCK_AUDIO, "\"cmd\":\"cue\"") == 0);
 
-    /* Play / pause, sleep sound: stopped, then started again as it was. */
-    write_state(0, 1, 0, 0);
-    truncate_logs();
-    CHECK(action_play_pause(&ctx) == 1);
-    CHECK(count_in(MOCK_AUDIO, "\"cmd\":\"noise_stop\"") == 1);
-    CHECK(ctx.paused_source == PAUSED_NOISE);
-    CHECK(action_play_pause(&ctx) == 2);
-    CHECK(count_in(MOCK_AUDIO, "\"cmd\":\"noise_start\"") == 1);
-    CHECK(count_in(MOCK_AUDIO, "\"source\":\"pink\"") == 1);
-    CHECK(count_in(MOCK_AUDIO, "\"bed\":\"rain\"") == 1);
-    CHECK(count_in(MOCK_AUDIO, "\"level\":55") == 1);
-    CHECK(count_in(MOCK_AUDIO, "\"minutes\":0") == 1);
-    CHECK(ctx.paused_source == PAUSED_NONE);
-
-    /* A stopped sleep sound is resumed before a radio someone else paused. */
-    write_state(0, 1, 0, 0);
-    CHECK(action_play_pause(&ctx) == 1);
-    write_state(0, 0, 0, 1);
-    truncate_logs();
-    CHECK(action_play_pause(&ctx) == 2);
-    CHECK(count_in(MOCK_AUDIO, "\"cmd\":\"noise_start\"") == 1);
-    CHECK(count_in(MOCK_RADIO, "\"cmd\":\"resume\"") == 0);
-
-    /* Nothing LibreEcho controls is playing (AirPlay, Bluetooth, silence):
+    /* Nothing LibreEcho controls is playing (Bluetooth, silence):
        nothing is sent anywhere, and the press is refused audibly. */
     write_state(0, 0, 0, 0);
     ctx.paused_source = PAUSED_NONE;

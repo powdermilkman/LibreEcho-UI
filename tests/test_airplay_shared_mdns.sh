@@ -47,8 +47,10 @@ grep -Fq 'LE_MDNS_AVAHI_PIDFILE' "$SOURCE"
 grep -Fq 'shairport_path' "$SOURCE"
 grep -Fq 'nqptp_path' "$SOURCE"
 grep -Fq 'metadata_fifo_open' "$SOURCE"
-grep -Fq 'ARGS="$ARGS --enable-on-start"' "$SCRIPT"
-grep -Fq 'integrations & 16' "$SCRIPT"
+# AirPlay 2 was removed: the wrapper never asks the controller to start it.
+! grep -Fq -- '--enable-on-start' "$SCRIPT"
+! grep -Fq 'integrations & 16' "$SCRIPT"
+grep -Fq 'integrations & 64' "$SCRIPT"
 grep -Fq 'source_socket=/run/libreecho/led.sock' "$SCRIPT"
 
 # The controller may not sweep unrelated processes.
