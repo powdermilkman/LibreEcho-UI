@@ -101,7 +101,7 @@
 /* Room (#64) as a writable ESPHome text entity, so Home Assistant (and the ha-libreecho companion
  * integration, which keeps it in step with the device's HA area) can read and change it. The web UI
  * stays the other writer: the value is re-read from web-config.json every SETTINGS_POLL_MS. */
-#define ROOM_TEXT_KEY 73U
+#define ROOM_TEXT_KEY 83U
 #define ROOM_TEXT_MAX 48U
 #define TEXT_ENTITY_LIST_TYPE 97U
 #define TEXT_ENTITY_STATE_TYPE 98U
