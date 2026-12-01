@@ -20,8 +20,13 @@ class SilentWake(Fixture):
         wake.wake(100)
         self.assertEqual(receive(self.s)[0], 90)
         # Calls 0 and 1 are the daemon's startup releases of any stale HA light overlay (#395)
-        # and of any stale set_ring overlay (#397); the listening indicator is the next pattern.
-        listening = self.wait_call('led', 'pattern', 2)['args']
+        # and of any stale set_ring overlay (#397). The turn start then sends the listening
+        # indicator and releases the wakeword owner; the two are separate jobs, so ledd may
+        # receive them in either order. Pick the esphome-owned one.
+        self.wait_call('led', 'pattern', 3)
+        turn_start = [req['args'] for req in self.adapters['led'].calls if req['cmd'] == 'pattern'][2:4]
+        listening = next(args for args in turn_start if args.get('owner') == 'esphome')
+        self.assertIn({'name': 'stop', 'owner': 'wakeword'}, turn_start)
         self.assertEqual((listening['name'], listening['profile'], listening['owner'], listening['repeats']),
                          ('pulse', 'listening', 'esphome', 0))
         # A turn indicator must never persist ring state via animate (#esphome-led).
@@ -43,7 +48,18 @@ class SilentWake(Fixture):
         self.assertFalse(any(req['cmd'] == 'cue' for req in self.adapters['audio'].calls))
         # The ended turn's indicator must expire on its own: a finite flash or an
         # owner release, never an open-ended breathing animation.
-        ended = self.wait_call('led', 'pattern', 3)['args']
+        # Idle releases this owner and the wakeword owner again, in either order;
+        # the ended-turn indicator is the first esphome-owned pattern after the turn start.
+        self.wait_call('led', 'pattern', 4)
+        deadline = time.monotonic() + 2
+        while True:
+            ended_calls = [req['args'] for req in self.adapters['led'].calls
+                           if req['cmd'] == 'pattern'][4:]
+            ended = next((args for args in ended_calls if args.get('owner') == 'esphome'), None)
+            if ended or time.monotonic() > deadline:
+                break
+            time.sleep(.01)
+        self.assertIsNotNone(ended, 'missing the ended-turn indicator')
         self.assertEqual(ended['owner'], 'esphome')
         self.assertTrue(ended['name'] == 'stop' or (ended['name'] == 'flash' and 0 < ended['repeats'] <= 5), ended)
         self.assertFalse(any(req['cmd'] == 'animate' for req in self.adapters['led'].calls))

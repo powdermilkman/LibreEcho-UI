@@ -985,6 +985,7 @@ includes the persisted `listening` object and the latest bounded restart state:
   "noise_suppression": false,
   "restart": {
     "state": "ready",
+    "phase": "",
     "error": ""
   }
 }
@@ -1031,11 +1032,18 @@ voice. There is no legacy satellite selector or compatibility state.
 
 On Linux, activation is a bounded tracked restart job without blocking normal
 APIs. The accepted response is `202` with `restart.state: "pending"`; a second
-voice update while pending receives `409`. Poll GET for completion. A failed
-transition restores persisted voice intent and the prior running service graph,
-then reports `failed` with a nonempty `restart.error`. Rollback failure is
-reported explicitly. The next PUT acknowledges the completed failure with `503`.
-HA activation is rejected with `501` if `libreecho-esphomed` is not installed.
+voice update while pending receives `409`. Poll GET for completion. While
+pending, `restart.phase` is `starting` for the requested pipeline and
+`rolling-back` after a failed start; it is empty when no transition is pending.
+A read-only GET never starts a rollback; the once-a-second server tick does. The
+job has a 120-second overall deadline, above the assistant daemon's dependency
+wait, so a healthy slow start is not cut off while a wedged one is. A deadline
+stops the init script's process group before the transition moves on, and
+`restart.error` then reports that the transition timed out. A failed transition
+restores persisted voice intent and the prior running service graph, then
+reports `failed` with a nonempty `restart.error`. Rollback failure is reported
+explicitly. The next PUT acknowledges the completed failure with `503`. HA
+activation is rejected with `501` if `libreecho-esphomed` is not installed.
 
 The response always includes:
 
@@ -2725,18 +2733,30 @@ migrated or rewritten by viewing the page or saving sensitivity.
 
 #### Owner-staged wake models
 
-An owner-staged model is a folder under `/data/libreecho/wakeword-models/<name>/`
-holding `melspectrogram.onnx`, `embedding_model.onnx` and `alexa_v0.1.onnx` (the
-classifier, whatever the word is). The contract is in
-`docs/wake-word-training.md` in the product repository. The stock model is
-always installed and remains the default. Folder names may use letters, digits,
-`.`, `_` and `-`, may not start with `.`, may be 63 characters at most, and
-`alexa_v0.1` is reserved for the stock model.
+An owner-staged model is a microWakeWord folder under
+`/data/libreecho/wakeword-models/<name>/` holding exactly two regular files:
+`<name>.tflite` (TensorFlow Lite Micro model) and `<name>.json` (its manifest).
+The manifest declares `type: "micro"`, `version: 2`, a non-empty `wake_word`,
+`model` equal to `<name>.tflite`, and a `micro` object with
+`probability_cutoff` (0–1), `sliding_window_size`, `feature_step_size` and
+`tensor_arena_size` (1–65536 bytes). The model must have one subgraph, an int8
+`[1, N, 40]` input, a uint8 `[1, 1]` output, and only the operators the device
+resolver registers. The contract is in `docs/wake-word-training.md` in the
+product repository. The stock model is always installed and remains the
+default. Folder names may use letters, digits, `.`, `_` and `-`, may not start
+with `.`, may be 63 characters at most; `alexa` and `vad` are reserved.
+
+The bundled `vad` folder is copied to
+`/data/libreecho/wakeword-models/vad/` the first time an owner model runs, so
+every word folder shares one VAD model beside it. That copy is not listed as a
+selectable word. A folder holding anything other than the required pair fails
+the check and the device falls back to the stock word.
 
 Uploads are chunked because a request body is capped at 16 KiB: each file is
-sent as base64 chunks that decode to at most 8192 bytes, each file is at most
-8 MiB, and a chunk's `offset` must equal the bytes already staged for that file.
-Nothing is installed until `commit` passes.
+sent as base64 chunks that decode to at most 8192 bytes, a model file is at
+most 8 MiB, a manifest at most 64 KiB, and a chunk's `offset` must equal the
+bytes already staged for that file. Nothing is installed until `commit`
+passes.
 
 `GET /api/v1/wake-word/models` lists committed folders with validation results:
 
@@ -2744,44 +2764,55 @@ Nothing is installed until `commit` passes.
 {
   "ok": true,
   "data": {
-    "stock": {"name": "alexa_v0.1", "wake_word": "Alexa"},
+    "stock": {"name": "alexa", "wake_word": "Alexa", "phrase": "Alexa"},
     "selected": "my-word",
     "selection_error": false,
     "models": [
-      {"name": "my-word", "valid": true, "reason": "", "bytes": 2650112, "selected": true}
+      {"name": "my-word", "phrase": "My Word", "valid": true, "reason": "", "bytes": 2650112, "selected": true}
     ],
     "truncated": false,
-    "limits": {"files": 3, "file_bytes_max": 8388608, "chunk_bytes_max": 8192}
+    "limits": {"files": 2, "file_bytes_max": 8388608, "chunk_bytes_max": 8192}
   },
   "error": null
 }
 ```
 
 `PUT /api/v1/wake-word/model` with `{"model": "my-word"}` selects a committed
-folder; `{"model": "alexa_v0.1"}` or `{"model": ""}` selects the stock model. The
-response carries `restart_required: true`: the wake service reads the selection
-when it starts, so the change applies after a reboot or
-`/etc/init.d/libreecho-waked.init restart`. A folder that fails the check cannot
-be selected (`400`), and a missing one returns `404`.
+folder; `{"model": "alexa"}` or `{"model": ""}` selects the stock model.
+The selection is written to `/data/libreecho/config/wake-model`, mirrored into
+`esphome_active_wake_word` for Home Assistant, and applied immediately: the
+response is `200` with `{"selected": "my-word", "restarting": true}` and the
+main process restarts the wake service (`libreecho-waked.init restart`, which
+also bounces `micd` because it holds waked's only stream offer). Concurrent
+selections coalesce into one restart. There is no `restart_required` field; the
+new model is in use once the restart completes. A folder that fails the check
+cannot be selected (`400`), and a missing one returns `404`.
 
 `POST /api/v1/wake-word/models/{name}/files/{file}` with
-`{"offset": 0, "data": "<base64>"}` stages one chunk. `file` is one of the three
-names above.
+`{"offset": 0, "data": "<base64>"}` stages one chunk. `file` is `<name>.json`
+or `<name>.tflite` for that folder.
 
 `POST /api/v1/wake-word/models/{name}/commit` checks the staged files and moves
-the folder into place. The check covers the names and sizes of the three files,
-the graph input and output names, the operators, opset 13 and Sigmoid output of
-the classifier, and the absence of external weight data. A folder that fails is
-discarded and the `422` response says why. Shapes are not checked here; the
-detector refuses a model it cannot load and falls back to the stock model.
+the folder into place. The check covers the two file names and sizes, every
+manifest field and the arena cap, and the model's FlatBuffer structure: bounds,
+one subgraph, the input and output tensor types and shapes, the allowed
+operators, and the absence of a custom operator. A folder that fails is
+discarded and the `422` response says why.
 
-`DELETE /api/v1/wake-word/models/{name}` removes a folder. The selected folder
-cannot be removed (`409`); select the stock model first.
+`DELETE /api/v1/wake-word/models/{name}` removes a folder and every file in it.
+The selected folder cannot be removed (`409`); select the stock model first.
+Folders left by the openWakeWord releases hold `.onnx` files; the listing marks
+them invalid with a reason naming openWakeWord, and this call removes them.
 
 The wake status reports the loaded model: `wake_word` is `Alexa` for the stock
-model and the folder name for an owner-staged one, and `model` is `alexa_v0.1` or
-the folder name. Detection events carry at most 23 characters of the name. The
-ESPHome/Home Assistant wake selection still reports and accepts only `Alexa`.
+model and the manifest's `wake_word` (or a prettified folder name) for an
+owner-staged one, and `model` is `alexa` or the folder name. Detection events
+carry at most 23 characters of the name. The ESPHome/Home Assistant voice
+configuration lists the stock model plus every
+valid staged model with the same derived phrase, reports the selection file's
+model as active, and accepts any listed id in `VoiceAssistantSetConfiguration`
+(an empty list disables wake). Selecting there writes the same selection file
+and mirrors the id, so both surfaces stay in agreement.
 
 #### POST /api/v1/wake-word/test
 
@@ -2857,7 +2888,7 @@ is one of `sound`, `noise`, `listen`, `playpause` or `disabled`:
 - `listen` starts a voice request as if the wake word had been heard
   (push-to-talk), in whichever voice mode is active: on-device, Home Assistant
   or a live session. `libreecho-waked` publishes the same `wake_detected` event
-  a detection does, with `model` set to `button`, and lights the listening
+  a detection does, with `model` set to `button` and `cutoff` 0, and lights the listening
   ring. While the microphone is muted the press is refused with a low tone and
   a ring flash, since the request could not hear anything.
 - `playpause` pauses internet radio and resumes it on the next press. A sleep
@@ -3323,7 +3354,7 @@ The `mqtt` entry stores a setting only: the image has no MQTT client yet, so the
     "home_assistant": { "ready": true },
     "stt": { "engine": "sherpa", "reachable": false },
     "tts": { "engine": "sherpa", "reachable": false },
-    "restart": { "state": "pending", "error": "" }
+    "restart": { "state": "pending", "phase": "starting", "error": "" }
   },
   "error": null
 }
