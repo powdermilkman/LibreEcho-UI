@@ -1949,6 +1949,8 @@ static int wake(struct le_backend *b, struct le_wake_word_state *o)
     if (json_get_string(response, "wake_word", o->wake_word, sizeof(o->wake_word)) > 0) found = 1;
     if (json_get_string(response, "model_status", o->model_status, sizeof(o->model_status)) > 0) found = 1;
     if (json_get_int(response, "sensitivity", &v) > 0) { o->sensitivity = v; found = 1; }
+    o->stop_sensitivity = 50;
+    if (json_get_int(response, "stop_sensitivity", &v) > 0 && v >= 0 && v <= 100) o->stop_sensitivity = v;
     if (json_get_int(response, "cooldown_ms", &v) > 0) o->cooldown_ms = v;
     if (json_get_int(response, "detected_count", &v) > 0) o->detected_count = v;
     if (json_get_int(response, "cpu_cost", &v) > 0) o->cpu_cost = v;
@@ -2091,6 +2093,16 @@ static int sensitivity(struct le_backend *b, int value)
     if (value < 0 || value > 100) return LE_INVALID;
     snprintf(args, sizeof(args), "{\"sensitivity\":%d}", value);
     return adapter_json_command(LE_ADAPTER_WAKEWORD_SOCK, "set_sensitivity", args);
+}
+
+/* Threshold tuner commands, forwarded to waked. Only these three. */
+static int tuner_command(struct le_backend *b, const char *command, const char *args)
+{
+    (void)b;
+    if (strcmp(command, "tuner_watch") && strcmp(command, "tuner_forget") &&
+        strcmp(command, "set_stop_sensitivity"))
+        return LE_INVALID;
+    return adapter_json_command(LE_ADAPTER_WAKEWORD_SOCK, command, args);
 }
 
 static int wake_test(struct le_backend *b)
@@ -3596,7 +3608,8 @@ static const struct le_backend_ops ops = {
     timer_sunrise_get, timer_sunrise_set,
     sendspin_set_unpaired,
     do_not_disturb,
-    owner_eq, speaker_boost
+    owner_eq, speaker_boost,
+    tuner_command
 };
 
 int le_linux_create(struct le_backend *b, const char *cfg)
