@@ -74,7 +74,8 @@ class DndEntities(Dnd):
  def test_states_on_subscribe_follow_the_file(self):
   self.write(schedule=True,start_minute=21*60+30,end_minute=6*60+45,ring='night_light',quiet_brightness=7,manual=1)
   self.subscribe()
-  got=self.states(until=lambda l:len(l)==6)
+  want={SWITCH:1,SCHEDULE:1,RING:'Night light',BRIGHTNESS:7.0,START:(21,30),END:(6,45)}
+  got=self.states(until=lambda l:l==want)
   self.assertEqual(got[SWITCH],1);self.assertEqual(got[SCHEDULE],1);self.assertEqual(got[RING],'Night light')
   self.assertEqual(got[BRIGHTNESS],7.0);self.assertEqual(got[START],(21,30));self.assertEqual(got[END],(6,45))
 
