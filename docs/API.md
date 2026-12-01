@@ -613,6 +613,55 @@ audible effect needs a LibreEcho-Platform audio engine that reads the schema 2
 
 **Response:** Updated audio state (same as GET).
 
+#### GET /api/v1/audio/room
+
+Room equaliser: up to eight peaking filters measured for the room the Echo
+stands in, normally by the room tuning page (`/room-eq.html`, served over
+HTTPS so a phone may use its microphone). `src/room_eq.h` holds the limits.
+
+```json
+{
+  "ok": true,
+  "data": {
+    "enabled": true,
+    "active": true,
+    "filters": [{"frequency": 52.6, "q": 4.66, "gain_db": -7.8}],
+    "max_filters": 8,
+    "sweep": {"playing": false, "start_hz": 20, "end_hz": 16000, "sweep_ms": 3000,
+              "gap_ms": 700, "lead_ms": 1000, "fade_ms": 20, "level_dbfs": -12,
+              "sample_rate": 48000, "repeats_default": 10, "repeats_max": 16}
+  },
+  "error": null
+}
+```
+
+`active` is `enabled` with at least one filter: only then does audiod publish
+`/run/libreecho-audio/room.conf` for the audio engine (schema 1, see
+LibreEcho-Platform `speaker_room.h`), which runs the filters right after the
+owner equaliser and before the speaker protection. `sweep` is the exact
+calibration signal, so a page can regenerate it and deconvolve its recording.
+
+#### PUT /api/v1/audio/room
+
+Accepts `enabled` (boolean) and/or `filters` (array of at most 8 objects with
+exactly `frequency` 20–20000 Hz, `q` 0.3–16 and `gain_db` −15 to +6), nothing
+else. Values are rounded to 0.1 Hz, 0.01 and 0.1 dB. `filters` replaces the
+whole list (`[]` clears it); `enabled` alone keeps the measured filters, so the
+owner can compare on and off. Anything out of range, a duplicate or unknown
+member, or a non-number is rejected with `400` before anything changes. audiod
+persists the choice in `/data/libreecho/config/room-eq`.
+
+**Response:** The room equaliser state (same as GET).
+
+#### POST /api/v1/audio/room/sweep · DELETE /api/v1/audio/room/sweep
+
+POST plays the calibration sweep on the system audio bus: `lead_ms` of silence,
+then `repeats` (optional, 1–16, default 10) exponential sine sweeps of
+`sweep_ms` from `start_hz` to `end_hz`, each followed by `gap_ms` of silence,
+at `level_dbfs` before the master volume. It returns
+`{"playing": true, "repeats": n}`, or `503` when the output is unavailable or a
+sweep is already playing. DELETE stops it.
+
 #### POST /api/v1/audio/test
 
 Play test tone.
