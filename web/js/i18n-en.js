@@ -63,5 +63,7 @@ window.LeI18n.register('en', 'English', {
  'audio.eq.help': 'Shapes music and other sound from the speaker. A preset moves the sliders; moving a slider makes it Custom. Changes apply as you make them.',
  'audio.boost.title': 'Speaker boost',
  'audio.boost.off': 'Off',
- 'audio.boost.note': 'Makes the speaker louder. The speaker protection still limits loud passages.'
+ 'audio.boost.note': 'Makes the speaker louder. The speaker protection still limits loud passages.',
+ 'audio.room.link': 'Room tuning',
+ 'audio.room.help': 'uses your phone\'s microphone to find the bass notes your room makes boom and turns them down.'
 });
