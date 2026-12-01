@@ -249,6 +249,139 @@ static int test_scan_enables_le_host_when_rejected(void)
     return 0;
 }
 
+/* Read the next command btd wrote into buf; returns its opcode and sets
+ * *length to the payload size. */
+static int next_command_payload(int fd, uint8_t *buf, size_t size,
+                                size_t *length)
+{
+    uint8_t packet[64];
+    ssize_t n = read(fd, packet, sizeof(packet));
+
+    if (n < 6)
+        return -1;
+    *length = (size_t)n - 6;
+    if (*length > size)
+        *length = size;
+    memcpy(buf, packet + 6, *length);
+    return packet[0] | (packet[1] << 8);
+}
+
+/*
+ * The relay runs a continuous passive scan on the kernel mesh receiver
+ * instead of 10 s discovery bursts with duplicate filtering: LE on, mesh
+ * experimental feature on, receiver on at 30 ms / 320 ms with no AD filter.
+ * Every MESH_DEVICE_FOUND enters the ring, and the lease end undoes it all.
+ */
+static int test_proxy_runs_passive_mesh_scan(void)
+{
+    struct bt_context context;
+    int pair[2];
+    uint8_t settings[4] = { 0 }, feature[20] = { 0 }, buf[32], ev[40];
+    size_t length;
+    char batch[512];
+
+    fill_table(&context, 0);
+    context.device_count = 0;
+    context.supported_settings = MGMT_SETTING_POWERED | MGMT_SETTING_BREDR |
+                                 MGMT_SETTING_LE;
+    context.current_settings = MGMT_SETTING_POWERED | MGMT_SETTING_BREDR;
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0);
+    context.mgmt_fd = pair[0];
+    queue_complete(pair[1], MGMT_OP_SET_LE, MGMT_STATUS_SUCCESS, settings, 4);
+    queue_complete(pair[1], MGMT_OP_SET_EXP_FEATURE, MGMT_STATUS_SUCCESS,
+                   feature, 20);
+    queue_complete(pair[1], MGMT_OP_SET_MESH_RECEIVER, MGMT_STATUS_SUCCESS,
+                   NULL, 0);
+    CHECK(start_proxy_passive(&context) == 0);
+    context.proxy_started = 1;
+    CHECK(context.proxy_passive == 1 && context.le_host_temporary == 1);
+    CHECK(context.scanning == 0);
+
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_LE && length == 1 && buf[0] == 1);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_EXP_FEATURE && length == 17);
+    CHECK(memcmp(buf, mgmt_mesh_feature_uuid, 16) == 0 && buf[16] == 1);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_MESH_RECEIVER && length == 6);
+    CHECK(buf[0] == 1 && buf[1] == 0x30 && buf[2] == 0x00 &&
+          buf[3] == 0x00 && buf[4] == 0x02 && buf[5] == 0);
+
+    /* A passive report: addr, LE random, RSSI -71, 3-byte payload. */
+    bt_adv_lease(&context.adv, bt_monotonic_ms(), 5000);
+    memset(ev, 0, sizeof(ev));
+    ev[0] = 0x66; ev[1] = 0x55; ev[2] = 0x44; ev[3] = 0x33; ev[4] = 0x22;
+    ev[5] = 0xc1; ev[6] = 2; ev[7] = (uint8_t)-71;
+    ev[20] = 3; ev[22] = 0x02; ev[23] = 0x01; ev[24] = 0x06;
+    process_event(&context, MGMT_EV_MESH_DEVICE_FOUND, ev, 25);
+    CHECK(context.adv.last_seq == 1);
+    CHECK(bt_adv_query(&context.adv, 0, batch, sizeof(batch)) > 0);
+    CHECK(strstr(batch, "c12233445566" "01" "b9" "03" "020106") != NULL);
+    /* Discovery reports are not doubled into the ring meanwhile. */
+    memset(ev, 0, sizeof(ev));
+    ev[6] = 1;
+    process_event(&context, MGMT_EV_DEVICE_FOUND, ev, 14);
+    CHECK(context.adv.last_seq == 1);
+
+    /* Lease end: receiver off, feature off, LE back off. */
+    bt_adv_lease(&context.adv, 0, 0);
+    queue_complete(pair[1], MGMT_OP_SET_MESH_RECEIVER, MGMT_STATUS_SUCCESS,
+                   NULL, 0);
+    queue_complete(pair[1], MGMT_OP_SET_EXP_FEATURE, MGMT_STATUS_SUCCESS,
+                   feature, 20);
+    queue_complete(pair[1], MGMT_OP_SET_LE, MGMT_STATUS_SUCCESS, settings, 4);
+    proxy_scan_expire(&context);
+    CHECK(context.proxy_passive == 0 && context.proxy_started == 0);
+    CHECK(context.le_host_temporary == 0);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_MESH_RECEIVER && buf[0] == 0);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_EXP_FEATURE && buf[16] == 0);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_LE && buf[0] == 0);
+
+    close(pair[0]);
+    close(pair[1]);
+    context.mgmt_fd = -1;
+    return 0;
+}
+
+/* A kernel without the mesh receiver leaves the relay on discovery. */
+static int test_proxy_falls_back_without_mesh(void)
+{
+    struct bt_context context;
+    int pair[2];
+    uint8_t buf[32];
+    size_t length;
+    const uint8_t le = MGMT_DISCOVERY_LE;
+
+    fill_table(&context, 0);
+    context.device_count = 0;
+    context.supported_settings = MGMT_SETTING_POWERED | MGMT_SETTING_BREDR |
+                                 MGMT_SETTING_LE;
+    context.current_settings = MGMT_SETTING_POWERED | MGMT_SETTING_BREDR |
+                               MGMT_SETTING_LE;
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0);
+    context.mgmt_fd = pair[0];
+    queue_complete(pair[1], MGMT_OP_SET_EXP_FEATURE,
+                   MGMT_STATUS_NOT_SUPPORTED, NULL, 0);
+    queue_complete(pair[1], MGMT_OP_START_DISCOVERY, MGMT_STATUS_SUCCESS,
+                   &le, 1);
+    CHECK(start_proxy_passive(&context) == -1);
+    CHECK(context.proxy_passive == 0);
+    CHECK(start_proxy_discovery(&context) == 0);
+    CHECK(context.scanning == 1 && context.discovery_type == MGMT_DISCOVERY_LE);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_EXP_FEATURE);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_START_DISCOVERY && buf[0] == MGMT_DISCOVERY_LE);
+
+    close(pair[0]);
+    close(pair[1]);
+    context.mgmt_fd = -1;
+    return 0;
+}
+
 /* A controller without LE keeps the classic fallback and never sends Set LE. */
 static int test_scan_without_le_falls_back_to_classic(void)
 {
@@ -303,6 +436,8 @@ int main(void)
         test_scan_start_frees_the_table() ||
         test_scan_enables_le_host_when_rejected() ||
         test_scan_without_le_falls_back_to_classic() ||
+        test_proxy_runs_passive_mesh_scan() ||
+        test_proxy_falls_back_without_mesh() ||
         test_bond_name_clip_preserves_utf8())
         return 1;
     printf("bluetooth status capacity: ok\n");
