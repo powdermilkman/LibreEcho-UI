@@ -2,7 +2,9 @@
 #define LIBREECHO_VOICE_CLIP_STORE_H
 
 /*
- * Owner-enabled, bounded store for short voice audio clips (wake near misses).
+ * Owner-enabled, bounded store for short voice audio clips kept to train the
+ * wake word: near misses ("near"), real wakes ("wake"), and clips the owner
+ * has labelled as the wake word ("pos") or not the wake word ("neg").
  *
  * Clips are 16 kHz mono S16_LE WAV files, written under one directory with
  * mode 0600 through a temporary name and rename, so a reader never sees a
@@ -12,7 +14,10 @@
  *
  * File names are "<kind>-<10-digit unix seconds>-<4-digit sequence>.wav". A
  * fixed-width name sorts chronologically, so the oldest clip is the smallest
- * name and eviction needs no timestamps.
+ * name and eviction needs no timestamps. Labelling renames a clip to the
+ * "pos" or "neg" kind with the same time and sequence. When the store is full,
+ * unlabelled clips go first, oldest first; labelled clips are removed only
+ * when nothing unlabelled is left.
  *
  * The directory defaults to the device path below. The environment
  * variable LIBREECHO_VOICE_CLIP_DIR overrides it; that is the test hook used
@@ -28,14 +33,24 @@
 /* Hard per-clip ceiling: 32768 samples is 64 KiB of PCM, which with the WAV
  * header still fits the 128 KiB API response body. */
 #define LE_VOICE_CLIP_MAX_SAMPLES 32768U
-#define LE_VOICE_CLIP_MAX_COUNT 32U
-#define LE_VOICE_CLIP_MAX_BYTES (4U * 1024U * 1024U)
+/* About 250 wake-length clips: enough positives and negatives for a
+ * training run, small next to /data. */
+#define LE_VOICE_CLIP_MAX_COUNT 256U
+#define LE_VOICE_CLIP_MAX_BYTES (16U * 1024U * 1024U)
 #define LE_VOICE_CLIP_ID_MAX 40U
 #define LE_VOICE_CLIP_KIND_MAX 8U
 
 struct le_voice_clip_settings {
     int near_miss_enabled;
+    int wake_enabled;
 };
+
+/* Clip kinds. Unlabelled clips are "near" and "wake"; labels are "pos" and
+ * "neg". */
+#define LE_VOICE_CLIP_KIND_NEAR "near"
+#define LE_VOICE_CLIP_KIND_WAKE "wake"
+#define LE_VOICE_CLIP_KIND_POSITIVE "pos"
+#define LE_VOICE_CLIP_KIND_NEGATIVE "neg"
 
 struct le_voice_clip_entry {
     char id[LE_VOICE_CLIP_ID_MAX];
@@ -48,7 +63,7 @@ struct le_voice_clip_entry {
 /* Upper bound on clips a single list or clear pass will examine. The writer
  * keeps the store at LE_VOICE_CLIP_MAX_COUNT, so this is only a guard against
  * stray files in the directory. */
-#define LE_VOICE_CLIP_LIST_MAX 256U
+#define LE_VOICE_CLIP_LIST_MAX 512U
 
 /* Directory in use: LIBREECHO_VOICE_CLIP_DIR when set and non-empty, otherwise
  * the device default. Never NULL. */
@@ -83,6 +98,16 @@ int le_voice_clip_list(const char *directory, struct le_voice_clip_entry *entrie
  * or a missing file. */
 int le_voice_clip_path(const char *directory, const char *id,
                        char *path, size_t size);
+
+/* 1 when the kind is an owner label ("pos" or "neg"). */
+int le_voice_clip_kind_labelled(const char *kind);
+
+/* Label one clip by renaming it to the "pos" or "neg" kind, keeping its time
+ * and sequence; the new id is written to new_id. Relabelling is allowed and
+ * labelling with the clip's current kind is a no-op. Returns 1 when done, 0
+ * when the clip is absent, -1 on a bad id or label, or an I/O error. */
+int le_voice_clip_label(const char *directory, const char *id,
+                        const char *label, char *new_id, size_t new_id_size);
 
 /* Delete one clip. 1 when removed, 0 when absent, -1 on error or bad id. */
 int le_voice_clip_delete(const char *directory, const char *id);

@@ -309,26 +309,32 @@ publish_smoke_alarm_event(struct waked_ipc *ipc,
 #define WAKE_NEAR_MISS_FLOOR 0.35f
 
 /*
- * Runs on the wake inference thread. Each near miss is one bounded clip write,
- * taken only when the owner has enabled clip capture; the settings file is
- * read here, so a change applies on the next near miss without a restart.
+ * Runs on the wake inference thread. Each near miss, and each accepted wake,
+ * is one bounded clip write, taken only when the owner has enabled that kind
+ * of capture; the settings file is read here, so a change applies on the next
+ * window without a restart.
  */
 static void wake_near_miss_received(const struct le_wake_near_miss *miss,
                                     const int16_t *samples, size_t count,
                                     void *opaque) {
   struct le_voice_clip_settings settings;
   const char *directory = le_voice_clip_directory();
+  int wanted;
 
   (void)opaque;
-  (void)miss;
-  if (le_voice_clip_settings_load(directory, &settings) != 0 ||
-      !settings.near_miss_enabled)
+  if (le_voice_clip_settings_load(directory, &settings) != 0)
+    return;
+  wanted = miss->accepted ? settings.wake_enabled : settings.near_miss_enabled;
+  if (!wanted)
     return;
   if (count > LE_VOICE_CLIP_MAX_SAMPLES)
     count = LE_VOICE_CLIP_MAX_SAMPLES;
-  if (le_voice_clip_write(directory, "near", samples, count,
-                          (long long)time(NULL)) < 0)
-    fprintf(stderr, "waked: near-miss clip not stored\n");
+  if (le_voice_clip_write(directory,
+                          miss->accepted ? LE_VOICE_CLIP_KIND_WAKE
+                                         : LE_VOICE_CLIP_KIND_NEAR,
+                          samples, count, (long long)time(NULL)) < 0)
+    fprintf(stderr, "waked: %s clip not stored\n",
+            miss->accepted ? "wake" : "near-miss");
 }
 #endif
 
