@@ -487,6 +487,7 @@ make build/test-timer-persistence build/libreecho-audiod build/libreecho-timerd
 ./build/test-timer-persistence
 sh tests/test_timerd.sh
 sh tests/test_timerd_event_sound.sh
+sh tests/test_timerd_ring_display.sh
 make build/libreecho-agentd
 sh tests/test_agentd_startup_readiness_contract.sh
 sh tests/test_agentd_init_lifecycle_lock.sh

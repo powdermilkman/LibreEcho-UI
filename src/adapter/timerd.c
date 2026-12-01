@@ -74,6 +74,8 @@ struct remote_timer {
     unsigned int seconds_left;
     int is_active;
     long long ring_started_ms;
+    /* When seconds_left was received (monotonic), for the ring's countdown. */
+    long long updated_ms;
 };
 
 struct context {
@@ -103,6 +105,15 @@ struct context {
     int sunrise_active;
     unsigned int sunrise_id;
     long long sunrise_due;
+    /* What the ring last showed (led_timer_tick): kind 0 none, 1 countdown,
+       2 ringing; for a countdown the end (or the frozen time left when
+       paused), its total and whether it is paused. */
+    int led_kind;
+    int led_paused;
+    long long led_end_ms;
+    long long led_total_ms;
+    long long led_retry_ms;
+    long long led_sent_ms;
 };
 
 static volatile sig_atomic_t stop_requested;
@@ -700,6 +711,115 @@ static long long timer_poll_timeout(const struct context *ctx,
     return timeout;
 }
 
+/* ------------------------------ ring display ------------------------------ */
+
+/*
+ * The light ring shows the timer that ends soonest as a shrinking arc, and
+ * pulses while anything rings (ledd "timer" command). Local countdowns and
+ * Home Assistant's voice timers both count; alarms do not, a countdown to
+ * 07:00 is not useful on a ring. A paused HA timer is shown frozen, only when
+ * nothing is running. timerd sends a new state only when it changes; ledd
+ * animates in between. Best effort: without ledd the ring stays as it was.
+ */
+#define LED_TIMER_RETRY_MS 2000LL
+#define LED_TIMER_DRIFT_MS 750LL
+/* Re-sent this often while shown, so a restarted ledd picks the timer up again. */
+#define LED_TIMER_REFRESH_MS 30000LL
+
+static void led_timer_tick(struct context *ctx, long long now_ms)
+{
+    int kind = 0, paused = 0;
+    long long end_ms = 0, total_ms = 0, best = -1;
+    char args[160];
+    struct le_adapter *adapter;
+    size_t i;
+
+    if (ringing_count(ctx) > 0) {
+        kind = 2;
+    } else {
+        for (i = 0; i < LE_TIMER_MAX; ++i) {
+            const struct le_timer *t = &ctx->timers.timers[i];
+            long long left;
+
+            if (t->state != LE_TIMER_STATE_PENDING || t->kind != LE_TIMER_COUNTDOWN)
+                continue;
+            left = t->due_monotonic_ms - now_ms;
+            if (left < 0)
+                left = 0;
+            if (best < 0 || left < best) {
+                best = left;
+                end_ms = t->due_monotonic_ms;
+                total_ms = t->duration_ms > 0 ? t->duration_ms : left;
+                paused = 0;
+            }
+        }
+        for (i = 0; i < REMOTE_TIMER_MAX; ++i) {
+            const struct remote_timer *t = &ctx->remote_timers[i];
+            long long left;
+
+            if (t->state != LE_TIMER_STATE_PENDING || !t->total_seconds)
+                continue;
+            left = t->seconds_left * 1000LL;
+            if (t->is_active) {
+                left -= now_ms - t->updated_ms;
+                if (left < 0)
+                    left = 0;
+            }
+            /* Running timers come before paused ones. */
+            if (best < 0 || (paused && t->is_active) ||
+                (paused == !t->is_active && left < best)) {
+                best = left;
+                paused = !t->is_active;
+                end_ms = paused ? left : now_ms + left;
+                total_ms = t->total_seconds * 1000LL;
+            }
+        }
+        if (best >= 0)
+            kind = 1;
+        if (total_ms < 1)
+            total_ms = 1;
+    }
+    if (kind == ctx->led_kind &&
+        (kind != 1 ||
+         (paused == ctx->led_paused && total_ms == ctx->led_total_ms &&
+          llabs(end_ms - ctx->led_end_ms) < LED_TIMER_DRIFT_MS)) &&
+        (kind == 0 || now_ms - ctx->led_sent_ms < LED_TIMER_REFRESH_MS))
+        return;
+    if (ctx->led_retry_ms && now_ms < ctx->led_retry_ms)
+        return;
+    if (kind == 0)
+        snprintf(args, sizeof(args), "{\"active\":false}");
+    else if (kind == 2)
+        snprintf(args, sizeof(args), "{\"active\":true,\"ringing\":true}");
+    else {
+        long long left = paused ? end_ms : end_ms - now_ms;
+
+        if (left < 0)
+            left = 0;
+        if (left > total_ms)
+            total_ms = left;
+        snprintf(args, sizeof(args),
+                 "{\"active\":true,\"remaining_ms\":%lld,\"total_ms\":%lld,\"paused\":%s}",
+                 left, total_ms, paused ? "true" : "false");
+    }
+    adapter = le_adapter_connect(ctx->led_sock, LED_TIMEOUT_MS);
+    if (adapter) {
+        le_adapter_set_io_timeout(adapter, LED_TIMEOUT_MS);
+        if (le_adapter_call(adapter, "timer", args, NULL, 0) == LE_ADAPTER_OK) {
+            le_adapter_close(adapter);
+            ctx->led_kind = kind;
+            ctx->led_paused = paused;
+            ctx->led_end_ms = end_ms;
+            ctx->led_total_ms = total_ms;
+            ctx->led_retry_ms = 0;
+            ctx->led_sent_ms = now_ms;
+            return;
+        }
+        le_adapter_close(adapter);
+    }
+    ctx->led_retry_ms = now_ms + LED_TIMER_RETRY_MS;
+}
+
 /* -------------------------------- ringing ------------------------------- */
 
 static void audio_cue(struct context *ctx)
@@ -1109,6 +1229,7 @@ static int remote_event(struct context *ctx, const char *args,
         } else {
             value.state = LE_TIMER_STATE_PENDING;
         }
+        value.updated_ms = monotonic_ms();
         *timer = value;
     }
     return le_adapter_respond_ok(out, size, id, "{}");
@@ -1567,6 +1688,7 @@ int main(int argc, char **argv)
         }
         ring_tick(&ctx, now_ms);
         sunrise_tick(&ctx, now_epoch);
+        led_timer_tick(&ctx, monotonic_ms());
         /* ring_tick may wait for audiod. Refresh both snapshots before a save
            and before deriving the poll deadline from the schedule. */
         now_ms = monotonic_ms();
@@ -1595,6 +1717,15 @@ int main(int argc, char **argv)
 
             if (until_sunrise < timeout)
                 timeout = until_sunrise;
+        }
+        if (ctx.led_retry_ms || ctx.led_kind) {
+            long long until_led = ctx.led_retry_ms ? ctx.led_retry_ms - now_ms
+                                : ctx.led_sent_ms + LED_TIMER_REFRESH_MS - now_ms;
+
+            if (until_led < 0)
+                until_led = 0;
+            if (until_led < timeout)
+                timeout = until_led;
         }
         if (ringing_count(&ctx) > 0) {
             long long until_ring = ctx.next_ring_ms - now_ms;
