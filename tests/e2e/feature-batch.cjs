@@ -173,8 +173,9 @@ async function caseLedSave(browser) {
      direct handler invocation to hide a disabled Save button. */
   await page.selectOption('#led-idle-mode', 'always');
   if (check(await page.isEnabled('#save-led-idle'), 'editing idle behaviour enables its Save button (real browser click)')) {
-    await page.click('#save-led-idle');
-    await page.waitForResponse(r => r.url().includes('/api/v1/led/idle') && r.request().method() === 'PUT', { timeout: 5000 });
+    /* Wait for the answer before clicking: a fast daemon can answer before a
+       listener added after the click is in place. */
+    await Promise.all([page.waitForResponse(r => r.url().includes('/api/v1/led/idle') && r.request().method() === 'PUT', { timeout: 5000 }), page.click('#save-led-idle')]);
     checkEqual(lastBody(requests, '/led/idle', 'PUT'), JSON.stringify({ mode: 'always', auto_off_minutes: 0 }), 'saving idle behaviour PUTs the mode and auto-off time');
     const led = await (await context.request.get(serverGet('/api/v1/led'))).json();
     checkEqual(led.data.idle_mode, 'always', 'the device reflects the saved idle mode');
@@ -189,8 +190,7 @@ async function caseLedSave(browser) {
   await page.click('#led-sleep-restore + .switch');
   check(await page.isChecked('#led-sleep-restore'), 'the restore sleep light toggle responds to a real click');
   if (check(await page.isEnabled('#save-led-sleep'), 'editing the sleep light enables its Save button (real browser click)')) {
-    await page.click('#save-led-sleep');
-    await page.waitForResponse(r => r.url().includes('/api/v1/led/sleep') && r.request().method() === 'PUT', { timeout: 5000 });
+    await Promise.all([page.waitForResponse(r => r.url().includes('/api/v1/led/sleep') && r.request().method() === 'PUT', { timeout: 5000 }), page.click('#save-led-sleep')]);
     checkEqual(lastBody(requests, '/led/sleep', 'PUT'),
       JSON.stringify({ mode: 'solid', brightness: 4, period_ms: 5000, timer_minutes: 60, restore_on_boot: true }),
       'saving the sleep light PUTs mode/brightness/period/timer/restore');
@@ -241,8 +241,7 @@ async function caseUsbCapability(browser) {
   let html = await page.locator('#usb-storage').innerHTML();
   check(/clip\.opus[\s\S]{0,120}usb-play|usb-play[\s\S]{0,120}clip\.opus/.test(html), 'with Opus advertised, a .opus file gets a Play button');
   check(html.includes('MP3, OPUS'), 'the playable-formats line advertises MP3 and OPUS');
-  await page.click('#usb-storage .usb-play[data-rel="clip.opus"]');
-  await page.waitForResponse(r => r.url().includes('/api/v1/storage/usb/play'), { timeout: 5000 });
+  await Promise.all([page.waitForResponse(r => r.url().includes('/api/v1/storage/usb/play'), { timeout: 5000 }), page.click('#usb-storage .usb-play[data-rel="clip.opus"]')]);
   checkEqual(lastBody(requests, '/storage/usb/play', 'POST'), JSON.stringify({ path: 'clip.opus' }),
     'the Play button POSTs the confined relative path');
 
@@ -342,8 +341,7 @@ async function caseRecoverySave(browser) {
   }));
   await page.fill('#recovery-timeout', '300');
   if (check(await page.isEnabled('#save-recovery'), 'editing the recovery timeout enables its Save button (real browser click)')) {
-    await page.click('#save-recovery');
-    await page.waitForResponse(r => r.url().includes('/api/v1/network/recovery') && r.request().method() === 'PUT', { timeout: 5000 });
+    await Promise.all([page.waitForResponse(r => r.url().includes('/api/v1/network/recovery') && r.request().method() === 'PUT', { timeout: 5000 }), page.click('#save-recovery')]);
     checkEqual(lastBody(requests, '/network/recovery', 'PUT'),
       JSON.stringify({ enabled: recoveryControls.enabled, auto_enabled: recoveryControls.auto_enabled, timeout_seconds: 300 }),
       'saving recovery PUTs the control states with the timeout');
