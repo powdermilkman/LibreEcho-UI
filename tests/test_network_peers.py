@@ -245,11 +245,15 @@ class NetworkPeers(unittest.TestCase):
         self.assertTrue(self.supervisor.messages[-1].decode().endswith(f' room={b"Hall".hex()}\n'))
         self.assertTrue(json.loads(self.config.read_text())['discoverable'])
 
-    def test_nearest_answers_switch_is_off_by_default_and_persists(self):
+    def test_nearest_answers_switch_is_on_by_default_and_persists(self):
         # #408: waked reads this key from the saved config, so it must be
         # written there, survive a restart, and round-trip through export.
         self.start()
+        self.assertIs(self.get('/api/v1/network')['data']['nearest_answers'], True)
+        status, body = self.request('PUT', '/api/v1/network', {'nearest_answers': False})
+        self.assertEqual(status, 200, body)
         self.assertIs(self.get('/api/v1/network')['data']['nearest_answers'], False)
+        self.assertIs(json.loads(self.config.read_text())['nearest_answers'], False)
         status, body = self.request('PUT', '/api/v1/network', {'nearest_answers': True})
         self.assertEqual(status, 200, body)
         self.assertIs(self.get('/api/v1/network')['data']['nearest_answers'], True)

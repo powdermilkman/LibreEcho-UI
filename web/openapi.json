@@ -6320,7 +6320,7 @@
         },
         "nearest_answers": {
          "type": "boolean",
-         "description": "Only the nearest paired device answers the wake word (default false). Needs pairing; settled by signed claims between devices (#408)."
+         "description": "Only the device that heard the wake word best answers (default true). No setup; settled by claims between the devices on the local network (#408)."
         },
         "wifi_mac": {
          "type": "string",
@@ -6741,7 +6741,7 @@
      },
      "nearest_answers": {
       "type": "boolean",
-      "description": "Persisted choice to let only the nearest paired device answer the wake word (#408). Off by default."
+      "description": "Persisted choice to let only the device that heard the wake word best answer (#408). On by default."
      }
     }
    },

@@ -212,6 +212,20 @@ class NearestAnswers(unittest.TestCase):
         got_a, got_b = self.wake_both(a, b)
         self.assertEqual((len(got_a), len(got_b)), (0, 1))
 
+    def test_no_setup_devices_trust_each_other(self):
+        # No key file at all (the shipped default): the built-in open key.
+        config = self.write('web-config.json', json.dumps({'hostname': 'x'}))
+        pa, pb = free_udp_port(), free_udp_port()
+        a = Device(self.root, 'a', 600, 'ffffffffffffffff', config, '', pa, pb)
+        self.devices.append(a)
+        b = Device(self.root, 'b', 12000, '0000000000000000', config, '', pb, pa)
+        self.devices.append(b)
+        got_a, got_b = self.wake_both(a, b)
+        self.assertEqual((len(got_a), len(got_b)), (0, 1))
+        st = a.status()['nearest_answers']
+        self.assertTrue(st['enabled'] and st['active'] and st['peers'], st)
+        self.assertEqual(st['window_ms'], 300)
+
     def test_switch_off_both_answer(self):
         a, b = self.pair(switch=False)
         got_a, got_b = self.wake_both(a, b)
