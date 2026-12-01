@@ -30,7 +30,7 @@ async function render(privacy){
     assert(block.includes(`data-id="telemetry" data-on="${telemetry?1:0}">Allow anonymous health and usage reports if a future release adds them`),'telemetry switch is labelled as future consent and reflects the stored value');
     assert(block.includes(`data-id="crash-reports" data-on="${crash?1:0}">Allow anonymous crash reports if a future release adds them`),'crash switch is labelled as future consent and reflects the stored value');
     // Saving other privacy settings keeps the stored consent exactly as the switches show it.
-    page.$('#local-only').checked=false;page.$('#audio-retention-mode').value='none';page.$('#audio-retention-hours').value='24 hours';page.$('#audio-retention-max-mb').value='64 MiB';
+    page.$('#audio-retention-mode').value='none';page.$('#audio-retention-hours').value='24 hours';page.$('#audio-retention-max-mb').value='64 MiB';
     page.$('#telemetry').checked=telemetry;page.$('#crash-reports').checked=crash;
     await page.$('#save-privacy').onclick();
     const put=page.writes.find(w=>w.path==='/privacy');

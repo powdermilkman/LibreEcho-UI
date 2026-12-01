@@ -208,18 +208,6 @@ static void test_startup_retry_cadence(void)
     assert_published(39, "retry publishes startup selection");
 }
 
-static void wait_for_exit(pid_t pid)
-{
-    int i;
-
-    for (i = 0; i < 100; i++) {
-        if (kill(pid, 0) < 0 && errno == ESRCH)
-            return;
-        usleep(1000);
-    }
-    require_condition(0, "child did not exit");
-}
-
 struct marker_fixture { char label[96], identity[96]; };
 static struct marker_fixture markers[24];
 static size_t marker_count;
@@ -1135,7 +1123,6 @@ int main(void)
     int fd;
     int i;
     pid_t pid;
-    int status;
     FILE *sample;
 
     (void)unlink(LE_AIRPLAY_ACTIVE_PATH);
@@ -1189,39 +1176,17 @@ int main(void)
                       "could not remove AirPlay marker fixture");
 
     memset(&audio, 0, sizeof(audio));
-    audio.noise_pid = 0;
     pid = fork();
     require_condition(pid >= 0, "fork for reaper fixture failed");
     if (pid == 0)
         _exit(0);
-    audio.noise_pid = pid;
-    audio.noise_seconds = 60;
-    audio.noise_level = 40;
-    for (i = 0; i < 100 && audio.noise_pid != 0; i++) {
+    audio.sample_pid = pid;
+    for (i = 0; i < 100 && audio.sample_pid != 0; i++) {
         reap_children(&audio);
         usleep(1000);
     }
-    require_condition(audio.noise_pid == 0,
-                      "generic reaper left tracked noise PID set");
-    require_condition(audio.noise_seconds == 0 && audio.noise_level == 0,
-                      "generic reaper left stale noise state");
-
-    memset(&audio, 0, sizeof(audio));
-    audio.ctl_fd = -1;
-    pid = fork();
-    require_condition(pid >= 0, "fork for shutdown fixture failed");
-    if (pid == 0)
-        pause();
-    audio.noise_pid = pid;
-    audio.noise_seconds = 60;
-    audio.noise_level = 40;
-    audio.noise_started = 1;
-    audio_destroy(&audio);
-    require_condition(audio.noise_pid == 0,
-                      "audio_destroy left noise PID set");
-    require_condition(waitpid(pid, &status, WNOHANG) < 0 && errno == ECHILD,
-                      "audio_destroy did not reap noise child");
-    wait_for_exit(pid);
+    require_condition(audio.sample_pid == 0,
+                      "generic reaper left tracked sample PID set");
 
     test_physical_reference_range();
     test_startup_runtime_and_reference();

@@ -16,10 +16,10 @@ class SatelliteShipping(unittest.TestCase):
         names = targets.group(1).split()
         self.assertIn("$(BUILD)/libreecho-esphomed", names)
         self.assertNotIn("$(BUILD)/libreecho-wyomingd", names)
-        self.assertIn("$(BUILD)/libreecho-sttd-wyoming", names)
-        self.assertIn("$(BUILD)/libreecho-ttsd-wyoming", names)
+        for removed in ("libreecho-sttd", "libreecho-sttd-wyoming", "libreecho-ttsd-wyoming"):
+            self.assertNotIn("$(BUILD)/" + removed, names)
 
-    def test_satellite_install_preserves_wyoming_client_transports(self):
+    def test_satellite_install_ships_no_wyoming_or_speech_to_text(self):
         makefile = (ROOT / "Makefile").read_text()
         install = makefile.split("\ninstall:", 1)[1]
         self.assertIn("libreecho-esphomed.init", install)
@@ -28,13 +28,15 @@ class SatelliteShipping(unittest.TestCase):
         for source in ("wyoming_client.c", "wyoming_client.h", "wyoming_protocol.c",
                        "wyoming_protocol.h", "stt_engine_wyoming.c",
                        "tts_engine_wyoming.c"):
-            self.assertTrue((ROOT / "src/adapter" / source).is_file(), source)
+            self.assertFalse((ROOT / "src/adapter" / source).exists(), source)
+        self.assertNotIn("libreecho-sttd.init", install)
+        self.assertFalse((ROOT / "init/libreecho-sttd.init").exists())
 
     def test_new_protocol_tests_are_executed_by_the_repository_runner(self):
         runner = (ROOT / "tests/run_tests.sh").read_text()
         self.assertIn("test-esphome", runner)
         self.assertIn("test_esphome_shipping.py", runner)
-        self.assertIn("test_wyoming_engines.py", runner)
+        self.assertNotIn("test_wyoming_engines.py", runner)
 
     def test_lifecycle_health_media_and_wake_review_regressions_are_normal_gates(self):
         native = (ROOT / "tests/test_esphomed_run.py").read_text()

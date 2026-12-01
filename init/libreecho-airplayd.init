@@ -30,10 +30,9 @@ MDNS_SERVICES_DIR=${MDNS_SERVICES_DIR:-/usr/local/lib/libreecho-mdns/root/etc/av
 MDNS_BUS_SOURCE=${MDNS_BUS_SOURCE:-/usr/local/lib/libreecho-mdns/root/run/dbus/system_bus_socket}
 ARGS=${ARGS:---foreground --socket $SOCKET --root $RUNTIME_ROOT}
 
-# The controller is always started, but the AirPlay children follow the
-# persisted integration toggle.  Bit 16 is the AirPlay 2 flag in the shared
-# integrations mask.  AirPlay is enabled by default after payload staging;
-# clearing bit 16 is the explicit persistent AirPlay disable.
+# The controller is always started because it runs the shared audio engine and
+# the Sendspin player. AirPlay 2 was removed from this build: bit 16 of the
+# integrations mask is ignored and the receiver is never started.
 # Wyoming discovery is not decided here. The shared libreecho-mdnsd supervisor
 # reads the persisted pipeline mode and the Home Assistant integration bit
 # itself, so this wrapper neither stages a Wyoming record nor touches a
@@ -41,26 +40,17 @@ ARGS=${ARGS:---foreground --socket $SOCKET --root $RUNTIME_ROOT}
 # Bit 64 is the Sendspin player. It is independent of the AirPlay receiver
 # and off unless explicitly enabled; airplayd starts it only when the payload
 # carries the player and the shared engine is serving its sink.
-airplay_enabled_at_boot=1
 sendspin_enabled_at_boot=0
 if [ -r "$CONFIG" ]; then
     integrations=$(sed -n 's/.*"integrations"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$CONFIG" | sed -n '1p')
     case "$integrations" in
         ''|*[!0-9]*) ;;
         *)
-            if [ $((integrations & 16)) -ne 0 ]; then
-                airplay_enabled_at_boot=1
-            else
-                airplay_enabled_at_boot=0
-            fi
             if [ $((integrations & 64)) -ne 0 ]; then
                 sendspin_enabled_at_boot=1
             fi
             ;;
     esac
-fi
-if [ "$airplay_enabled_at_boot" -eq 1 ]; then
-    ARGS="$ARGS --enable-on-start"
 fi
 if [ "$sendspin_enabled_at_boot" -eq 1 ]; then
     ARGS="$ARGS --sendspin-on-start"

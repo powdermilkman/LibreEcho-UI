@@ -1,9 +1,9 @@
 #!/bin/sh
 # The watchdog must follow the saved voice mode, not fight it.
 #
-# Local voice (sttd/ttsd/agentd) and the Home Assistant satellite (esphomed)
-# own the microphone path exclusively; the web API stops one set and starts
-# the other when the owner switches mode. A watchdog that latched on "seen
+# The Home Assistant satellite (esphomed) owns the microphone path only while
+# the saved voice mode is home-assistant; the web API stops it when the owner
+# turns voice off. "local" below is a fake service owned by the off mode. A watchdog that latched on "seen
 # healthy once" then restarted whichever set the API had just stopped: on a
 # real device it revived local STT/TTS/agent ~70 s into HA mode and brought
 # esphomed (and port 6053) back after HA was turned off. This drives two fake
@@ -56,9 +56,9 @@ starts() { wc -l < "$dir/$1.starts" | tr -d ' '; }
 WD=./build/libreecho-watchdogd
 [ -x "$WD" ] || { echo "watchdogd not built"; exit 1; }
 config="$dir/web-config.json"
-local_cfg='{"integrations":20,"voice_pipeline_mode":"local"}'
+local_cfg='{"integrations":20,"voice_pipeline_mode":"off"}'
 ha_cfg='{"integrations":21,"voice_pipeline_mode":"home-assistant"}'
-services="--service local:$dir/local.sock:$dir/local.init::local --service ha:$dir/ha.sock:$dir/ha.init::home-assistant"
+services="--service local:$dir/local.sock:$dir/local.init::off --service ha:$dir/ha.sock:$dir/ha.init::home-assistant"
 
 # --- local -> Home Assistant: local services stay down ---------------------
 printf '%s\n' "$local_cfg" > "$config"

@@ -31,7 +31,7 @@ The project has several different evidence levels. They must not be confused:
 | Wi-Fi/network | Implemented and adapter-wired | Scan/liveness/recovery contracts and mock transitions | Requires `networkd`, `wpa_supplicant`, DHCP and target WLAN support |
 | Bluetooth | Implemented through `btd` and API contracts | MGMT, pairing, metadata, SDP/A2DP/AVRCP and startup contracts | Controller transport remains target-dependent; a later live attempt failed below the UI at HCI/MGMT bring-up |
 | Audio/microphone | Implemented through service boundaries | DSP, shared-capture, stream-format and API contracts | Requires target ALSA/Radar capture and companion services |
-| Voice pipeline | Local/Custom engines and ESPHome Home Assistant mode | ESPHome native API/Noise, Wyoming Whisper/Piper clients, assistant and configuration contracts | HA uses TCP 6053; Local/Custom settings remain saved while HA owns voice |
+| Voice pipeline | ESPHome Home Assistant satellite | ESPHome native API/Noise and configuration contracts | HA uses TCP 6053; there is no on-device speech recognition or assistant |
 | OTA/update | Implemented through the live Linux image path | API/channel/authorization contracts; mock deliberately returns unavailable | Requires the signed A/B helper set and image release policy |
 | Hardware acceptance | Separate gate | Never inferred from a host build | Must be recorded from the actual target and image |
 
@@ -97,8 +97,6 @@ libreecho-web
   ├── led.sock      → libreecho-ledd
   ├── wakeword.sock → wake-word service
   ├── btd socket    → libreecho-btd
-  ├── agent.sock    → libreecho-agentd
-  ├── live.sock     → libreecho-lived (GPT-Live, disarmed by default)
   └── log.sock      → libreecho-logd
 ```
 
@@ -316,14 +314,11 @@ The browser suites in `tests/e2e/` run the real frontend in a real engine agains
 
 ```sh
 sh tests/e2e/run.sh                                  # every suite, Chromium
-LIBREECHO_E2E_SUITES=baby-monitor sh tests/e2e/run.sh
-LIBREECHO_E2E_BROWSER=webkit LIBREECHO_E2E_SUITES=baby-monitor sh tests/e2e/run.sh
+LIBREECHO_E2E_SUITES=smoke sh tests/e2e/run.sh         # one suite
 ```
 
-`LIBREECHO_E2E_SUITES` narrows the run to a subset (`smoke features-radio baby-monitor`) and
-`LIBREECHO_E2E_BROWSER` selects the engine (Chromium, or WebKit as the Safari engine).
-`baby-monitor.cjs` drives the Nursery page's monitor playback lifecycle; it needs Playwright's browser
-binaries, which CI installs in [`.github/workflows/playwright-e2e.yml`](.github/workflows/playwright-e2e.yml).
+`LIBREECHO_E2E_SUITES` narrows the run to a subset (`smoke features-radio equaliser feature-batch`).
+The suites need Playwright's browser binaries, which CI installs in [`.github/workflows/playwright-e2e.yml`](.github/workflows/playwright-e2e.yml).
 
 ## Security and public-source rules
 

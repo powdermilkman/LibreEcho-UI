@@ -5,11 +5,10 @@ Findings:
   * the integration operation must declare the asynchronous Home Assistant
     pipeline statuses (202/409/501/503) and both the OpenAPI document and the API
     guide must describe the pending voice-pipeline body;
-  * the integration description must describe restoration of the saved pipeline
-    mode (local is only the fallback), matching docs/API.md and the handler;
-  * the voice-pipeline status must probe the saved custom stt/tts endpoints only
-    in custom mode and surface the ESPHome satellite readiness separately, using
-    the same predicate the init script uses.
+  * the integration description must say that the toggle selects the
+    home-assistant or off voice mode, matching docs/API.md and the handler;
+  * the voice-pipeline status must surface the ESPHome satellite readiness,
+    using the same predicate the init script uses, and probe no other endpoint.
 """
 import json
 from pathlib import Path
@@ -20,12 +19,12 @@ docs = Path("docs/API.md").read_text(encoding="utf-8")
 runner = Path("tests/run_tests.sh").read_text(encoding="utf-8")
 init = Path("init/libreecho-web.init").read_text(encoding="utf-8")
 
-# --- finding 4: custom-only endpoint probes + separate HA readiness ---------
+# --- finding 4: no endpoint probes, only HA readiness -----------------------
 start = api.index("static void voice_pipeline_json")
 end = api.index("static int voice_pipeline_update", start)
 body = api[start:end]
-assert "network_pipeline" not in body, "custom endpoints must not be probed in HA mode"
-assert body.count("custom &&") == 2
+assert "network_pipeline" not in body and "wyoming" not in body, "no speech endpoint is probed"
+assert "custom" not in body and "stt" not in body
 assert body.index("esphome_satellite_ready()") > body.index("home_assistant =")
 assert r'\"home_assistant\":{\"protocol\":\"esphome\",\"port\":6053,\"ready\":%s,\"connected\":%s}' in body
 
@@ -70,13 +69,14 @@ assert "mode" in envelope
 for marker in ("202", "409", "501", "503", "pending"):
     assert marker in docs, f"API guide must document {marker}"
 
-# --- finding 5: the description must match the restore behaviour ------------
+# --- finding 5: the description must match the toggle behaviour -------------
 description = put["description"]
-assert "previous Local/Custom selection" in description and "disabling restores it" in description, (
-    "OpenAPI must describe restoring the saved mode, not always local"
+assert "Enabling selects the home-assistant voice mode; disabling selects off" in description, (
+    "OpenAPI must describe the two voice modes the toggle selects"
 )
-assert "restores the previous Local" in docs, (
-    "API guide must describe restoring the saved mode"
+assert "Local/Custom" not in description
+assert "Disabling it persists the\n`off` mode" in docs, (
+    "API guide must describe the off mode"
 )
 
 # --- finding 6 (DISPROVED): non-Home-Assistant toggles are already persisted -
