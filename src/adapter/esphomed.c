@@ -57,6 +57,9 @@
 /* Room level (#399): dBFS of the 16 kHz stream esphomed already reads for the ring. Each 1 s window is a
  * LEQ; a value is published at most every LEVEL_MIN_MS, on a LEVEL_STEP_DB change or each LEVEL_REFRESH_MS. */
 #define LEVEL_KEY 73U
+/* Sound events: soundd reports "sound <type>" on the button socket; one event entity, listed only while the owner has
+ * sound_events on (the same key soundd reads). */
+#define SOUND_KEY 120U
 #define LEVEL_WINDOW_SAMPLES 16000U
 #define LEVEL_STALE_MS 3000U
 #define LEVEL_MIN_MS 5000U
@@ -130,6 +133,7 @@ struct state {
  char last_wake[TEXT_VALUE_MAX],last_transcript[TEXT_VALUE_MAX],last_reply[TEXT_VALUE_MAX];int speech_text,history_known;long long history_generation;
  /* Room level sensor (#399), opt-in through esphome_room_level_sensor; the LEQ window and what was last published. */
  int ble_proxy,room_level_sensor,level_known,level_sent_ok;float level_db,level_sent_db;double level_sum;unsigned level_n;uint64_t level_at,level_sent_at;
+ int sound_events;
  const char *agent_path;
 };
 static struct state S;static struct le_ble_proxy B;static volatile sig_atomic_t running=1,reload_config;
@@ -298,8 +302,10 @@ static const struct {unsigned key;const char *id,*label;const char *const *types
  {ACTIVITY_PLAYBACK_KEY,"playback","Playback",playback_events,NELEM(playback_events)},
  {ACTIVITY_TIMER_KEY,"timer","Timer",timer_events,NELEM(timer_events)}};
 /* Datagrams are "<button> <gesture>" exactly; anything else is dropped unseen. */
+static const char *const sound_events[]={"smoke_alarm","doorbell","dog_bark","baby_crying","glass_breaking","siren"};
 static void button_tick(void){char msg[BUTTON_MSG_MAX+1];
  for(unsigned n=0;n<BUTTON_BATCH;n++){ssize_t got=recv(S.button_fd,msg,sizeof msg-1,MSG_DONTWAIT);if(got<0)break;msg[got]=0;char *sp=strchr(msg,' ');if(!sp)continue;*sp++=0;
+  if(!strcmp(msg,"sound")){if(S.sound_events)for(unsigned k=0;k<NELEM(sound_events);k++)if(!strcmp(sp,sound_events[k]))event_send(SOUND_KEY,sound_events[k]);continue;}
   int button=-1,gesture=-1;for(unsigned i=0;i<BUTTON_COUNT;i++)if(!strcmp(msg,button_ids[i]))button=(int)i;for(unsigned g=0;g<GESTURE_COUNT;g++)if(!strcmp(sp,gesture_ids[g]))gesture=(int)g;
   if(button>=0&&gesture>=0)button_event((unsigned)button,(unsigned)gesture);}
 }
@@ -447,6 +453,7 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  for(unsigned i=0;i<BUTTON_COUNT;i++){w.length=0;ep_string(&w,1,button_ids[i]);ep_fixed32(&w,2,BUTTON_KEY_BASE+i);ep_string(&w,3,button_labels[i]);for(unsigned g=0;g<GESTURE_COUNT;g++)ep_string(&w,9,gesture_ids[g]);(void)send_writer(c,EVENT_LIST_TYPE,&w);}
  /* Activity entities (#393): one event entity each, event types listed as field 9. */
  for(unsigned i=0;i<NELEM(activity_entities);i++){w.length=0;ep_string(&w,1,activity_entities[i].id);ep_fixed32(&w,2,activity_entities[i].key);ep_string(&w,3,activity_entities[i].label);for(unsigned t=0;t<activity_entities[i].count;t++)ep_string(&w,9,activity_entities[i].types[t]);(void)send_writer(c,EVENT_LIST_TYPE,&w);}
+ if(S.sound_events){w.length=0;ep_string(&w,1,"sound");ep_fixed32(&w,2,SOUND_KEY);ep_string(&w,3,"Sound");ep_string(&w,5,"mdi:waveform");for(unsigned k=0;k<NELEM(sound_events);k++)ep_string(&w,9,sound_events[k]);(void)send_writer(c,EVENT_LIST_TYPE,&w);}
  /* ListEntitiesLightResponse (#395): the LED ring, RGB (colour mode 35) with brightness, one effect per ledd overlay kind. */
  w.length=0;ep_string(&w,1,"led_ring");ep_fixed32(&w,2,LED_RING_KEY);ep_string(&w,3,"LED ring");ep_uint(&w,12,35);for(unsigned e=0;e<NELEM(led_effects);e++)ep_string(&w,11,led_effects[e]);ep_string(&w,14,"mdi:led-strip-variant");(void)send_writer(c,15,&w);c->led_light=1;
  /* ListEntitiesSensorResponse: lx, illuminance, STATE_CLASS_MEASUREMENT; only when the board has a sensor. */
@@ -677,6 +684,7 @@ static int load_configuration(void){char b[16384],key[45],mac[64],name[64],wake[
  {int ble=0;(void)json_get_bool(b,"esphome_bluetooth_proxy",&ble);S.ble_proxy=ble>0;if(!S.ble_proxy)for(unsigned i=0;i<(unsigned)(sizeof S.clients/sizeof S.clients[0]);i++)le_ble_proxy_close(&B,(int)i);}
  /* Room level sensor (#399) is off unless the owner sets esphome_room_level_sensor; a reload restarts the window. */
  {int room=0;(void)json_get_bool(b,"esphome_room_level_sensor",&room);S.room_level_sensor=room!=0;S.level_known=S.level_sent_ok=0;S.level_n=0;S.level_sum=0;}
+ {int sound=0;(void)json_get_bool(b,"sound_events",&sound);S.sound_events=sound!=0;}
  /* esphome_server_wake: Home Assistant runs wake detection on a continuous stream. Absent or invalid means off. */
  {int server=0;S.server_wake=json_get_bool(b,"esphome_server_wake",&server)>0&&server;}
  /* HA ownership is what the web API persists: integrations bit 1 or the

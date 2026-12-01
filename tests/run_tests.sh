@@ -171,6 +171,10 @@ WAKED_REQUIRED=1 python3 tests/test_waked_listen.py
 WAKED_REQUIRED=1 python3 tests/test_waked_clap.py
 WAKED_REQUIRED=1 python3 tests/test_waked_smoke_alarm.py
 WAKED_REQUIRED=1 python3 tests/test_waked_nearest_answers.py
+# Sound events (soundd): decision logic, the daemon with its fake classifier.
+make build/test-sound-events build/libreecho-soundd
+./build/test-sound-events
+python3 tests/test_soundd.py
 sh tests/test_watchdogd_shutdown_contract.sh
 python3 tests/test_watchdog_service_table.py
 make build/libreecho-timerd build/libreecho-watchdogd

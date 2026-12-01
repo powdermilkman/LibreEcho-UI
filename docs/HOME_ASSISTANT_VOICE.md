@@ -67,6 +67,37 @@ volume 30 raised the reading by about 25 dB), so only audio captured while the
 device was quiet counts. waked marks those frames with the stream's `PLAYBACK`
 flag (bit 0), and a level window is one second of unmarked audio.
 
+**Sound** is an event entity for household sounds: `smoke_alarm` (smoke and
+fire alarms, which also covers the beeping of most CO alarms), `doorbell`,
+`dog_bark`, `baby_crying`, `glass_breaking` and `siren`. It is off by default
+and listed only when the owner sets `"sound_events": true` in the web
+configuration. A separate service, `libreecho-soundd`, does the listening. It
+reads the same shared audio stream and runs Google's YAMNet AudioSet
+classifier (Apache 2.0; 521 classes, 0.975 s windows) on ONNX Runtime, at a
+lower CPU priority than the wake word. While sound events are off it holds no
+stream and no model. While on, it only classifies when the room is clearly
+louder than its own recent level: a 100 ms block at least
+`sound_events_gate_db` (default 10) above a slow baseline of the room, and
+above -55 dBFS. It keeps classifying, two windows a second, for 3 s after the
+last loud block. A sound that never stops (a vacuum, a running tap) raises the
+baseline within a minute or two, so the classifier does not run for ever. The
+device's own playback and muted audio are never classified, so a smoke alarm
+can be missed while the Echo plays music loudly. An event needs
+`sound_events_hits` (default 2) windows in a row over its threshold. It then
+waits `sound_events_cooldown_seconds` (default 30) before that event can be
+reported again. Thresholds are per event, as percentages in
+`sound_threshold_<event>`. The defaults are smoke alarm 25, doorbell 30, dog
+40, baby 40, glass 30 and siren 40. Glass breaking listens for AudioSet's
+"Shatter" class only, since "Glass" also fires on clinking dishes. All of
+these are first guesses that still need checking on a real Echo. Only the
+event name leaves the device.
+
+Measured off the device: with the real model, a synthetic T3 smoke alarm is
+reported, while a quiet room and a loud broadband noise burst are not. One
+window takes about 2-3 ms on a desktop CPU. On the Echo, expect roughly 10-20%
+of one core while the gate is open and about 20-35 MB of memory while sound
+events are on. That is scaled from host measurements, not measured on an Echo.
+
 The four hardware buttons are offered as event entities, one each: **Volume up
 button**, **Volume down button**, **Microphone mute button** and **Action
 button**. Each event's type is the gesture: `press`, `long_press` (reported
