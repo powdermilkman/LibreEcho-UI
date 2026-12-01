@@ -77,6 +77,10 @@ struct le_backend_ops {
     reports unsupported. */
  int (*owner_eq)(struct le_backend*,const char*,const int*);
  int (*speaker_boost)(struct le_backend*,int);
+ /* Threshold tuner: one of tuner_watch, tuner_forget or
+    set_stop_sensitivity, with its JSON args. Appended last for the
+    positional-init reason above; null reports unsupported. */
+ int (*tuner_command)(struct le_backend*,const char*,const char*);
 };
 struct le_backend { const struct le_backend_ops *ops; void *data; char mode[16]; };
 int le_mock_create(struct le_backend*,const char*,const char*,unsigned); int le_linux_create(struct le_backend*,const char*);

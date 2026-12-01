@@ -3141,6 +3141,55 @@ mutations persist atomically using the existing `0600` configuration store.
 
 ### Integrations
 
+#### GET /api/v1/tuner
+
+The threshold tuner's data. Each call renews a 30 second watch lease on the
+wake word service; while the lease is live, the service writes each
+detector's trace and keeps the audio of its peaks under
+`/run/libreecho/tuner` (tmpfs, mode 0600, override with
+`LIBREECHO_TUNER_DIR`). Audio is never written while nobody is watching, at
+most 8 clips per detector are kept, and they are deleted 5 minutes after the
+lease lapses, by `POST /api/v1/tuner/clear`, or on restart.
+
+Returns `{available, watching, now_ms, watch_ms, forget_ms, detectors}`.
+`available` is false when no wake word service runs. Each detector:
+
+| Field | Meaning |
+| --- | --- |
+| `name` | `wake`, `wake2` (second wake word) or `stop` |
+| `label` | the word's name, for example `Alexa` |
+| `control` | the setting the threshold moves: `wake_sensitivity` or `stop_sensitivity` |
+| `now_ms`, `bucket_ms` | when the trace was written, and the bucket width (200 ms) |
+| `scores` | 600 bucket maxima in thousandths, oldest first; `-1` where the detector was not listening |
+| `floor` | scores at or above this start a peak (0.3) |
+| `threshold`, `default`, `min`, `max`, `step` | the live threshold, the model's own cutoff, the reachable range and the step |
+| `peaks` | up to 8 `{t_ms, score, threshold, fired, clip}`; `clip` is a clip id or `null` |
+
+Times are the device's monotonic milliseconds; the top-level `now_ms` is the
+time of the response, so a peak is `now_ms - t_ms` old.
+
+#### PUT /api/v1/tuner/{name}
+
+Sets a detector's threshold, live, and saves it. Requires `X-LibreEcho-CSRF`.
+Body: `{"threshold": 0.85}` (0 to 1). The value is clamped to `min..max` and
+stepped: sensitivity 50 is the default threshold and each point lowers it by
+`step`, so the wake word's sensitivity (the same one `PUT /api/v1/wake-word`
+sets) and the stop word's own `stop_sensitivity` (saved in the configuration)
+follow. Returns `{name, control, sensitivity, threshold}` with the threshold
+actually applied. A malformed body returns 400, a detector with no current
+trace 404, and a detector whose threshold cannot be set 409.
+
+#### GET /api/v1/tuner/clips/{id}
+
+Downloads the audio of one peak as `audio/wav`: about 1.3 s of 16 kHz mono
+audio ending at the peak's highest score. An unknown or malformed id returns
+404 with the JSON error envelope.
+
+#### POST /api/v1/tuner/clear
+
+Deletes every tuner clip and forgets the peaks; the scores stay. Requires
+`X-LibreEcho-CSRF`. Returns `{"cleared": true}`.
+
 #### GET /api/v1/voice/clips
 
 Lists saved wake training clips. Two kinds are captured, each behind its own

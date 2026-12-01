@@ -123,6 +123,20 @@ int le_wake_worker_set_near_miss(struct le_wake_worker *worker, float floor,
 int le_wake_worker_set_sensitivity(struct le_wake_worker *worker,
                                    int sensitivity);
 
+/* The stop word's own sensitivity, on the same 0..100 scale around its
+ * manifest cutoff. It starts at LE_WAKE_DEFAULT_SENSITIVITY. */
+int le_wake_worker_set_stop_sensitivity(struct le_wake_worker *worker,
+                                        int sensitivity);
+
+/*
+ * Threshold tuner (tuner_trace.h). watch renews the lease that lets the
+ * inference thread write trace files and keep peak audio under
+ * LIBREECHO_TUNER_DIR; forget deletes them now. Both only set a flag the
+ * inference thread acts on at its next block.
+ */
+void le_wake_worker_tuner_watch(struct le_wake_worker *worker);
+void le_wake_worker_tuner_forget(struct le_wake_worker *worker);
+
 /* Live dropped-block and worst-inference counters for the status line. */
 int le_wake_worker_status(struct le_wake_worker *worker,
                           uint64_t *dropped_blocks,
