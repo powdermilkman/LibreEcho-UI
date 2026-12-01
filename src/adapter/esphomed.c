@@ -97,8 +97,8 @@
 /* Do not disturb (src/dnd.h) as entities: the mode itself (a switch), and in the config category
  * its schedule switch, start and end times, the ring while quiet (a select) and the quiet brightness.
  * dnd.json is the state; esphomed re-reads it (at most once a second) and publishes only changes. */
-#define DND_SWITCH_KEY 44U
-#define DND_SCHEDULE_KEY 45U
+#define DND_SWITCH_KEY 81U
+#define DND_SCHEDULE_KEY 82U
 #define DND_RING_KEY 46U
 #define DND_BRIGHTNESS_KEY 47U
 #define DND_START_KEY 48U
