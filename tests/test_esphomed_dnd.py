@@ -7,7 +7,7 @@ import json,os,struct,time,unittest
 from test_esphomed import Daemon,frame,num,receive,text
 from test_esphomed_led_light import all_fields,float_of,flt,fixed
 
-SWITCH,SCHEDULE,RING,BRIGHTNESS,START,END=44,45,46,47,48,49
+SWITCH,SCHEDULE,RING,BRIGHTNESS,START,END=81,82,46,47,48,49
 DEFAULTS={'version':1,'manual':-1,'manual_until':0,'schedule':False,'start_minute':1320,'end_minute':420,
           'ring':'dim','pulse':False,'quiet_brightness':12,'indicator':True,'announcements':False}
 
