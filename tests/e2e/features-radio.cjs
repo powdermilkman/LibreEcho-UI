@@ -272,7 +272,7 @@ async function main() {
       output: { rate_hz: 48000, channels: 2, format: 'pcm_s16_le',
         mixer_volume_range: '0-175, unity at 127',
         buses: ['media', 'system', 'announcement', 'alarm'] },
-      streaming: { decoders: [], available: ['airplay2', 'bluetooth-a2dp'],
+      streaming: { decoders: [], available: ['sendspin', 'bluetooth-a2dp'],
         note: 'no compressed-audio decoder on this image' }
     }
   };
@@ -289,11 +289,11 @@ async function main() {
                           '16 kHz', '9 raw channels', '7 microphones', '2 transport',
                           'pcm_s24_3le', '16 valid bits', '80 Hz', '4.0x', '-65.3 dBFS', 'up to 0.2 %',
                           '48 kHz', 'pcm_s16_le', '0-175, unity at 127', 'media, system, announcement, alarm',
-                          'AirPlay 2, Bluetooth A2DP', 'None on this image']) {
+                          'Sendspin, Bluetooth A2DP', 'None on this image']) {
     assert.ok(hwText.includes(expected), `hardware card is missing ${JSON.stringify(expected)}`);
   }
   assert.match(hwText, /no compressed-audio decoder, so the device cannot play a stream URL by itself/);
-  assert.match(hwText, /already decoded, over AirPlay 2 and Bluetooth A2DP/);
+  assert.match(hwText, /already decoded, over Sendspin and Bluetooth A2DP/);
   assert.doesNotMatch(hwText, /undefined|\[object/);
   pass('device: hardware and audio capability card renders every reported field');
 
@@ -358,7 +358,7 @@ async function main() {
   assert.deepEqual(
     await page.$$eval('.integration-grid > *', els => els.map(e => (e.querySelector('h3') || {}).textContent)),
     ['Voice Assistants', 'Home location & weather', 'Home Assistant', 'Local REST API',
-     'Bluetooth audio', 'AirPlay 2', 'Spotify Connect', 'Sendspin (Music Assistant)', 'Internet radio'],
+     'Bluetooth audio', 'Sendspin (Music Assistant)', 'Internet radio'],
     'the home location card sits directly under Voice Assistants, not buried at the bottom'
   );
   pass('home location: retitled, expanded, labelled as an address, prefilled and dirty-tracked');

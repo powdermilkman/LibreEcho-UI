@@ -203,17 +203,6 @@ curl -fsS "$URL/api/v1/system/features" |
 expect "$(curl -fsS "$URL/swagger.html")" 'API reference · LibreEcho'
 expect "$(curl -fsS "$URL/js/swagger.js")" 'executeOperation'
 expect "$(curl -fsS "$URL/api/v1/device")" '"serial":"DEV-MOCK'
-spotify=$(curl -fsS "$URL/api/v1/spotify")
-printf '%s' "$spotify" | jq -e '.ok and .data.installed == true and .data.enabled == false and .data.playing == false and .data.device_name == "LibreEcho (mock)" and .data.status == "stopped"' >/dev/null
-code=$(curl -sS -o /tmp/le-spotify-head.out -w '%{http_code}' -I "$URL/api/v1/spotify")
-[ "$code" = 405 ]
-code=$(curl -sS -o /tmp/le-spotify-method.out -w '%{http_code}' -X POST "$URL/api/v1/spotify" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
-[ "$code" = 405 ]
-spotify_name='LibreEcho "Test" \\ Speaker'
-spotify_name_payload=$(jq -cn --arg value "$spotify_name" '{action:"set-spotify-device-name",value:$value}')
-curl -fsS -X POST "$URL/api/v1/dev/mock" -H "$CSRF" -H 'Content-Type: application/json' --data "$spotify_name_payload" | jq -e '.ok' >/dev/null
-curl -fsS "$URL/api/v1/spotify" | jq -e --arg name "$spotify_name" '.ok and .data.device_name == $name' >/dev/null
-curl -fsS -X POST "$URL/api/v1/dev/mock" -H "$CSRF" -H 'Content-Type: application/json' --data '{"action":"set-spotify-device-name","value":"LibreEcho (mock)"}' >/dev/null
 curl -fsS "$URL/api/v1/playback" | jq -e \
     '.ok and .data.state == "playing" and
      .data.source == "airplay2" and .data.buses.media == true and
