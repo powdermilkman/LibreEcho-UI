@@ -3139,8 +3139,8 @@
     "tags": [
      "LED"
     ],
-    "summary": "Read do-not-disturb",
-    "description": "Reports whether the do-not-disturb switch is on. While on, chimes, press tones, wake chirps and action samples are silenced, Home Assistant announcements are acknowledged without playing, and the ring shows the do-not-disturb theme. Timer alarms still ring.",
+    "summary": "Read do not disturb",
+    "description": "One mode with an optional daily schedule (minutes past local midnight). data: enabled (on now), until (unix seconds of the next automatic change, 0 if none), schedule, start_minute, end_minute, ring (dim, off or night_light), pulse, quiet_brightness, indicator, announcements. While on, chimes, press tones, wake chirps, voice tones and action samples are silenced, Home Assistant announcements are acknowledged without playing unless allowed, and the ring is capped to quiet_brightness and rests as chosen. Timer alarms still ring.",
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
@@ -3154,8 +3154,8 @@
     "tags": [
      "LED"
     ],
-    "summary": "Turn do-not-disturb on or off",
-    "description": "Persists the switch, applies it to the audio and LED daemons, and reports the saved state. Timer alarms are never silenced.",
+    "summary": "Change do not disturb",
+    "description": "Send only the settings to change; unknown members or out-of-range values are 400. enabled switches the mode now and, with the schedule on, holds until the next start or end. Changing schedule, start_minute or end_minute drops a hand-made change so the schedule applies at once. Replaces the removed /led/night and /led/sleep.",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -3167,11 +3167,44 @@
       "application/json": {
        "schema": {
         "type": "object",
-        "required": [
-         "enabled"
-        ],
+        "additionalProperties": false,
         "properties": {
          "enabled": {
+          "type": "boolean"
+         },
+         "schedule": {
+          "type": "boolean"
+         },
+         "start_minute": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1439
+         },
+         "end_minute": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1439
+         },
+         "ring": {
+          "type": "string",
+          "enum": [
+           "dim",
+           "off",
+           "night_light"
+          ]
+         },
+         "pulse": {
+          "type": "boolean"
+         },
+         "quiet_brightness": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+         },
+         "indicator": {
+          "type": "boolean"
+         },
+         "announcements": {
           "type": "boolean"
          }
         }
@@ -3224,111 +3257,6 @@
       "$ref": "#/components/responses/Error"
      },
      "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/led/sleep": {
-   "put": {
-    "tags": [
-     "LED and buttons"
-    ],
-    "summary": "Configure the sleep light (sleep_light)",
-    "description": "mode is required (off, solid or pulse). Optional brightness 0..20, period_ms 3000..15000, timer_minutes 0..720 and restore_on_boot boolean. A field that is absent keeps the current daemon value; a field that is present but malformed, out of range or duplicated is 400. Returns the extended LED state.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "requestBody": {
-     "$ref": "#/components/requestBodies/JsonObject"
-    },
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "400": {
-      "$ref": "#/components/responses/Error"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "501": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/led/night": {
-   "put": {
-    "tags": [
-     "LED"
-    ],
-    "summary": "Configure night mode",
-    "description": "Night mode caps the ring to a dim theme on a local-time schedule. Because the schedule is local, the device timezone must be correct.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "requestBody": {
-     "required": true,
-     "content": {
-      "application/json": {
-       "schema": {
-        "type": "object",
-        "required": [],
-        "properties": {
-         "enabled": {
-          "type": "boolean"
-         },
-         "start_minute": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 1439
-         },
-         "end_minute": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 1439
-         },
-         "r": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 255
-         },
-         "g": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 255
-         },
-         "b": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 255
-         },
-         "brightness": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 100
-         }
-        }
-       }
-      }
-     }
-    },
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "400": {
-      "$ref": "#/components/responses/Error"
-     },
-     "501": {
       "$ref": "#/components/responses/Error"
      }
     }

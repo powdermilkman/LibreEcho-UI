@@ -291,7 +291,6 @@ struct audio_hw {
     int amplifier_on;
     char system_audio_bus[PATH_MAX];
     int volume_leveling;     /* music AVL in the audio engine, persisted */
-    int do_not_disturb;      /* owner's DND switch, persisted in LE_DND_PATH */
     long long last_leveling_check_ms;
     /* Separate assistant-reply level (#409), persisted.  0: replies follow
      * the master (the default); 1: reply_volume is their own level. */
@@ -955,14 +954,22 @@ static const char *control_name_or_default(const struct audio_control *control,
 /* The engine watches this beside master.volume (LE_MASTER_VOLUME_DIR). */
 #define LE_AVL_DISABLED_PATH "/run/libreecho-audio/avl.disabled"
 #endif
-/* Do not disturb: the owner's switch.  Stored beside volume leveling with the
- * same atomic "on"/"off" file.  While it is on, chimes, press tones, wake
- * chirps and action samples are dropped unless the caller marks them
- * priority (timer alarms are).  esphomed reads the same file and drops Home
- * Assistant announcements.  A missing file means off. */
+/* Do not disturb (src/dnd.h): while the mode is on, by hand or by its
+ * schedule, chimes, press tones, wake chirps, voice tones and action samples
+ * are dropped unless the caller marks them priority (timer alarms are).
+ * LE_DND_PATH is the old "on"/"off" flag file, read only until ledd migrates
+ * it into dnd.json. */
 #ifndef LE_DND_PATH
 #define LE_DND_PATH "/data/libreecho/config/do-not-disturb"
 #endif
+#define LE_DND_LEGACY_FLAG_PATH LE_DND_PATH
+#include "../dnd.h"
+#include "../timezone.h"
+static int audiod_dnd_active(void)
+{
+    (void)le_timezone_follow(NULL);
+    return le_dnd_now();
+}
 static int flag_file_load(const char *path);
 static int volume_leveling_load(void);
 static int volume_leveling_apply(int enabled);
@@ -1313,7 +1320,6 @@ static void audio_init(struct audio_hw *audio, int card)
         owner_tone_log(audio->eq_halves, audio->eq_preset);
     if (audio->boost_db)
         le_log_info("audiod: speaker boost %d dB", audio->boost_db);
-    audio->do_not_disturb = flag_file_load(LE_DND_PATH);
     (void)snprintf(audio->system_audio_bus, sizeof(audio->system_audio_bus),
                    "%s", LE_SYSTEM_AUDIO_BUS);
     (void)snprintf(audio->ctl_path, sizeof(audio->ctl_path),
@@ -2184,7 +2190,8 @@ static int write_sample_fd(int fd, int sample_fd)
 #define DND_SUPPRESSED_JSON "{\"playing\":false,\"suppressed\":true}"
 static int dnd_suppresses(const struct audio_hw *audio, int priority)
 {
-    return audio->do_not_disturb && !priority;
+    (void)audio;
+    return !priority && audiod_dnd_active();
 }
 
 /* Nonzero while an earlier sample child is still writing. */
@@ -2735,7 +2742,7 @@ static int handle_request(struct audio_hw *audio, char *message,
                        noise_bed_name(audio->noise_bed),
                        audio->noise_tempo, audio->noise_fade_seconds,
                        audio->noise_level, noise_remaining(audio),
-                       audio->do_not_disturb ? "true" : "false",
+                       audiod_dnd_active() ? "true" : "false",
                        eq, audio->boost_db);
         return response_ok(response, response_size, id, data);
     }
@@ -2887,9 +2894,17 @@ static int handle_request(struct audio_hw *audio, char *message,
     if (!strcmp(command, "set_do_not_disturb")) {
         if (json_bool(message, "enabled", &boolean) < 0)
             return response_error(response, response_size, id, "enabled must be boolean");
-        if (flag_file_save(LE_DND_PATH, boolean) < 0)
-            return response_error(response, response_size, id, "do not disturb could not be saved");
-        audio->do_not_disturb = boolean;
+        {
+            struct le_dnd dnd;
+
+            /* The switch as the owner sees it: while a schedule is set, the
+             * change holds until its next start or end (src/dnd.h). */
+            (void)le_dnd_load(NULL, &dnd);
+            le_dnd_set(&dnd, boolean, time(NULL));
+            if (le_dnd_save(NULL, &dnd) < 0)
+                return response_error(response, response_size, id, "do not disturb could not be saved");
+            le_dnd_follow_invalidate();
+        }
         le_log_info("audiod: do not disturb %s", boolean ? "on" : "off");
         return response_ok(response, response_size, id, "{}");
     }

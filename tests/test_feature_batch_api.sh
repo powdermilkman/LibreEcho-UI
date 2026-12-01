@@ -80,7 +80,6 @@ check "noise no CSRF" 403 -X POST "$URL/api/v1/audio/noise" -H "$JSON" --data '{
 check "recovery no CSRF" 403 -X POST "$URL/api/v1/network/recovery/prepare" -H "$JSON" --data ''
 check "recovery PUT no CSRF" 403 -X PUT "$URL/api/v1/network/recovery" -H "$JSON" --data '{"enabled":true,"auto_enabled":false,"timeout_seconds":60}'
 check "led/idle GET method" 405 -X GET "$URL/api/v1/led/idle"
-check "led/sleep POST method" 405 -X POST "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"solid"}'
 check "history POST method" 405 -X POST "$URL/api/v1/assistant/history" -H "$AUTH" -H "$JSON" --data '{}'
 check "history entry DELETE method" 405 -X DELETE "$URL/api/v1/assistant/history/1" -H "$AUTH" -H "$JSON" --data '{}'
 check "latency POST method" 405 -X POST "$URL/api/v1/assistant/latency" -H "$AUTH" -H "$JSON" --data '{}'
@@ -100,14 +99,6 @@ for bad_minutes in 7 61 -1 '"5"' 5.5 true; do
     check "led/idle auto_off_minutes $bad_minutes" 400 -X PUT "$URL/api/v1/led/idle" -H "$AUTH" -H "$JSON" --data "{\"mode\":\"always\",\"auto_off_minutes\":$bad_minutes}"
 done
 check "led/idle duplicate auto_off_minutes" 400 -X PUT "$URL/api/v1/led/idle" -H "$AUTH" -H "$JSON" --data '{"mode":"always","auto_off_minutes":5,"auto_off_minutes":10}'
-check "led/sleep bad mode" 400 -X PUT "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"blink"}'
-check "led/sleep brightness range" 400 -X PUT "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"solid","brightness":21}'
-check "led/sleep period range" 400 -X PUT "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"solid","period_ms":1000}'
-check "led/sleep timer range" 400 -X PUT "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"solid","timer_minutes":721}'
-check "led/sleep malformed type" 400 -X PUT "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"solid","timer_minutes":"5"}'
-check "led/sleep bad bool" 400 -X PUT "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"solid","restore_on_boot":"yes"}'
-check "led/sleep duplicate key" 400 -X PUT "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"solid","mode":"pulse"}'
-check "led/sleep malformed json" 400 -X PUT "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{'
 
 echo "== strict validation: noise =="
 check "noise bad source" 400 -X POST "$URL/api/v1/audio/noise" -H "$AUTH" -H "$JSON" --data '{"source":"green"}'
@@ -154,8 +145,6 @@ check "led/idle mode only keeps auto-off" 200 -X PUT "$URL/api/v1/led/idle" -H "
 jcheck "led idle auto-off kept" '.data.idle_auto_off_minutes == 30 and .data.idle_mode == "always"' "$URL/api/v1/led"
 check "led/idle auto-off cleared" 200 -X PUT "$URL/api/v1/led/idle" -H "$AUTH" -H "$JSON" --data '{"mode":"indicator","auto_off_minutes":0}'
 jcheck "led idle auto-off cleared reflected" '.data.idle_auto_off_minutes == 0' "$URL/api/v1/led"
-check "led/sleep set" 200 -X PUT "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"pulse","brightness":6,"period_ms":6000,"timer_minutes":30,"restore_on_boot":true}'
-jcheck "led sleep_light reflected" '.data.sleep_light.mode == "pulse" and .data.sleep_light.brightness == 6 and .data.sleep_light.period_ms == 6000 and .data.sleep_light.timer_minutes == 30 and .data.sleep_light.restore_on_boot == true' "$URL/api/v1/led"
 jcheck "led existing controls preserved" '.data.visualizer_enabled == true and (.data.brightness | type == "number") and (.data.night.enabled | type == "boolean")' "$URL/api/v1/led"
 
 echo "== success: noise =="

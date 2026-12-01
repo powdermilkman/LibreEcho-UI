@@ -24,6 +24,22 @@ code=$(curl -sS -o /tmp/le-dnd-invalid.out -w '%{http_code}' -X PUT "$URL/api/v1
 curl -fsS -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data '{"enabled":true}' | jq -e '.ok and .data.enabled == true' >/dev/null
 curl -fsS "$URL/api/v1/dnd" | jq -e '.ok and .data.enabled == true' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data '{"enabled":false}' | jq -e '.ok and .data.enabled == false' >/dev/null
+# One mode: defaults, partial updates, validation and the schedule (src/dnd.h).
+curl -fsS "$URL/api/v1/dnd" | jq -e '.data.schedule == false and .data.start_minute == 1320 and .data.end_minute == 420 and .data.ring == "dim" and .data.pulse == false and .data.quiet_brightness == 12 and .data.indicator == true and .data.announcements == false' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data '{"ring":"night_light","pulse":true,"quiet_brightness":5,"indicator":false,"announcements":true}' | jq -e '.data.ring == "night_light" and .data.pulse and .data.quiet_brightness == 5 and .data.indicator == false and .data.announcements and .data.enabled == false' >/dev/null
+for bad in '{"ring":"bright"}' '{"quiet_brightness":101}' '{"start_minute":1440}' '{"end_minute":-1}' '{"schedule":1}' '{"volume":3}' '{}' '[]'; do
+  code=$(curl -sS -o /tmp/le-dnd-bad.out -w '%{http_code}' -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data "$bad")
+  [ "$code" = 400 ] || { echo "dnd accepted $bad ($code)"; exit 1; }
+done
+# A whole-day window: the schedule turns the mode on by itself, and switching off holds until the window ends.
+curl -fsS -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data '{"schedule":true,"start_minute":0,"end_minute":1439}' | jq -e '.data.schedule and .data.enabled and .data.until > 0' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data '{"enabled":false}' | jq -e '.data.enabled == false and .data.until > now' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data '{"schedule":false,"ring":"dim","pulse":false,"quiet_brightness":12,"indicator":true,"announcements":false,"start_minute":1320,"end_minute":420}' | jq -e '.data.enabled == false' >/dev/null
+# Night mode and the sleep light are part of do not disturb now.
+for route in led/night led/sleep; do
+  code=$(curl -sS -o /tmp/le-dnd-old.out -w '%{http_code}' -X PUT "$URL/api/v1/$route" -H "$CSRF" -H 'Content-Type: application/json' --data '{"enabled":true,"start_minute":0,"end_minute":1,"mode":"solid"}')
+  [ "$code" = 404 ] || { echo "$route still answers ($code)"; exit 1; }
+done
 curl -fsS "$URL/api/v1/network" | jq -e '.ok and .data.connectivity == "healthy" and .data.recovery_stage == "none" and .data.gateway_reachable == true and .data.liveness_failures == 0' >/dev/null
 expect "$(curl -fsS "$URL/api/v1/device")" "\"os_version\":\"LibreEcho OS $OS_VERSION\""
 curl -fsS "$URL/api/v1/config" | jq -e --arg version "LibreEcho OS $OS_VERSION" '.ok and .data.os_version == $version' >/dev/null

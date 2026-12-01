@@ -1404,50 +1404,68 @@ Run LED test pattern.
 }
 ```
 
-#### PUT /api/v1/led/night
-
-Configures night mode, which caps the ring to a dim theme on a local-time
-schedule. `start_minute` and `end_minute` are minutes past local midnight, so a
-window may wrap midnight (for example 1320 to 420 is 22:00-07:00).
-
-```json
-{ "enabled": true, "start_minute": 1320, "end_minute": 420,
-  "r": 255, "g": 40, "b": 0, "brightness": 10 }
-```
-
-The schedule is evaluated in **local** time, so the device timezone must be
-correct or the window fires at the wrong hour. See
-`PUT /api/v1/system/timezone`. Current state is reported by `GET /api/v1/led`
-under `night`, including whether the cap is currently `active`.
-
 #### GET /api/v1/dnd
 
-Reports the do-not-disturb switch.
+Do not disturb is one mode with an optional daily schedule. It replaces the
+old switch, LED night mode and the sleep light. GET reports the settings and
+whether the mode is on right now.
 
 ```json
-{ "ok": true, "data": { "enabled": false }, "error": null }
+{ "ok": true, "data": {
+  "enabled": true, "until": 1764658800,
+  "schedule": true, "start_minute": 1320, "end_minute": 420,
+  "ring": "dim", "pulse": false, "quiet_brightness": 12,
+  "indicator": true, "announcements": false
+}, "error": null }
 ```
+
+- `enabled`: the mode is on now, switched by hand or by the schedule.
+- `until`: unix seconds when that changes on its own (a hand-made change ends,
+  or the schedule starts or ends); `0` when it will not.
+- `schedule`, `start_minute`, `end_minute`: the daily window, in minutes past
+  **local** midnight (1320 to 420 is 22:00-07:00, wrapping midnight). The device
+  time zone must be right; see `PUT /api/v1/system/timezone`.
+- `ring`: the resting ring while the mode is on: `dim` (the usual lights,
+  capped), `off` (dark until something happens) or `night_light` (a soft warm
+  glow; `pulse` makes it breathe slowly).
+- `quiet_brightness`: 0-100, the cap on everything the ring draws while on.
+- `indicator`: one red front LED shows the mode is on (with `dim` or `off`).
+- `announcements`: Home Assistant announcements still play.
+
+While the mode is on:
+
+- **Sounds:** audiod drops chimes, press tones, wake chirps, voice tones and
+  action samples. The reply is still `ok` with `"suppressed": true` on the
+  audio command. Timer and alarm rings are priority and still play.
+- **Home Assistant announcements:** unless `announcements` is true, esphomed
+  acknowledges an announcement as finished without playing it.
+- **Ring:** capped to `quiet_brightness`; the resting ring follows `ring` and
+  `indicator`. Listening, thinking and errors still show, dimmed.
+
+The wake word, voice replies and the microphone are not affected.
 
 #### PUT /api/v1/dnd
 
-Turns do-not-disturb on or off. The choice is saved in the web configuration
-(`do_not_disturb`) so it survives a reboot, and applied at once:
+Changes any of the settings above; send only the ones to change. Unknown
+members, a wrong type or an out-of-range value are `400` and nothing changes.
 
-- **Sounds:** audiod drops chimes, press tones, wake chirps and action samples.
-  The reply is still `ok` with `"suppressed": true` on the audio command. Timer
-  alarms are sent as priority and still ring.
-- **Home Assistant announcements:** esphomed acknowledges an announcement as
-  finished without playing it while the switch is on.
-- **Ring:** the ring shows the saved do-not-disturb theme as a steady pattern
-  owned by `dnd`. Turning the switch off clears it.
-
-Body: `{ "enabled": true }`. A non-boolean `enabled` is `400`. A failed apply
-returns `503` and nothing is saved. The wake word and assistant replies are not
-silenced by this switch.
+- `enabled` switches the mode now. With the schedule on, the change lasts until
+  the next start or end (switched off at 23:00 inside 22:00-07:00, the mode
+  comes back the next evening); without it, until it is switched again.
+- Changing `schedule`, `start_minute` or `end_minute` drops a hand-made change,
+  so the new schedule applies at once.
 
 ```json
-{ "enabled": true }
+{ "schedule": true, "start_minute": 1290, "ring": "night_light", "quiet_brightness": 5 }
 ```
+
+The response is the same as GET. The settings live in
+`/data/libreecho/config/dnd.json`, which audiod, esphomed and ledd read; ledd
+is told at once. On the first start after updating, ledd moves the old settings
+in: night mode becomes the schedule (so it now silences sounds too), its
+brightness the quiet brightness, the sleep light the night light, and an old
+switch that was on stays on. `PUT /api/v1/led/night` and `PUT
+/api/v1/led/sleep` are gone (`404`).
 
 ### Network
 
@@ -2254,7 +2272,7 @@ then: the current zone stays in use until HA reports one. While HA is the
 source, the zone in `web-config.json` is authoritative and is never
 overwritten by the web daemon's copy.
 
-The daemons that render local time or schedule by it (LED night mode, the
+The daemons that render local time or schedule by it (do not disturb, the
 assistant's clock, the live-session time tool, and `timerd`) follow the stored
 zone within about ten seconds, so the response reports `"applies": "now"`.
 When `timerd` sees a new zone it moves every pending alarm and reminder to the
@@ -3480,7 +3498,7 @@ recovery routes included) bypasses the management auth/CSRF gate.
 
 ### LED
 - `GET /api/v1/led` — `data` now also carries `idle_mode`,
-  `idle_auto_off_minutes`, `idle_asleep` and the `sleep_light`,
+  `idle_auto_off_minutes`, `idle_asleep` and the
   `output` and `music` objects matching `ledd` status. Existing controls
   (`colour`/`brightness`/`visualizer_enabled`/`night`/`profiles`) are preserved.
 - `PUT /api/v1/led/idle` — `{"mode":"off"|"indicator"|"always"}` (required) ->
@@ -3495,16 +3513,11 @@ recovery routes included) bypasses the management auth/CSRF gate.
   including a fraction or a string, is `400`) turns the idle light off after that
   long with no activity; `0` (the default) keeps it on, and omitting the field
   keeps the stored value. Only the resting base goes dark: mute, setup/recovery,
-  errors, voice, Bluetooth pairing, announcements, playback and the sleep light
-  are never suppressed, and the sleep light suspends the countdown. Any LED
+  errors, voice, Bluetooth pairing, announcements and playback are never
+  suppressed. Any LED
   request other than a status read is activity (a pattern or meter stop only
   when one was showing), and a web volume change sends `ledd` an `activity`
   request. `idle_asleep` reports whether the idle light is off right now.
-- `PUT /api/v1/led/sleep` — `{"mode":"off"|"solid"|"pulse"}` (required) with
-  optional `brightness` (0..20), `period_ms` (3000..15000), `timer_minutes`
-  (0..720) and `restore_on_boot` (bool). A missing field keeps the current daemon
-  value; a malformed, out-of-range or duplicated field is `400`. Returns the
-  extended LED state.
 
 ### Audio / sleep noise
 - `POST /api/v1/audio/noise` — see above; additive `source`/`bed`/`tempo`/
