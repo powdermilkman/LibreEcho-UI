@@ -903,8 +903,9 @@ built-in sound.
 | `end` | when the local assistant stops listening | none | 2000 ms |
 | `timer` | while a timer or alarm rings | the two-tone ring | 5000 ms |
 
-The `wake` and `end` chimes belong to the local assistant pipeline. The Home
-Assistant (ESPHome) path stays visual-only, as before. A timer sound longer
+With Home Assistant, the owner's `wake` sound replaces the built-in listening
+earcon and the `end` sound replaces the stopped-listening earcon (see Voice
+sounds below); follow-up and error earcons are always built in. A timer sound longer
 than the two-second ring period plays back to back. Dismissing the timer stops
 it: the writer ends on a faded chunk, and what is already queued for the
 speaker (at most about a third of a second) plays out. The speaker can take
@@ -915,6 +916,34 @@ Sounds are stored as 48 kHz mono files (`sound-<event>.raw`, mode 0600)
 directly in `/data/libreecho/config`. They survive reboots and OTA updates,
 are included in a device backup and are removed by a factory reset. They are
 not part of the JSON configuration export.
+
+### Voice sounds
+
+Short built-in tones for the Home Assistant satellite (generated on the
+device, `src/adapter/earcon.h`): `listen` when the wake word is heard,
+`followup` when a reply asks a question and the microphone opens again, `end`
+when the microphone closes and `error` when a request fails. Cancelling a
+request, and a follow-up nobody answers, stay silent. Do not disturb silences
+them. They are stored as top-level web configuration keys (`voice_sounds`,
+`voice_sound_<name>`, `voice_followup_seconds`) that are written only once
+changed; the satellite reads them on its settings poll, so a change applies
+within about two seconds without a restart. `voice_sounds` is also the
+**Voice sounds** switch in Home Assistant.
+
+#### GET /api/v1/voice-sounds
+
+```json
+{"ok":true,"data":{"enabled":true,"listen":true,"followup":true,"end":false,"error":true,"followup_seconds":6},"error":null}
+```
+
+`followup_seconds` (2-15) is how long a follow-up question waits for speech to
+start before it ends quietly.
+
+#### PUT /api/v1/voice-sounds
+
+Changes only the fields it names; the others keep their values. Switches must
+be `true` or `false` and `followup_seconds` a whole number from 2 to 15, or the
+request is refused with 400 and nothing changes. Returns the same body as GET.
 
 #### GET /api/v1/sounds
 
