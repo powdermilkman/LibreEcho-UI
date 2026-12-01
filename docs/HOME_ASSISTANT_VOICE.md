@@ -46,8 +46,8 @@ The sensor is found when HA lists entities, so a sensor that appears late in
 boot shows up at HA's next reconnect.
 
 A **Stop alarms and timers** button (`stop_ringing`) dismisses every alarm and
-timer that is ringing on the device, the Home Assistant stand-in for saying
-"stop" now that speech recognition runs in Home Assistant. A **Wi-Fi signal**
+timer that is ringing on the device, for dashboards and automations (it sends
+timerd the same `dismiss_all` as the on-device stop word). A **Wi-Fi signal**
 diagnostic sensor (dBm, device class `signal_strength`) reports the level of
 the first interface in `/proc/net/wireless`; it is read every 10 s and sent on
 a change of 2 dB or more, or after a minute for smaller drift. It is listed
