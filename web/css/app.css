@@ -196,3 +196,8 @@ body.light{--bg:#edf3f6;--bg2:#f7fafc;--panel:#fff;--panel2:#f4f8fa;--line:#c8d5
 
 /* Owner equaliser card (Audio page). */
 .eq-bands{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:4px 18px;margin:6px 0}.eq-band>span{display:flex;flex-wrap:wrap;align-items:baseline;gap:6px}.eq-band output{margin-left:auto;font-variant-numeric:tabular-nums;color:var(--text)}.eq-band input{padding:0;accent-color:#50d477}
+
+/* Overview: how to add the device to Home Assistant, shown until it connects. */
+.panel.ha-add{padding:22px 26px;margin:18px 0}
+.panel.ha-add h3{margin:0 0 8px}
+.panel.ha-add p{margin:0;line-height:1.6}

@@ -25,7 +25,7 @@
         <li data-step-marker="1"><b>2</b><span>Welcome<small>Meet your LibreEcho</small></span></li>
         <li data-step-marker="2"><b>3</b><span>Network<small>Connect to your Wi-Fi</small></span></li>
         <li data-step-marker="3"><b>4</b><span>Essentials<small>Name, sound and voice</small></span></li>
-        <li data-step-marker="4"><b>5</b><span>Privacy<small>Choose your defaults</small></span></li>
+        <li data-step-marker="4"><b>5</b><span>Home Assistant<small>Voice and privacy</small></span></li>
         <li data-step-marker="5"><b>6</b><span>Review<small>Apply configuration</small></span></li>
       </ol>
       <p class="side-note">Setup data is sent only to this device. Wi-Fi credentials are never returned by the API.</p>
@@ -51,7 +51,7 @@
         <p class="lead">You’re connected directly to LibreEcho’s temporary setup network. This short wizard will connect it to your Wi-Fi and establish safe local defaults.</p>
         <div class="feature-grid">
           <article><span>⌁</span><h2>Local first</h2><p>Core processing and administration stay on your network.</p></article>
-          <article><span>◇</span><h2>No cloud required</h2><p>Integrations are optional and disabled unless you choose them later.</p></article>
+          <article><span>◇</span><h2>Made for Home Assistant</h2><p>Home Assistant finds it on your network and runs its voice, music and automations. No cloud account needed.</p></article>
           <article><span>✓</span><h2>Change anything</h2><p>Every choice remains available in the control centre.</p></article>
         </div>
       </section>
@@ -90,15 +90,15 @@
       </section>
 
       <section class="setup-page" data-step="4">
-        <span class="eyebrow">Privacy</span>
-        <h1>Private by default.</h1>
-        <p class="lead">Your voice, your home and your settings stay on this device. Everything below can be changed later on the Privacy page.</p>
+        <span class="eyebrow">Home Assistant</span>
+        <h1>Made for Home Assistant.</h1>
+        <p class="lead">After setup, Home Assistant finds this device on your network as an ESPHome device. It hears the wake word itself and sends only what you say after it to your Assist pipeline. Everything below can be changed later.</p>
         <div class="choice-list">
-          <label><span><strong>Local processing only</strong><small>Keep all microphone audio on this device. This turns off the Home Assistant voice assistant; leave it off to use voice with Home Assistant.</small></span><input id="setup-local" type="checkbox"><i></i></label>
+          <label><span><strong>Use voice with Home Assistant</strong><small>Turn this off to keep all microphone audio on this device. Media, the light ring and other Home Assistant controls keep working.</small></span><input id="setup-ha-voice" type="checkbox" checked><i></i></label>
           <label><span><strong>Future health and usage reports</strong><small>Not available in this release: nothing is sent, on or off. This only records whether a future release that adds anonymous reliability and feature-use totals may send them. Never audio, transcripts, Wi-Fi names or device identifiers. You can change this later.</small></span><input id="setup-telemetry" type="checkbox" checked><i></i></label>
           <label><span><strong>Future crash reports</strong><small>Not available in this release: nothing is sent, on or off. This only records whether a future release that adds anonymous crash signatures may send them. You can change this later.</small></span><input id="setup-crash-reports" type="checkbox" checked><i></i></label>
         </div>
-        <div class="privacy-note"><strong>Microphone audio retention starts off.</strong><span>Remote API access, SSH and third-party integrations also remain disabled.</span></div>
+        <div class="privacy-note"><strong>Microphone audio retention starts off.</strong><span>Remote API access and SSH also remain disabled.</span></div>
       </section>
 
       <section class="setup-page" data-step="5">
@@ -119,6 +119,7 @@
           <a id="mdns-link" class="device-address" href="/">mDNS address will appear after setup</a>
         </div>
         <p id="mdns-warning" class="notice unsupported">The .local name is an mDNS alternative. It needs a client that supports mDNS; the LAN IP above remains the reliable link.</p>
+        <div class="privacy-note" id="ha-next"><strong>Next, add it to Home Assistant.</strong><span>Open <b>Settings › Devices &amp; services</b> in Home Assistant and add the discovered <b>ESPHome</b> device. If it is not listed, add the ESPHome integration with host <b id="ha-host">this device's address</b> and port <b>6053</b>.</span></div>
       </section>
 
       <section class="setup-page" id="recovery-login">
@@ -154,6 +155,6 @@
       </footer>
     </section>
   </main>
-  <script src="/js/setup.js?rev=5"></script>
+  <script src="/js/setup.js?rev=6"></script>
 </body>
 </html>
