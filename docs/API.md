@@ -2029,7 +2029,8 @@ Returns the configured timezone, the IANA name it was picked as, and who sets it
 
 Sets the timezone as a POSIX TZ string, for example `CST6CDT,M3.2.0,M11.1.0`.
 There is no zoneinfo database on the device, so Olson names such as
-`America/Chicago` are **not** accepted as `timezone`; the web UI maps them
+`America/Chicago` are **not** accepted as `timezone` (400; libc would read the
+name as a zone with no offset and silently run on UTC); the web UI maps them
 with its own table (`web/js/timezones.js`, generated from tzdata by
 `tools/generate-timezones.py`). `name` optionally records the IANA name so the
 picker can show it again; it is cleared when omitted.

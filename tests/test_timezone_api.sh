@@ -23,7 +23,7 @@ jq -e '.data.name == "" and .data.source == "manual"' /tmp/le-tz.out >/dev/null
 jq -e '.data.timezone == "LST-4" and .data.name == "Asia/Dubai"' /tmp/le-tz.out >/dev/null
 
 # Invalid input is rejected whole and changes nothing.
-for body in '{}' '{"timezone":""}' '{"timezone":"UTC;reboot"}' '{"timezone":"<+04"}' \
+for body in '{}' '{"timezone":""}' '{"timezone":"America/Chicago"}' '{"timezone":"Etc/GMT+5","name":"Etc/GMT+5"}' '{"timezone":"UTC;reboot"}' '{"timezone":"<+04"}' \
     '{"timezone":"UTC0","name":"Europe/London\""}' '{"timezone":"UTC0","name":"Bad Name"}' \
     '{"timezone":"UTC0","source":"cloud"}' '{"timezone":42}' \
     '{"timezone":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}'; do

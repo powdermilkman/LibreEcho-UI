@@ -49,6 +49,16 @@ static inline int le_timezone_valid(const char *tz)
             ch != ',' && ch != '.' && ch != '/')
             return 0;
     }
+    /*
+     * "America/Chicago" passes the character filter but is not a POSIX zone:
+     * with no zoneinfo database libc reads "America" as a name with no offset
+     * and silently runs on UTC, so a slash straight after the leading name is
+     * refused (a real rule only has "/" after the offset, as in M3.2.0/2).
+     */
+    for (i = 0; isalpha((unsigned char)tz[i]); ++i)
+        ;
+    if (tz[i] == '/')
+        return 0;
     return 1;
 }
 
