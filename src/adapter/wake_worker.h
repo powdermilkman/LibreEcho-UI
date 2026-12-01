@@ -19,6 +19,13 @@ struct le_wake_event {
   uint64_t detection_sample;
   float score;
   float vad_score;
+  /*
+   * The cutoff the score was compared against: the manifest's
+   * probability_cutoff after the owner's sensitivity. score - cutoff is the
+   * margin, which compares fairly across wake models. 0 for events that did
+   * not come from a detector (the test command, push-to-talk).
+   */
+  float cutoff;
   int playback_active;
   /*
    * Events cross a nonblocking in-process pipe. Keep the message

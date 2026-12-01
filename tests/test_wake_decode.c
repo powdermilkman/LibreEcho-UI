@@ -258,6 +258,8 @@ int main(void) {
     feed(&s, 0.90f, 0.9f);
     assert(s.capture.count == 1);
     assert(close_to(s.capture.events[0].score, 0.90f));
+    /* The event carries the cutoff it cleared: the manifest's at 50. */
+    assert(close_to(s.capture.events[0].cutoff, 0.90f));
     assert(s.capture.events[0].vad_score >= 0.5f);
     /* The live counters the status line reads, before the summary. */
     assert(le_wake_worker_status(&s.worker, &dropped, &max_us) == 0);
@@ -372,6 +374,8 @@ int main(void) {
     assert(le_wake_worker_set_sensitivity(&scenario.worker, 100) == 0);
     feed(&scenario, 0.75f, 0.9f);
     assert(scenario.capture.count == 1);
+    /* ...and the event reports the moved cutoff, 0.9 - 0.2. */
+    assert(fabsf(scenario.capture.events[0].cutoff - 0.70f) < 1e-4f);
     finish(&scenario, &metrics);
   }
 

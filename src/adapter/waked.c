@@ -343,17 +343,19 @@ static void publish_wake_event(struct waked_ipc *ipc,
   if (le_wake_led_trigger(&ipc->led, monotonic_nanoseconds()) != LE_ADAPTER_OK)
     fprintf(stderr, "waked: warning: unable to start wake LED indicator\n");
   fprintf(stderr,
-          "waked: wake_event sample=%llu score=%.6f "
+          "waked: wake_event sample=%llu score=%.6f cutoff=%.3f "
           "vad_score=%.3f playback=%s model=%s\n",
           (unsigned long long)event->detection_sample, event->score,
-          event->vad_score, event->playback_active ? "true" : "false",
+          event->cutoff, event->vad_score,
+          event->playback_active ? "true" : "false",
           event->model_name);
   if (snprintf(data, sizeof(data),
                "{\"detection_sample\":%llu,\"score\":%.6f,"
-               "\"vad_score\":%.3f,\"playback_active\":%s,"
+               "\"cutoff\":%.3f,\"vad_score\":%.3f,\"playback_active\":%s,"
                "\"model\":\"%s\"}",
                (unsigned long long)event->detection_sample, event->score,
-               event->vad_score, event->playback_active ? "true" : "false",
+               event->cutoff, event->vad_score,
+               event->playback_active ? "true" : "false",
                event->model_name) >= (int)sizeof(data))
     return;
   length =
@@ -709,7 +711,8 @@ static void handle_control_client(struct waked_ipc *ipc,
   } else if (!strcmp(command, "test")) {
     const struct le_wake_event event = {metrics->processed_frames *
                                             LE_VOICE_AEC_FRAME_SAMPLES,
-                                        1.0f, 1.0f, 0, "synthetic-test"};
+                                        1.0f, 1.0f, 0.0f, 0,
+                                        "synthetic-test"};
 
     /* Settled like a real wake, so the owner can try the
      * nearest-device setting from any device. */
@@ -726,7 +729,7 @@ static void handle_control_client(struct waked_ipc *ipc,
      */
     const struct le_wake_event event = {
         metrics->processed_frames * LE_VOICE_AEC_FRAME_SAMPLES, 1.0f, 1.0f,
-        metrics->playback_active, "button"};
+        0.0f, metrics->playback_active, "button"};
 
     publish_wake_event(ipc, &event);
     (void)respond(client_fd, id, 1, "{\"listening\":true}");

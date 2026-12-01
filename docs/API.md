@@ -2888,7 +2888,7 @@ is one of `sound`, `noise`, `listen`, `playpause` or `disabled`:
 - `listen` starts a voice request as if the wake word had been heard
   (push-to-talk), in whichever voice mode is active: on-device, Home Assistant
   or a live session. `libreecho-waked` publishes the same `wake_detected` event
-  a detection does, with `model` set to `button`, and lights the listening
+  a detection does, with `model` set to `button` and `cutoff` 0, and lights the listening
   ring. While the microphone is muted the press is refused with a low tone and
   a ring flash, since the request could not hear anything.
 - `playpause` pauses internet radio and resumes it on the next press. A sleep

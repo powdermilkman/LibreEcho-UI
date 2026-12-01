@@ -323,7 +323,7 @@ static void decode_word(struct wake_worker_impl *worker, struct wake_word *word,
     decoder->ignore_low_samples = WAKE_IGNORE_SAMPLES;
     if (worker->callback) {
       struct le_wake_event event = {block->observation.detection_sample, score,
-                                    vad_score,
+                                    vad_score, cutoff,
                                     block->observation.playback_active, ""};
 
       /* The event names the word that fired, at most 23 characters. */
