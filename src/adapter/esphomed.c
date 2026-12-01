@@ -98,6 +98,14 @@
 #define TEXT_STATE_TYPE 27U
 #define TEXT_VALUE_MAX 1024U
 #define HISTORY_GENERATION_KIND 13
+/* Room (#64) as a writable ESPHome text entity, so Home Assistant (and the ha-libreecho companion
+ * integration, which keeps it in step with the device's HA area) can read and change it. The web UI
+ * stays the other writer: the value is re-read from web-config.json every SETTINGS_POLL_MS. */
+#define ROOM_TEXT_KEY 83U
+#define ROOM_TEXT_MAX 48U
+#define TEXT_ENTITY_LIST_TYPE 97U
+#define TEXT_ENTITY_STATE_TYPE 98U
+#define TEXT_ENTITY_COMMAND_TYPE 99U
 #define NELEM(a) (sizeof(a)/sizeof((a)[0]))
 struct client { int fd,mode,phase,hello,states,closing,light,led_light,text_speech,level;unsigned char rx[RX_CAP],tx[TX_CAP];size_t rx_n,tx_n,tx_sent;uint64_t deadline,last_seen,ping_at,time_at;struct en_session noise; };
 struct io {int fd,stage,kind;char tx[2048],rx[4096];size_t tx_n,tx_sent,rx_n;uint64_t deadline;int target;};
@@ -281,6 +289,9 @@ static void text_state(struct client *c,unsigned key){unsigned char b[TEXT_VALUE
 static void text_states(struct client *c){text_state(c,TEXT_WAKE_KEY);if(c->text_speech){text_state(c,TEXT_TRANSCRIPT_KEY);text_state(c,TEXT_REPLY_KEY);}}
 static void text_set(unsigned key,const char *value){char *slot=text_slot(key);if(!strcmp(slot,value))return;snprintf(slot,TEXT_VALUE_MAX,"%s",value);
  for(unsigned i=0;i<CLIENTS;i++){struct client *c=&S.clients[i];if(c->fd>=0&&c->states&&(key==TEXT_WAKE_KEY||c->text_speech))text_state(c,key);}}
+static int room_text_ok(const char *room){size_t i;if(strlen(room)>ROOM_TEXT_MAX)return 0;for(i=0;room[i];i++){unsigned char ch=(unsigned char)room[i];if(ch<0x20||ch==0x7f||ch=='"'||ch=='\\')return 0;}return 1;}
+static void room_state(struct client *c){unsigned char b[ROOM_TEXT_MAX+32];struct ep_writer w={b,sizeof b,0,0};ep_fixed32(&w,1,ROOM_TEXT_KEY);ep_string(&w,2,S.room);(void)send_writer(c,TEXT_ENTITY_STATE_TYPE,&w);}
+static void room_publish(void){for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].states)room_state(&S.clients[i]);}
 static void text_clear_all(void){text_set(TEXT_WAKE_KEY,"");text_set(TEXT_TRANSCRIPT_KEY,"");text_set(TEXT_REPLY_KEY,"");}
 /* agentd's voice_history_generation: every clear of the voice history bumps it (web clear or history_clear). */
 static void history_generation_seen(long long generation){if(S.history_known&&generation!=S.history_generation)text_clear_all();S.history_known=1;S.history_generation=generation;}
@@ -453,6 +464,8 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  c->text_speech=S.speech_text;w.length=0;ep_string(&w,1,"last_wake_word");ep_fixed32(&w,2,TEXT_WAKE_KEY);ep_string(&w,3,"Last wake word");ep_string(&w,5,"mdi:account-voice");(void)send_writer(c,TEXT_LIST_TYPE,&w);
  if(S.speech_text){w.length=0;ep_string(&w,1,"last_transcript");ep_fixed32(&w,2,TEXT_TRANSCRIPT_KEY);ep_string(&w,3,"Last transcript");ep_string(&w,5,"mdi:microphone-message");(void)send_writer(c,TEXT_LIST_TYPE,&w);
   w.length=0;ep_string(&w,1,"last_reply");ep_fixed32(&w,2,TEXT_REPLY_KEY);ep_string(&w,3,"Last reply");ep_string(&w,5,"mdi:message-reply-text");(void)send_writer(c,TEXT_LIST_TYPE,&w);}
+ /* ListEntitiesTextResponse: the room, config category, 0-48 bytes, plain text mode. */
+ w.length=0;ep_string(&w,1,"room");ep_fixed32(&w,2,ROOM_TEXT_KEY);ep_string(&w,3,"Room");ep_string(&w,5,"mdi:floor-plan");ep_uint(&w,7,1);ep_uint(&w,8,0);ep_uint(&w,9,ROOM_TEXT_MAX);(void)send_writer(c,TEXT_ENTITY_LIST_TYPE,&w);
  /* ListEntitiesServicesResponse (#397): the user-defined actions, before ListEntitiesDone. */
  services_list(c);
  (void)send_msg(c,19,NULL,0);
@@ -517,6 +530,14 @@ static void time_response(const void *p,size_t n){char raw[96],tz[64],current[64
  if(json_get_string_top_level(b,"timezone",current,sizeof current)==1&&!strcmp(current,tz))return;
  if(config_set_string("timezone",tz)||config_set_string("timezone_name",""))fprintf(stderr,"esphomed: Home Assistant time zone could not be saved\n");
  else fprintf(stderr,"esphomed: time zone set from Home Assistant: %s\n",tz);}
+/* Room text entity: the web UI writes web-config.json, so pick its change up on the settings poll. */
+static void room_poll(void){char b[16384],room[64];int n=config_read(S.config_path,b,sizeof b);if(n<0||!json_valid_object(b,(size_t)n))return;
+ if(json_get_string_top_level(b,"room",room,sizeof room)!=1)room[0]=0;if(!room_text_ok(room)||!strcmp(room,S.room))return;snprintf(S.room,sizeof S.room,"%s",room);room_publish();}
+/* TextCommandRequest for the room. A value the web API would refuse is not saved, and every client is sent
+ * the room actually held so Home Assistant shows it again; a bad value is never a reason to drop the client. */
+static int room_command(const void *p,size_t n){char room[ROOM_TEXT_MAX+16];if(ep_get_uint(p,n,1,0)!=ROOM_TEXT_KEY)return -1;
+ if(!ep_get_text(p,n,2,room,sizeof room)&&room_text_ok(room)&&strcmp(room,S.room)){if(config_set_string("room",room))fprintf(stderr,"esphomed: room could not be saved\n");else{snprintf(S.room,sizeof S.room,"%s",room);fprintf(stderr,"esphomed: room set from Home Assistant\n");}}
+ room_publish();return 0;}
 /* Wake word on/off: the same persisted selection and waked set_word that VoiceAssistantSetConfiguration uses. */
 static int wake_set_active(int active){
  if(config_set_string("esphome_active_wake_word",active?"alexa_v0.1":"")<0)return -1;
@@ -542,7 +563,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  switch(type){case 7:return send_msg(c,8,NULL,0);case 8:return 0;case 5:if(send_msg(c,6,NULL,0))return -1;c->closing=1;return 0;case 9:device_info(c);return 0;case 11:entities(c);return 0;
  /* The lux state goes once on subscribe, then only from light_poll: all_states() runs on every adapter status change.
   * Only clients whose entity list carried the sensor get it (a late-found sensor waits for the next list). */
- case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<4;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->led_light)led_state(c);text_states(c);time_request(c);return 0;
+ case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<4;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);time_request(c);return 0;
  case 37:time_response(p,n);return 0;
  /* LightCommandRequest (#395): HA sets the LED ring light; device indicators keep priority. */
  case 32:return led_command(p,n);
@@ -566,6 +587,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  if(wake_set_active(active))return -1;configuration(c);return 0;}
  case LE_BLE_PROXY_MSG_SUBSCRIBE:if(!S.ble_proxy)return 0;return le_ble_proxy_subscribe(&B,(int)idx,p,n);
  case 124:return provision(c,p,n);
+ case TEXT_ENTITY_COMMAND_TYPE:return room_command(p,n);
  case 33:if(ep_get_uint(p,n,1,0)==WAKE_SWITCH_KEY){if(wake_set_active(!!ep_get_uint(p,n,2,0)))return -1;all_states();settings_sync();return 0;}if(ep_get_uint(p,n,1,0)!=MUTE_KEY)return -1;{int mute=!!ep_get_uint(p,n,2,0);if(!mute&&S.privacy!=0){all_states();return 0;}if(mute){S.local_mute_gate=1;S.muted=1;if(S.turn==1)cancel_turn("muted");else if(S.turn==2)stop_capture("muted");all_states();}snprintf(args,sizeof args,"{\"muted\":%s}",mute?"true":"false");return job(S.audio_path,"set_mute",args,3,mute);}
  case 62:if(ep_get_uint(p,n,1,0)!=CANCEL_KEY)return -1;user_cancel("Home Assistant");return 0;
  case 65:if(ep_get_uint(p,n,1,0)!=MEDIA_KEY)return -1;
@@ -734,7 +756,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  if(fds[0].revents&POLLIN){for(unsigned n=0;n<4;n++){int fd=accept(listener,NULL,NULL);if(fd<0)break;int flags=fcntl(fd,F_GETFL,0);if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0){close(fd);continue;}unsigned idx;for(idx=0;idx<CLIENTS;idx++)if(S.clients[idx].fd<0)break;if(idx==CLIENTS){close(fd);continue;}struct client *c=&S.clients[idx];memset(c,0,sizeof *c);c->fd=fd;c->mode=-1;c->deadline=S.now+15000;c->last_seen=S.now;en_init(&c->noise);}}
  for(unsigned i=0;i<CLIENTS;i++)client_tick(i,fds[i+1].revents);
  if(S.button_fd>=0&&(fds[1+CLIENTS].revents&POLLIN))button_tick();
- if(S.now>=S.settings_poll+SETTINGS_POLL_MS){S.settings_poll=S.now;(void)job(S.led_path,"status","{}",10,0);(void)job(S.wake_path,"status","{}",11,0);(void)job(S.agent_path,"voice_history_generation","{}",HISTORY_GENERATION_KIND,0);}
+ if(S.now>=S.settings_poll+SETTINGS_POLL_MS){S.settings_poll=S.now;(void)job(S.led_path,"status","{}",10,0);(void)job(S.wake_path,"status","{}",11,0);(void)job(S.agent_path,"voice_history_generation","{}",HISTORY_GENERATION_KIND,0);room_poll();}
  if(S.now>=S.last_status_poll+250){S.last_status_poll=S.now;privacy_poll();light_poll();(void)job(S.audio_path,"status","{}",1,0);(void)job(S.radio_path,"status","{}",2,0);}
  jobs_tick();ble_tick();led_tick();action_ring_tick();level_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
  stream_tick(&S.mic,1);stream_tick(&S.wake,0);control_tick();capture_tick();

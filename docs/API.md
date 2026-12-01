@@ -313,7 +313,10 @@ is at most 48 bytes of UTF-8 on one line, without quotes or backslashes; other
 input returns `400` and changes nothing. It is stored in `web-config.json`, so it
 works whatever the assistant mode. The local assistant tells the model "The
 device is in the Kitchen." on each turn, and in Home Assistant mode it is sent as
-the ESPHome `suggested_area` when Home Assistant adds the device. It is included
+the ESPHome `suggested_area` when Home Assistant adds the device. Home Assistant
+can also read and change it through the ESPHome **Room** text entity, which
+writes the same field; this API reads the saved value, so the newest change
+from either side is the one shown and kept. It is included
 in configuration export and restored by import.
 
 **Response:** device information (same as GET).

@@ -53,6 +53,14 @@ they are off by default and nothing else is published about speech. The
 sensors clear to empty when the voice history is cleared. Values are kept in
 memory only, and a change reaches HA only while HA is subscribed.
 
+**Room** is a text entity (configuration category, up to 48 bytes) holding the
+room set in the web UI's Device settings. Home Assistant can change it too: a
+value the web API would refuse (quotes, backslashes, control characters or more
+than 48 bytes) is not saved and the current room is sent back. A room set in the
+web UI reaches HA within about two seconds. The
+[ha-libreecho](https://github.com/powdermilkman/ha-libreecho) companion
+integration keeps this entity and the device's HA area in step.
+
 **Room level** is a dBFS sensor (one decimal, not calibrated to dB SPL) of the
 room's sound level, averaged over one-second windows. It is off by default and
 listed only when the owner sets `"esphome_room_level_sensor": true` in the web
