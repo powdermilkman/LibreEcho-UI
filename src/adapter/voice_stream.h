@@ -12,6 +12,10 @@
  * captured, so they came through the echo canceller and may still carry some
  * of the device's own output. Readers must ignore bits they do not know. */
 #define LE_VOICE_STREAM_FLAG_PLAYBACK 0x0001U
+/* VOICE: waked's voice activity detector judged these samples active (speech-like
+ * energy above the tracked noise floor, with hangover). Energy-based, so a TV or
+ * radio in the room counts too. */
+#define LE_VOICE_STREAM_FLAG_VOICE 0x0002U
 
 struct le_voice_stream_frame {
     uint64_t first_sample;

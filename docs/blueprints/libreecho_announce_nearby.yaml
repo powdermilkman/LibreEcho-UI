@@ -1,0 +1,86 @@
+blueprint:
+  name: LibreEcho announce where someone is
+  description: >-
+    Announce a message on the LibreEcho that most recently heard someone
+    (its "Voice heard" sensor: sustained voice, or a wake word it answered).
+    If no Echo heard anyone within the time limit, announce on the fallback
+    Echos instead, or on every listed Echo when no fallback is set.
+    Call it as a script with a `message` field.
+  domain: script
+  input:
+    voice_sensors:
+      name: Voice heard sensors
+      description: >-
+        The "Voice heard" binary sensor of each Echo to choose from. Turn it on
+        with "esphome_voice_heard_sensor": true in each Echo's configuration.
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: binary_sensor
+              integration: esphome
+    max_age:
+      name: Heard within (minutes)
+      description: >-
+        An Echo counts only if it heard someone this recently. The sensor stays
+        on for its hold time (60 s by default) after the last voice, and the
+        time is counted from when it turned off.
+      default: 15
+      selector:
+        number:
+          min: 1
+          max: 240
+          unit_of_measurement: min
+    fallback:
+      name: Fallback Echos
+      description: >-
+        Assist satellites to use when nobody was heard recently. Leave empty to
+        announce on every Echo listed above.
+      default: []
+      selector:
+        entity:
+          multiple: true
+          filter:
+            - domain: assist_satellite
+fields:
+  message:
+    name: Message
+    required: true
+    selector:
+      text:
+mode: queued
+variables:
+  sensors: !input voice_sensors
+  max_age_minutes: !input max_age
+  fallback_list: !input fallback
+  satellite_of: >-
+    {% set ns = namespace(m={}) %}
+    {% for s in sensors %}
+      {% set sat = device_entities(device_id(s)) | select('match', 'assist_satellite\\.') | list %}
+      {% if sat %}{% set ns.m = dict(ns.m, **{s: sat[0]}) %}{% endif %}
+    {% endfor %}
+    {{ ns.m }}
+  nearest: >-
+    {% set limit = now() - timedelta(minutes=max_age_minutes | int) %}
+    {% set ns = namespace(best='', on=0, at=none) %}
+    {% for st in expand(sensors) if st.entity_id in satellite_of %}
+      {% set on = 1 if st.state == 'on' else 0 %}
+      {% if on or (st.state == 'off' and st.last_changed >= limit) %}
+        {% if ns.at is none or on > ns.on or (on == ns.on and st.last_changed > ns.at) %}
+          {% set ns.best = st.entity_id %}{% set ns.on = on %}{% set ns.at = st.last_changed %}
+        {% endif %}
+      {% endif %}
+    {% endfor %}
+    {{ satellite_of[ns.best] if ns.best else '' }}
+  targets: >-
+    {% if nearest %}{{ [nearest] }}
+    {% elif fallback_list %}{{ fallback_list }}
+    {% else %}{{ satellite_of.values() | list }}{% endif %}
+sequence:
+  - condition: template
+    value_template: "{{ targets | count > 0 }}"
+  - action: assist_satellite.announce
+    target:
+      entity_id: "{{ targets }}"
+    data:
+      message: "{{ message }}"

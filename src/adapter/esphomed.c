@@ -63,6 +63,15 @@
 #define LEVEL_REFRESH_MS 60000U
 #define LEVEL_STEP_DB 2.0
 #define LEVEL_FLOOR_DBFS -90.0
+/* Voice heard (localized announcements): a binary sensor that turns on when this device hears sustained voice
+ * activity (waked's VOICE frame flag, frames captured while the device itself was quiet) or a local wake word,
+ * and stays on for the hold time after the last one. Home Assistant routes an announcement to the Echo whose
+ * sensor turned on most recently. A window is VOICE_WINDOW_SAMPLES of quiet-device audio; it counts as heard when
+ * at least voice_min_ms of it was voice. Both thresholds are tunable until checked on hardware. */
+#define VOICE_HEARD_KEY 90U
+#define VOICE_WINDOW_SAMPLES 16000U
+#define VOICE_MIN_MS_DEFAULT 400
+#define VOICE_HOLD_S_DEFAULT 60
 /* Hardware buttons as Home Assistant event entities (#394). buttond sends one
  * datagram per gesture, "<button> <gesture>", to the button socket. */
 #define BUTTON_KEY_BASE 10U
@@ -100,7 +109,7 @@
 #define TEXT_VALUE_MAX 1024U
 #define HISTORY_GENERATION_KIND 13
 #define NELEM(a) (sizeof(a)/sizeof((a)[0]))
-struct client { int fd,mode,phase,hello,states,closing,light,led_light,text_speech,level;unsigned char rx[RX_CAP],tx[TX_CAP];size_t rx_n,tx_n,tx_sent;uint64_t deadline,last_seen,ping_at,time_at;struct en_session noise; };
+struct client { int fd,mode,phase,hello,states,closing,light,led_light,text_speech,level,voice;unsigned char rx[RX_CAP],tx[TX_CAP];size_t rx_n,tx_n,tx_sent;uint64_t deadline,last_seen,ping_at,time_at;struct en_session noise; };
 struct io {int fd,stage,kind;char tx[2048],rx[4096];size_t tx_n,tx_sent,rx_n;uint64_t deadline;int target;};
 struct state {
  struct client clients[CLIENTS];struct io jobs[JOBS],wake,mic,timer_cleanup;
@@ -130,6 +139,8 @@ struct state {
  char last_wake[TEXT_VALUE_MAX],last_transcript[TEXT_VALUE_MAX],last_reply[TEXT_VALUE_MAX];int speech_text,history_known;long long history_generation;
  /* Room level sensor (#399), opt-in through esphome_room_level_sensor; the LEQ window and what was last published. */
  int ble_proxy,room_level_sensor,level_known,level_sent_ok;float level_db,level_sent_db;double level_sum;unsigned level_n;uint64_t level_at,level_sent_at;
+ /* Voice heard: opt-in through esphome_voice_heard_sensor; window counters, last heard time and what was last sent. */
+ int voice_sensor,voice_min_ms,voice_hold_s,voice_sent_known,voice_sent;unsigned voice_n,voice_active_n;uint64_t voice_at;
  const char *agent_path;
 };
 static struct state S;static struct le_ble_proxy B;static volatile sig_atomic_t running=1,reload_config;
@@ -192,6 +203,21 @@ static void level_state(struct client *c){unsigned char b[16];struct ep_writer w
 /* Own playback (waked's PLAYBACK frame flag) restarts the window: the echo canceller leaves enough of the device's
  * own sound to raise the reading by ~25 dB, so a window is one second of audio captured while the device was quiet.
  * While the device plays, no window completes and the sensor reads missing once the last value is stale. */
+static void voice_frame(unsigned count,unsigned flags){
+ if(!S.voice_sensor)return;
+ if(mic_muted()||(flags&LE_VOICE_STREAM_FLAG_PLAYBACK)){S.voice_n=S.voice_active_n=0;return;}
+ S.voice_n+=count;if(flags&LE_VOICE_STREAM_FLAG_VOICE)S.voice_active_n+=count;
+ if(S.voice_active_n>=(unsigned)S.voice_min_ms*16U){S.voice_at=S.now?S.now:1;S.voice_n=S.voice_active_n=0;return;}
+ if(S.voice_n>=VOICE_WINDOW_SAMPLES)S.voice_n=S.voice_active_n=0;
+}
+static void voice_heard_now(void){if(S.voice_sensor)S.voice_at=S.now?S.now:1;}
+static int voice_on(void){return S.voice_sensor&&S.voice_at&&S.now<S.voice_at+(uint64_t)S.voice_hold_s*1000U;}
+static void voice_state(struct client *c){unsigned char b[16];struct ep_writer w={b,sizeof b,0,0};ep_fixed32(&w,1,VOICE_HEARD_KEY);ep_uint(&w,2,voice_on());(void)send_writer(c,21,&w);}
+static void voice_tick(void){
+ int on=voice_on();if(S.voice_sent_known&&on==S.voice_sent)return;
+ S.voice_sent_known=1;S.voice_sent=on;
+ for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].states&&S.clients[i].voice)voice_state(&S.clients[i]);
+}
 static void level_frame(const unsigned char *pcm,unsigned count,unsigned flags){
  if(mic_muted()||(flags&LE_VOICE_STREAM_FLAG_PLAYBACK)){S.level_sum=0;S.level_n=0;return;}
  for(unsigned i=0;i<count;i++){double v=(double)(int16_t)((unsigned)pcm[2*i]|((unsigned)pcm[2*i+1]<<8));S.level_sum+=v*v;}
@@ -336,7 +362,7 @@ static void user_cancel(const char *source){if(!S.turn)return;fprintf(stderr,"es
 /* A second wake word while HA is thinking cancels that request. Listening and
  * replying are left to the button, HA and the stop word: there the user's own
  * command or the reply's echo could re-trigger the word. */
-static void wake_detected(uint64_t sample){if(S.turn==3&&S.pipeline&&!S.announcement&&S.active_wake){user_cancel("wake word");return;}(void)voice_start(sample,0);}
+static void wake_detected(uint64_t sample){voice_heard_now();if(S.turn==3&&S.pipeline&&!S.announcement&&S.active_wake){user_cancel("wake word");return;}(void)voice_start(sample,0);}
 /* Server-wake streaming ends with a stop request, never the on-device end-of-speech path. */
 static void stop_capture(const char *reason){if(S.server_turn)cancel_turn(reason);else capture_end();}
 static void client_close(unsigned i){struct client *c=&S.clients[i];if(c->fd>=0)close(c->fd);c->fd=-1;le_ble_proxy_close(&B,(int)i);if(S.owner==(int)i){cancel_turn("disconnected");S.owner=-1;timer_owner_end();}en_free(&c->noise);memset(c,0,sizeof *c);c->fd=-1;status_write();}
@@ -453,6 +479,7 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  if(S.light_path[0]){c->light=1;w.length=0;ep_string(&w,1,"illuminance");ep_fixed32(&w,2,LIGHT_KEY);ep_string(&w,3,"Illuminance");ep_string(&w,6,"lx");ep_uint(&w,7,0);ep_string(&w,9,"illuminance");ep_uint(&w,10,1);(void)send_writer(c,16,&w);}
  /* ListEntitiesSensorResponse (#399): room level in dBFS, one decimal, measurement; only when the owner opts in. */
  if(S.room_level_sensor){c->level=1;w.length=0;ep_string(&w,1,"room_level");ep_fixed32(&w,2,LEVEL_KEY);ep_string(&w,3,"Room level");ep_string(&w,5,"mdi:ear-hearing");ep_string(&w,6,"dBFS");ep_uint(&w,7,1);ep_uint(&w,10,1);(void)send_writer(c,16,&w);}
+ if(S.voice_sensor){c->voice=1;w.length=0;ep_string(&w,1,"voice_heard");ep_fixed32(&w,2,VOICE_HEARD_KEY);ep_string(&w,3,"Voice heard");ep_string(&w,5,"sound");ep_string(&w,8,"mdi:account-voice");(void)send_writer(c,12,&w);}
  /* ListEntitiesTextSensorResponse (#398): last wake word; transcript and reply only with speech text on. */
  c->text_speech=S.speech_text;w.length=0;ep_string(&w,1,"last_wake_word");ep_fixed32(&w,2,TEXT_WAKE_KEY);ep_string(&w,3,"Last wake word");ep_string(&w,5,"mdi:account-voice");(void)send_writer(c,TEXT_LIST_TYPE,&w);
  if(S.speech_text){w.length=0;ep_string(&w,1,"last_transcript");ep_fixed32(&w,2,TEXT_TRANSCRIPT_KEY);ep_string(&w,3,"Last transcript");ep_string(&w,5,"mdi:microphone-message");(void)send_writer(c,TEXT_LIST_TYPE,&w);
@@ -546,7 +573,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  switch(type){case 7:return send_msg(c,8,NULL,0);case 8:return 0;case 5:if(send_msg(c,6,NULL,0))return -1;c->closing=1;return 0;case 9:device_info(c);return 0;case 11:entities(c);return 0;
  /* The lux state goes once on subscribe, then only from light_poll: all_states() runs on every adapter status change.
   * Only clients whose entity list carried the sensor get it (a late-found sensor waits for the next list). */
- case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<4;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->led_light)led_state(c);text_states(c);time_request(c);return 0;
+ case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<4;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->voice)voice_state(c);if(c->led_light)led_state(c);text_states(c);time_request(c);return 0;
  case 37:time_response(p,n);return 0;
  /* LightCommandRequest (#395): HA sets the LED ring light; device indicators keep priority. */
  case 32:return led_command(p,n);
@@ -616,7 +643,7 @@ static uint32_t le32(const unsigned char *p){return (uint32_t)p[0]|((uint32_t)p[
 static void ring_frame(const unsigned char *p){uint64_t first=le32(p+8)|((uint64_t)le32(p+12)<<32);unsigned count=le32(p+16);if(first>UINT64_MAX-count){cancel_turn("stream_error");return;}
  if(S.ring_end&&first!=S.ring_end){S.ring_first=S.ring_end=first;le_voice_ns_reset(&S.ns);if(S.turn==2)cancel_turn("stream_gap");}
  if(!S.ring_end)S.ring_first=first;{int16_t pcm[1280];for(unsigned i=0;i<count;i++){unsigned char const *a=p+24+2*i;pcm[i]=(int16_t)((unsigned)a[0]|((unsigned)a[1]<<8));}if(S.noise_suppression)le_voice_ns_process(&S.ns,pcm,count);for(unsigned i=0;i<count;i++)S.ring[(first+i)%RING_SAMPLES]=pcm[i];}S.ring_end=first+count;if(S.ring_end-S.ring_first>RING_SAMPLES)S.ring_first=S.ring_end-RING_SAMPLES;
- level_frame(p+24,count,(unsigned)p[6]|((unsigned)p[7]<<8));
+ {unsigned flags=(unsigned)p[6]|((unsigned)p[7]<<8);level_frame(p+24,count,flags);voice_frame(count,flags);}
 }
 static void stream_loss(struct io *j){io_close(j);if(j==&S.mic){S.mic_ack=0;S.mic_n=0;S.ring_first=S.ring_end=0;le_voice_ns_reset(&S.ns);}if(S.turn==1||S.turn==2)cancel_turn("stream_error");S.wake_retry=S.now+1000;}
 static void stream_tick(struct io *j,int audio){if(j->fd<0)return;
@@ -677,6 +704,9 @@ static int load_configuration(void){char b[16384],key[45],mac[64],name[64],wake[
  {int ble=0;(void)json_get_bool(b,"esphome_bluetooth_proxy",&ble);S.ble_proxy=ble>0;if(!S.ble_proxy)for(unsigned i=0;i<(unsigned)(sizeof S.clients/sizeof S.clients[0]);i++)le_ble_proxy_close(&B,(int)i);}
  /* Room level sensor (#399) is off unless the owner sets esphome_room_level_sensor; a reload restarts the window. */
  {int room=0;(void)json_get_bool(b,"esphome_room_level_sensor",&room);S.room_level_sensor=room!=0;S.level_known=S.level_sent_ok=0;S.level_n=0;S.level_sum=0;}
+ /* Voice heard is off unless esphome_voice_heard_sensor is set; min/hold are clamped, a reload forgets the last one. */
+ {int on=0,min=VOICE_MIN_MS_DEFAULT,hold=VOICE_HOLD_S_DEFAULT;(void)json_get_bool(b,"esphome_voice_heard_sensor",&on);(void)json_get_int(b,"esphome_voice_heard_min_ms",&min);(void)json_get_int(b,"esphome_voice_heard_hold_seconds",&hold);
+  if(min<100)min=100;if(min>1000)min=1000;if(hold<10)hold=10;if(hold>600)hold=600;S.voice_sensor=on!=0;S.voice_min_ms=min;S.voice_hold_s=hold;S.voice_at=0;S.voice_n=S.voice_active_n=0;S.voice_sent_known=0;}
  /* esphome_server_wake: Home Assistant runs wake detection on a continuous stream. Absent or invalid means off. */
  {int server=0;S.server_wake=json_get_bool(b,"esphome_server_wake",&server)>0&&server;}
  /* HA ownership is what the web API persists: integrations bit 1 or the
@@ -740,7 +770,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  if(S.button_fd>=0&&(fds[1+CLIENTS].revents&POLLIN))button_tick();
  if(S.now>=S.settings_poll+SETTINGS_POLL_MS){S.settings_poll=S.now;(void)job(S.led_path,"status","{}",10,0);(void)job(S.wake_path,"status","{}",11,0);(void)job(S.agent_path,"voice_history_generation","{}",HISTORY_GENERATION_KIND,0);}
  if(S.now>=S.last_status_poll+250){S.last_status_poll=S.now;privacy_poll();light_poll();(void)job(S.audio_path,"status","{}",1,0);(void)job(S.radio_path,"status","{}",2,0);}
- jobs_tick();ble_tick();led_tick();action_ring_tick();level_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
+ jobs_tick();ble_tick();led_tick();action_ring_tick();level_tick();voice_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
  stream_tick(&S.mic,1);stream_tick(&S.wake,0);control_tick();capture_tick();
  if(!S.turn&&S.owner>=0)(void)server_listen_start();
  if(S.turn&&S.now>S.turn_deadline)cancel_turn("timeout");
