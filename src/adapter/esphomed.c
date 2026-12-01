@@ -29,6 +29,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <mbedtls/base64.h>
@@ -60,6 +61,14 @@
 #define WIFI_POLL_MS 10000U
 #define WIFI_REFRESH_MS 60000U
 #define WIFI_NONE (-1000)
+/* Firmware update entity: the signed A/B updater's check record and install state, read every 2 s; commands run
+ * libreecho-update-fetch check/install in a child. Listed only where that helper is installed. */
+#define UPDATE_KEY 80U
+#define UPDATE_POLL_MS 2000U
+#define UPDATE_RELEASES "https://github.com/powdermilkman/LibreEcho/releases"
+#ifndef LE_OS_VERSION
+#define LE_OS_VERSION "0.0.0"
+#endif
 /* Room level (#399): dBFS of the 16 kHz stream esphomed already reads for the ring. Each 1 s window is a
  * LEQ; a value is published at most every LEVEL_MIN_MS, on a LEVEL_STEP_DB change or each LEVEL_REFRESH_MS. */
 #define LEVEL_KEY 73U
@@ -106,7 +115,7 @@
 #define TEXT_VALUE_MAX 1024U
 #define HISTORY_GENERATION_KIND 13
 #define NELEM(a) (sizeof(a)/sizeof((a)[0]))
-struct client { int fd,mode,phase,hello,states,closing,light,led_light,text_speech,level,wifi;unsigned char rx[RX_CAP],tx[TX_CAP];size_t rx_n,tx_n,tx_sent;uint64_t deadline,last_seen,ping_at,time_at;struct en_session noise; };
+struct client { int fd,mode,phase,hello,states,closing,light,led_light,text_speech,level,wifi,update;unsigned char rx[RX_CAP],tx[TX_CAP];size_t rx_n,tx_n,tx_sent;uint64_t deadline,last_seen,ping_at,time_at;struct en_session noise; };
 struct io {int fd,stage,kind;char tx[2048],rx[4096];size_t tx_n,tx_sent,rx_n;uint64_t deadline;int target;};
 struct state {
  struct client clients[CLIENTS];struct io jobs[JOBS],wake,mic,timer_cleanup;
@@ -117,6 +126,8 @@ struct state {
  char light_path[160];int lux,lux_sent;uint64_t light_poll,light_sent_at;
  /* /proc/net/wireless, or --wireless for tests; wifi_dbm is WIFI_NONE while no interface is listed. */
  char wireless_path[160];int wifi_dbm,wifi_sent;uint64_t wifi_poll,wifi_sent_at;
+ /* Update entity: --update-root / --update-helper for tests; update_sig is the last published state; update_pid the running helper (update_installing while it installs). */
+ char update_root[160],update_helper[160];unsigned char update_sig[512];size_t update_sig_len;int update_installing;pid_t update_pid;uint64_t update_poll;
  int button_fd;char button_path[160];
  /* HA light state for the LED ring (#395); the device's own indicators are never stored here. */
  int led_on,led_r,led_g,led_b,led_brightness,led_effect,led_dirty;
@@ -196,6 +207,24 @@ static void light_state(struct client *c){unsigned char b[16];struct ep_writer w
 /* Room level (#399): a level window is computed from the stream frames ring_frame() already receives, so there
  * is no second capture or subscriber. Muted, stale or disabled input reads as missing; only the number leaves. */
 static int level_available(void){return S.room_level_sensor&&S.level_known&&S.now-S.level_at<=LEVEL_STALE_MS&&!mic_muted();}
+/* One key=value field of a small updater record ("" when absent); values are bounded and kept printable. */
+static void update_field(const char *name,const char *key,char *out,size_t size){char path[224],b[2048];size_t kl=strlen(key);out[0]=0;snprintf(path,sizeof path,"%s/%s",S.update_root,name);if(config_read(path,b,sizeof b)<1)return;
+ for(char *line=b;line&&*line;){char *nl=strchr(line,'\n');if(nl)*nl=0;if(!strncmp(line,key,kl)&&line[kl]=='='){size_t n=0;for(const char *v=line+kl+1;*v&&n+1<size;v++)if((unsigned char)*v>=32&&*v!=127)out[n++]=*v;out[n]=0;return;}line=nl?nl+1:NULL;}}
+static int update_busy_state(const char *st){static const char *const busy[]={"verifying","verified","writing","verifying-write","activating"};for(unsigned i=0;i<NELEM(busy);i++)if(!strcmp(st,busy[i]))return 1;return 0;}
+static size_t update_state_msg(unsigned char *b,size_t size){struct ep_writer w={b,size,0,0};char installed[64],status[48],latest[64],tag[96],st[32],prog[8],url[192];float f=0;uint32_t bits;int busy;
+ update_field("installed","version",installed,sizeof installed);if(!installed[0])snprintf(installed,sizeof installed,"%s",LE_OS_VERSION);
+ update_field("check-status","status",status,sizeof status);update_field("check-status","latest_version",latest,sizeof latest);update_field("check-status","resolved_release_tag",tag,sizeof tag);
+ update_field("state","state",st,sizeof st);update_field("state","progress",prog,sizeof prog);busy=(S.update_pid>0&&S.update_installing)||update_busy_state(st);
+ /* Home Assistant offers Install when latest differs from current, so only a checked, available update names a newer version. */
+ if(strcmp(status,"update-available")||!latest[0])snprintf(latest,sizeof latest,"%s",installed);
+ if(tag[0])snprintf(url,sizeof url,UPDATE_RELEASES "/tag/%s",tag);else snprintf(url,sizeof url,UPDATE_RELEASES);
+ ep_fixed32(&w,1,UPDATE_KEY);if(busy)ep_uint(&w,3,1);if(busy&&update_busy_state(st)){f=(float)atoi(prog);if(f<0||f>100)f=0;ep_uint(&w,4,1);memcpy(&bits,&f,4);ep_fixed32(&w,5,bits);}
+ ep_string(&w,6,installed);ep_string(&w,7,latest);ep_string(&w,8,"LibreEcho");
+ if(!strcmp(st,"reboot-pending")||!strcmp(status,"reboot-pending"))ep_string(&w,9,"Installed. Restart the device to finish the update.");else if(!strcmp(st,"failed"))ep_string(&w,9,"The last install failed; see the control centre's System page.");
+ ep_string(&w,10,url);return w.length;}
+static void update_command(const unsigned char *p,size_t n);
+static void update_state(struct client *c){unsigned char b[512];size_t n=update_state_msg(b,sizeof b);(void)send_msg(c,117,b,n);}
+static int update_available(void){return access(S.update_helper,X_OK)==0;}
 static void wifi_state(struct client *c){unsigned char b[16];struct ep_writer w={b,sizeof b,0,0};float f=(float)(S.wifi_dbm==WIFI_NONE?0:S.wifi_dbm);uint32_t bits;memcpy(&bits,&f,4);ep_fixed32(&w,1,WIFI_SIGNAL_KEY);ep_fixed32(&w,2,bits);if(S.wifi_dbm==WIFI_NONE)ep_uint(&w,3,1);(void)send_writer(c,25,&w);}
 static void level_state(struct client *c){unsigned char b[16];struct ep_writer w={b,sizeof b,0,0};int ok=level_available();float f=ok?S.level_db:0.0f;uint32_t bits;memcpy(&bits,&f,4);ep_fixed32(&w,1,LEVEL_KEY);ep_fixed32(&w,2,bits);if(!ok)ep_uint(&w,3,1);(void)send_writer(c,25,&w);}
 static void level_frame(const unsigned char *pcm,unsigned count){
@@ -467,6 +496,8 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  /* ListEntitiesButtonResponse: stop whatever alarm or timer is ringing. */
  w.length=0;ep_string(&w,1,"stop_ringing");ep_fixed32(&w,2,STOP_RINGING_KEY);ep_string(&w,3,"Stop alarms and timers");ep_string(&w,5,"mdi:alarm-off");(void)send_writer(c,61,&w);
  /* ListEntitiesSensorResponse: Wi-Fi signal in dBm, signal_strength, measurement, diagnostic (13=2), listed while a wireless interface is up. */
+ /* ListEntitiesUpdateResponse: firmware, device class firmware, config category, only with the updater installed. */
+ if(update_available()){c->update=1;w.length=0;ep_string(&w,1,"firmware");ep_fixed32(&w,2,UPDATE_KEY);ep_string(&w,3,"Firmware");ep_uint(&w,7,1);ep_string(&w,8,"firmware");(void)send_writer(c,116,&w);}
  wifi_read_now();if(S.wifi_dbm!=WIFI_NONE){c->wifi=1;w.length=0;ep_string(&w,1,"wifi_signal");ep_fixed32(&w,2,WIFI_SIGNAL_KEY);ep_string(&w,3,"Wi-Fi signal");ep_string(&w,6,"dBm");ep_uint(&w,7,0);ep_string(&w,9,"signal_strength");ep_uint(&w,10,1);ep_uint(&w,13,2);(void)send_writer(c,16,&w);}
  /* ListEntitiesServicesResponse (#397): the user-defined actions, before ListEntitiesDone. */
  services_list(c);
@@ -557,7 +588,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  switch(type){case 7:return send_msg(c,8,NULL,0);case 8:return 0;case 5:if(send_msg(c,6,NULL,0))return -1;c->closing=1;return 0;case 9:device_info(c);return 0;case 11:entities(c);return 0;
  /* The lux state goes once on subscribe, then only from light_poll: all_states() runs on every adapter status change.
   * Only clients whose entity list carried the sensor get it (a late-found sensor waits for the next list). */
- case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<4;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->led_light)led_state(c);text_states(c);time_request(c);return 0;
+ case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<4;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->update)update_state(c);if(c->led_light)led_state(c);text_states(c);time_request(c);return 0;
  case 37:time_response(p,n);return 0;
  /* LightCommandRequest (#395): HA sets the LED ring light; device indicators keep priority. */
  case 32:return led_command(p,n);
@@ -582,6 +613,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  case LE_BLE_PROXY_MSG_SUBSCRIBE:if(!S.ble_proxy)return 0;return le_ble_proxy_subscribe(&B,(int)idx,p,n);
  case 124:return provision(c,p,n);
  case 33:if(ep_get_uint(p,n,1,0)==WAKE_SWITCH_KEY){if(wake_set_active(!!ep_get_uint(p,n,2,0)))return -1;all_states();settings_sync();return 0;}if(ep_get_uint(p,n,1,0)!=MUTE_KEY)return -1;{int mute=!!ep_get_uint(p,n,2,0);if(!mute&&S.privacy!=0){all_states();return 0;}if(mute){S.local_mute_gate=1;S.muted=1;if(S.turn==1)cancel_turn("muted");else if(S.turn==2)stop_capture("muted");all_states();}snprintf(args,sizeof args,"{\"muted\":%s}",mute?"true":"false");return job(S.audio_path,"set_mute",args,3,mute);}
+ case 118:if(ep_get_uint(p,n,1,0)!=UPDATE_KEY)return -1;update_command(p,n);return 0;
  case 62:if(ep_get_uint(p,n,1,0)==STOP_RINGING_KEY){if(job(S.timer_path,"dismiss_all","{}",0,0))fprintf(stderr,"esphomed: stop alarms and timers could not be queued\n");return 0;}if(ep_get_uint(p,n,1,0)!=CANCEL_KEY)return -1;user_cancel("Home Assistant");return 0;
  case 65:if(ep_get_uint(p,n,1,0)!=MEDIA_KEY)return -1;
  if(ep_get_uint(p,n,4,0)){uint32_t bits=(uint32_t)ep_get_uint(p,n,5,0);float volume;memcpy(&volume,&bits,4);if(!isfinite(volume)||volume<0||volume>1)return -1;snprintf(args,sizeof args,"{\"volume\":%d}",(int)lroundf(volume*100));if(job(S.audio_path,"set_volume",args,4,(int)lroundf(volume*100)))return -1;}
@@ -686,6 +718,17 @@ static void wifi_read_now(void){S.wifi_dbm=wifi_read(S.wireless_path);}
 static void wifi_poll(void){int dbm,big;if(S.now<S.wifi_poll)return;S.wifi_poll=S.now+WIFI_POLL_MS;dbm=wifi_read(S.wireless_path);S.wifi_dbm=dbm;if(dbm==S.wifi_sent)return;
  big=dbm==WIFI_NONE||S.wifi_sent==WIFI_NONE||abs(dbm-S.wifi_sent)>=2;if(!big&&S.now<S.wifi_sent_at+WIFI_REFRESH_MS)return;
  S.wifi_sent=dbm;S.wifi_sent_at=S.now;for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].states&&S.clients[i].wifi)wifi_state(&S.clients[i]);}
+/* Runs the updater helper detached (its own session, stdio on /dev/null); one at a time. The helper keeps its own lock and records. */
+static int update_run(const char *action){pid_t pid;if(S.update_pid>0||!update_available())return -1;pid=fork();if(pid<0)return -1;
+ if(!pid){int fd=open("/dev/null",O_RDWR);if(fd>=0){dup2(fd,0);dup2(fd,1);dup2(fd,2);}for(int i=3;i<1024;i++)close(i);setsid();signal(SIGPIPE,SIG_DFL);execl(S.update_helper,S.update_helper,action,(char *)NULL);_exit(127);}
+ S.update_pid=pid;S.update_installing=!strcmp(action,"install");S.update_poll=0;return 0;}
+static void update_poll(void){unsigned char b[512];size_t n;if(S.update_pid>0){int st;pid_t r=waitpid(S.update_pid,&st,WNOHANG);if(r==S.update_pid||(r<0&&errno==ECHILD)){S.update_pid=0;S.update_installing=0;S.update_poll=0;}}
+ if(S.now<S.update_poll||!update_available())return;S.update_poll=S.now+UPDATE_POLL_MS;n=update_state_msg(b,sizeof b);if(n==S.update_sig_len&&!memcmp(S.update_sig,b,n))return;
+ memcpy(S.update_sig,b,n);S.update_sig_len=n;for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].states&&S.clients[i].update)(void)send_msg(&S.clients[i],117,b,n);}
+static void update_command(const unsigned char *p,size_t n){unsigned cmd=(unsigned)ep_get_uint(p,n,2,0);char status[48];
+ if(cmd==2){if(update_run("check"))fprintf(stderr,"esphomed: firmware check could not start\n");return;}
+ if(cmd!=1)return;update_field("check-status","status",status,sizeof status);if(strcmp(status,"update-available")){fprintf(stderr,"esphomed: no checked firmware update to install\n");return;}
+ if(update_run("install"))fprintf(stderr,"esphomed: firmware install could not start\n");}
 static void privacy_poll(void){char b[32];int n=config_read(S.privacy_path,b,sizeof b),old=S.privacy;if(n<0)S.privacy=-1;else if(b[0]=='0')S.privacy=0;else if(b[0]=='1')S.privacy=1;else S.privacy=-1;if(old!=S.privacy){if(mic_muted()&&(S.turn==1||S.turn==2))stop_capture("privacy");all_states();}}
 static int normalize_mac(const char *input,char *out){unsigned char b[6];unsigned n=0,high=0;int hi=-1;for(size_t i=0;input[i];i++){int x=input[i];if(x==':'||isspace((unsigned char)x))continue;if(x>='0'&&x<='9')x-='0';else if(x>='a'&&x<='f')x=x-'a'+10;else if(x>='A'&&x<='F')x=x-'A'+10;else return -1;if(hi<0)hi=x;else{if(n>=6)return -1;b[n++]=(unsigned char)(hi*16+x);high|=b[n-1];hi=-1;}}if(n!=6||hi>=0||!high||(b[0]&1))return -1;snprintf(out,18,"%02x:%02x:%02x:%02x:%02x:%02x",b[0],b[1],b[2],b[3],b[4],b[5]);return 0;}
 static int load_configuration(void){char b[16384],key[45],mac[64],name[64],wake[64];int n=config_read(S.config_path,b,sizeof b);struct le_esphome_config cfg;size_t z;if(n<0||config_esphome_read(S.config_path,&cfg))return -1;
@@ -725,7 +768,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
   char *end;unsigned long p;if(!le_eh_decimal(argv[4]))return 2;p=strtoul(argv[4],&end,10);if(*end||p<1||p>65535)return 2;
   return le_esphome_health(argv[2],argv[3],argv[5],(unsigned)p,argv[6],!strcmp(argv[1],"--process-check"))?0:1;
  }
- memset(&S,0,sizeof S);le_ble_proxy_init(&B);S.owner=-1;S.mdns_fd=-1;S.muted=1;S.privacy=-1;S.radio_state=1;S.active_wake=1;S.restore_volume=66;S.turn_limit=120000;S.lux=S.lux_sent=-1;S.wifi_dbm=S.wifi_sent=WIFI_NONE;snprintf(S.wireless_path,sizeof S.wireless_path,"/proc/net/wireless");S.led_r=S.led_g=S.led_b=255;S.led_brightness=100;
+ memset(&S,0,sizeof S);le_ble_proxy_init(&B);S.owner=-1;S.mdns_fd=-1;S.muted=1;S.privacy=-1;S.radio_state=1;S.active_wake=1;S.restore_volume=66;S.turn_limit=120000;S.lux=S.lux_sent=-1;S.wifi_dbm=S.wifi_sent=WIFI_NONE;snprintf(S.wireless_path,sizeof S.wireless_path,"/proc/net/wireless");snprintf(S.update_root,sizeof S.update_root,"/data/libreecho/update");snprintf(S.update_helper,sizeof S.update_helper,"/usr/local/sbin/libreecho-update-fetch");S.led_r=S.led_g=S.led_b=255;S.led_brightness=100;
  S.config_path=getenv("LE_CONFIG_PATH");if(!S.config_path||!S.config_path[0])S.config_path="/etc/libreecho/web-config.json";S.status_path="/run/libreecho/esphome-status.json";S.control_path="/run/libreecho/esphome-control.sock";S.agent_path=LE_ADAPTER_AGENT_SOCK;S.control_fd=-1;S.audio_path="/run/libreecho/audio.sock";S.wake_path="/run/libreecho/wakeword.sock";S.radio_path="/run/libreecho/radio.sock";S.timer_path="/run/libreecho/timer.sock";S.led_path="/run/libreecho/led.sock";S.mdns_path=LE_MDNS_SOCKET;S.bus_path="/run/libreecho-audio/system.pcm";S.privacy_path="/sys/devices/platform/amz_privacy/privacy_state";S.idme_path="/sys/firmware/devicetree/base/idme";
  for(unsigned i=0;i<CLIENTS;i++)S.clients[i].fd=-1;for(unsigned i=0;i<JOBS;i++)S.jobs[i].fd=-1;S.wake.fd=S.mic.fd=S.timer_cleanup.fd=-1;S.button_fd=-1;esp_playback_init(&S.playback);
  snprintf(S.button_path,sizeof S.button_path,"%s",LE_ADAPTER_BUTTON_EVENT_SOCK);
@@ -734,6 +777,8 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  else if(!strcmp(argv[i],"--bind")||!strcmp(argv[i],"--listen"))bind_addr=v;else if(!strcmp(argv[i],"--config"))S.config_path=v;else if(!strcmp(argv[i],"--status-file"))S.status_path=v;else if(!strcmp(argv[i],"--control-socket"))S.control_path=v;
  else if(!strcmp(argv[i],"--audio-socket"))S.audio_path=v;else if(!strcmp(argv[i],"--agent-socket"))S.agent_path=v;else if(!strcmp(argv[i],"--wake-socket"))S.wake_path=v;else if(!strcmp(argv[i],"--radio-socket"))S.radio_path=v;else if(!strcmp(argv[i],"--timer-socket"))S.timer_path=v;else if(!strcmp(argv[i],"--led-socket"))S.led_path=v;else if(!strcmp(argv[i],"--mdns-socket"))S.mdns_path=v;else if(!strcmp(argv[i],"--button-socket")){if(strlen(v)>=sizeof S.button_path)return 2;snprintf(S.button_path,sizeof S.button_path,"%s",v);}else if(!strcmp(argv[i],"--audio-bus"))S.bus_path=v;else if(!strcmp(argv[i],"--privacy-state"))S.privacy_path=v;else if(!strcmp(argv[i],"--tls-ca"))S.ca_path=v;else if(!strcmp(argv[i],"--idme-root"))S.idme_path=v;
  else if(!strcmp(argv[i],"--light-sensor")){if(!v[0]||strlen(v)>=sizeof S.light_path)return 2;snprintf(S.light_path,sizeof S.light_path,"%s",v);}
+ else if(!strcmp(argv[i],"--update-root")){if(!v[0]||strlen(v)>=sizeof S.update_root)return 2;snprintf(S.update_root,sizeof S.update_root,"%s",v);}
+ else if(!strcmp(argv[i],"--update-helper")){if(!v[0]||strlen(v)>=sizeof S.update_helper)return 2;snprintf(S.update_helper,sizeof S.update_helper,"%s",v);}
  else if(!strcmp(argv[i],"--wireless")){if(!v[0]||strlen(v)>=sizeof S.wireless_path)return 2;snprintf(S.wireless_path,sizeof S.wireless_path,"%s",v);}
  else if(!strcmp(argv[i],"--name")){if(strlen(v)>=sizeof S.name)return 2;snprintf(S.name,sizeof S.name,"%s",v);}else if(!strcmp(argv[i],"--mac")){if(normalize_mac(v,S.mac))return 2;}
  else if(!strcmp(argv[i],"--turn-timeout-ms")){char *end;unsigned long p=strtoul(v,&end,10);if(*end||p<100||p>120000)return 2;S.turn_limit=p;}else return 2;i++;}
@@ -759,7 +804,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  for(unsigned i=0;i<CLIENTS;i++)client_tick(i,fds[i+1].revents);
  if(S.button_fd>=0&&(fds[1+CLIENTS].revents&POLLIN))button_tick();
  if(S.now>=S.settings_poll+SETTINGS_POLL_MS){S.settings_poll=S.now;(void)job(S.led_path,"status","{}",10,0);(void)job(S.wake_path,"status","{}",11,0);(void)job(S.agent_path,"voice_history_generation","{}",HISTORY_GENERATION_KIND,0);}
- if(S.now>=S.last_status_poll+250){S.last_status_poll=S.now;privacy_poll();light_poll();wifi_poll();(void)job(S.audio_path,"status","{}",1,0);(void)job(S.radio_path,"status","{}",2,0);}
+ if(S.now>=S.last_status_poll+250){S.last_status_poll=S.now;privacy_poll();light_poll();wifi_poll();update_poll();(void)job(S.audio_path,"status","{}",1,0);(void)job(S.radio_path,"status","{}",2,0);}
  jobs_tick();ble_tick();led_tick();action_ring_tick();level_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
  stream_tick(&S.mic,1);stream_tick(&S.wake,0);control_tick();capture_tick();
  if(!S.turn&&S.owner>=0)(void)server_listen_start();
