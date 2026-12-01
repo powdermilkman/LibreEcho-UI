@@ -87,6 +87,8 @@ struct le_led_state {
     int night_enabled, night_active, night_start_minute, night_end_minute;
     int animation_active, animation_profile, pattern_active;
     int visualizer_enabled, visualizer_active;
+    /* The ring follows the assistant's voice while a reply plays; on by default. */
+    int speech_reactive;
     char pattern[16], visualizer_owner[32], visualizer_mood[16];
     uint8_t visualizer_levels[LE_LED_PIXELS];
     struct le_led_pixel pixels[LE_LED_PIXELS];
@@ -216,6 +218,7 @@ int le_get_led_state(struct le_backend*,struct le_led_state*); int le_set_led_co
 /* auto_off_minutes: 0, 5, 10, 30 or 60; -1 leaves the stored value unchanged. */
 int le_set_led_idle_mode(struct le_backend*,const char*,int auto_off_minutes);
 int le_set_led_sleep(struct le_backend*,const struct le_led_sleep_request*);
+int le_set_led_speech_reactive(struct le_backend*,int enabled);
  int le_play_sound_sample(struct le_backend*,const char*);int le_get_network_state(struct le_backend*,struct le_network_state*); int le_scan_wifi(struct le_backend*,struct le_wifi_scan*); int le_connect_wifi(struct le_backend*,const struct le_wifi_credentials*); int le_disconnect_wifi(struct le_backend*); int le_set_hostname(struct le_backend*,const char*);
 /* Portal probe with a bounded adapter I/O timeout (falls back to the normal
    network op on a backend that does not implement it). */
