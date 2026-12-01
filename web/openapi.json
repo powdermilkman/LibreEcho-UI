@@ -2625,7 +2625,7 @@
      "Integrations"
     ],
     "summary": "Enable or disable an integration",
-    "description": "The home-assistant integration bit 1 selects only ESPHome native API on TCP 6053. Enabling saves the previous Local/Custom selection; disabling restores it (Local when none was saved). Local/Custom engine settings are preserved. Linux activation may return 202/pending; concurrent voice changes receive 409. Failures roll back persisted voice intent and the previous service graph; missing esphomed returns 501. HA clears local_only because microphone audio leaves the device after wake.",
+    "description": "The home-assistant integration bit 1 selects only ESPHome native API on TCP 6053. Enabling selects the home-assistant voice mode; disabling selects off. Linux activation may return 202/pending; concurrent voice changes receive 409. Failures roll back persisted voice intent and the previous service graph; missing esphomed returns 501. HA clears local_only because microphone audio leaves the device after wake.",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -4594,11 +4594,11 @@
     "tags": [
      "Assistant"
     ],
-    "summary": "Read speech pipeline configuration and endpoint health",
-    "description": "Reports Local/Custom speech engines and saved Wyoming Whisper/Piper endpoints. Home Assistant uses only ESPHome native API on TCP 6053; ready and connected come from the live esphomed status file, not listening-port inference. Custom endpoints are not probed in HA mode. restart.state is ready, pending, or failed; restart.error reports transition or rollback failure.",
+    "summary": "Read voice pipeline state",
+    "description": "Home Assistant is the only voice pipeline; mode is home-assistant or off. Home Assistant uses the ESPHome native API on TCP 6053; ready and connected come from the live esphomed status file, not listening-port inference. restart.state is ready, pending, or failed; restart.error reports transition or rollback failure.",
     "responses": {
      "200": {
-      "description": "Speech pipeline and persisted listening settings",
+      "description": "Voice pipeline state and persisted listening settings",
       "content": {
        "application/json": {
         "schema": {
@@ -4613,8 +4613,8 @@
     "tags": [
      "Assistant"
     ],
-    "summary": "Configure and activate the speech pipeline",
-    "description": "Persists and applies Local, Custom, or Home Assistant mode. Custom Wyoming Whisper/Piper clients remain available. HA uses libreecho-esphomed on TCP 6053 and retains Local/Custom settings. Selecting HA records the prior Local/Custom mode; disabling the integration restores it. Linux activation returns 202/pending; concurrent voice changes receive 409. A failed transition restores prior persisted voice intent and the running service graph without reverting unrelated settings. Missing ESPHome daemon returns 501. All mutations require CSRF.",
+    "summary": "Turn the Home Assistant voice pipeline on or off",
+    "description": "Persists and applies home-assistant or off, and the noise suppression setting. home-assistant runs libreecho-esphomed on TCP 6053 and sets integration bit 1; off stops it and clears the bit. Linux activation returns 202/pending; concurrent voice changes receive 409. A failed transition restores prior persisted voice intent and the running service graph without reverting unrelated settings. Missing ESPHome daemon returns 501. All mutations require CSRF.",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -4626,52 +4626,17 @@
       "application/json": {
        "schema": {
         "type": "object",
-        "required": [
-         "mode"
-        ],
         "properties": {
          "mode": {
           "type": "string",
           "enum": [
-           "local",
-           "custom",
-           "home-assistant"
+           "home-assistant",
+           "off"
           ]
-         },
-         "stt_wyoming_uri": {
-          "type": "string",
-          "pattern": "^tcp://.+:[0-9]+$"
-         },
-         "stt_model": {
-          "type": "string",
-          "example": "whisper-small"
-         },
-         "tts_wyoming_uri": {
-          "type": "string",
-          "pattern": "^tcp://.+:[0-9]+$"
-         },
-         "tts_voice": {
-          "type": "string",
-          "example": "en_GB-alan-medium"
-         },
-         "max_utterance_ms": {
-          "type": "integer",
-          "minimum": 2000,
-          "maximum": 20000
-         },
-         "end_silence_ms": {
-          "type": "integer",
-          "minimum": 200,
-          "maximum": 3000
-         },
-         "vad_floor_rms": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 1024
          },
          "noise_suppression": {
           "type": "boolean",
-          "description": "Run the on-device noise suppressor on the speech sent to the assistant (Home Assistant or the local pipeline). Off by default; restarts the voice pipeline like the other listening fields."
+          "description": "Run the on-device noise suppressor on the speech sent to Home Assistant. Off by default; restarts the voice pipeline."
          }
         }
        }
@@ -6413,30 +6378,12 @@
    "ListeningSettings": {
     "type": "object",
     "required": [
-     "max_utterance_ms",
-     "end_silence_ms",
-     "vad_floor_rms",
      "noise_suppression"
     ],
     "properties": {
-     "max_utterance_ms": {
-      "type": "integer",
-      "minimum": 2000,
-      "maximum": 20000
-     },
-     "end_silence_ms": {
-      "type": "integer",
-      "minimum": 200,
-      "maximum": 3000
-     },
-     "vad_floor_rms": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 1024
-     },
      "noise_suppression": {
       "type": "boolean",
-      "description": "Steady-noise suppression on the speech sent to the assistant; false unless turned on."
+      "description": "Steady-noise suppression on the speech sent to Home Assistant; false unless turned on."
      }
     }
    },
@@ -6477,15 +6424,14 @@
        "mode": {
         "type": "string",
         "enum": [
-         "local",
-         "custom",
-         "home-assistant"
+         "home-assistant",
+         "off"
         ],
         "description": "Active voice pipeline."
        },
        "home_assistant": {
         "type": "object",
-        "description": "ESPHome daemon readiness and authenticated HA connection status. Gated by the live esphomed pidfile and bounded status JSON; both false outside HA mode. Dormant Custom endpoints are preserved and not probed.",
+        "description": "ESPHome daemon readiness and authenticated HA connection status. Gated by the live esphomed pidfile and bounded status JSON; both false while voice is off.",
         "properties": {
          "protocol": {
           "type": "string",

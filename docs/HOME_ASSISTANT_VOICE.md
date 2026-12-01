@@ -14,8 +14,9 @@ Echo microphones -> calibration / AEC / beam selection
 
 The satellite is `libreecho-esphomed`, implemented in C99 for ARM32; it does not
 require the Python Linux Voice Assistant runtime. The Wyoming satellite daemon
-is removed for 0.14. Wyoming Whisper and Piper **clients** remain supported in
-Custom mode, independently of Home Assistant mode.
+is removed for 0.14, and the on-device Local and Custom pipelines (speech
+recognition, the assistant, and the Wyoming Whisper and Piper clients) are
+removed too: Home Assistant is the only voice pipeline.
 
 ## Home Assistant setup
 
@@ -243,7 +244,7 @@ Whisper/Piper endpoints in HA mode.
 
 Native wake selection is persisted independently as `esphome_active_wake_word`
 (default Alexa, empty disabled, or `alexa_v0.1`) and survives ordinary config
-saves without replacing Local/Custom wake settings. Validated `set_word` reloads
+saves. Validated `set_word` reloads
 the existing inference worker with a bounded five-second wait; the satellite
 allows six seconds for that transaction while ordinary adapter deadlines stay
 at 500 ms. Host lifecycle tests script only ONNX compute; trained-model quality

@@ -966,22 +966,22 @@ Requires `X-LibreEcho-CSRF`.
 
 ### Voice assistant
 
-The voice assistant uses local wake-word detection, post-AEC microphone audio,
-local streaming speech recognition, a subscription-authenticated response
-provider, and the same local announcement bus as the announce API. It never
-accepts or falls back to an OpenAI API key.
+Home Assistant is the only voice pipeline. The device detects the wake word
+itself, then streams post-AEC microphone audio to Home Assistant through the
+ESPHome native API; speech recognition, intent handling and replies are Home
+Assistant's. There is no on-device speech recognition or assistant. Timers,
+alarms and the announce action still speak through the on-device
+text-to-speech daemon.
 
 #### GET /api/v1/voice-pipeline
 
-Returns speech-pipeline configuration and endpoint health. The response also
-includes the persisted `listening` object and the latest bounded restart state:
+Returns the voice mode (`home-assistant` or `off`), the ESPHome satellite
+state, the persisted `listening` object and the latest bounded restart state:
 
 ```json
 {
-  "max_utterance_ms": 6000,
-  "end_silence_ms": 1500,
-  "vad_floor_rms": 45,
-  "noise_suppression": false,
+  "mode": "home-assistant",
+  "listening": { "noise_suppression": false },
   "restart": {
     "state": "ready",
     "error": ""
@@ -989,44 +989,33 @@ includes the persisted `listening` object and the latest bounded restart state:
 }
 ```
 
-`max_utterance_ms` accepts 2000–20000 milliseconds, `end_silence_ms` accepts
-200–3000 milliseconds, and `vad_floor_rms` accepts 1–1024. These values are
-read from the same persisted `web-config.json` used by `libreecho-sttd`; they
-are not inferred from the web daemon's environment.
-
 `noise_suppression` (boolean, default `false`, stored as
 `voice_noise_suppression`) runs an on-device steady-noise suppressor on the
-speech sent to the assistant: the audio `libreecho-esphomed` streams to Home
-Assistant and the audio the local pipeline in `libreecho-agentd` sends to
-speech recognition. It is a short-time Wiener filter (256-point frames, 15 dB
-deepest cut, 16 ms added delay) that runs after echo cancellation; the wake
-word keeps hearing the unsuppressed audio. Changing it restarts the voice
-pipeline like the other listening fields.
+speech `libreecho-esphomed` streams to Home Assistant. It is a short-time
+Wiener filter (256-point frames, 15 dB deepest cut, 16 ms added delay) that
+runs after echo cancellation; the wake word keeps hearing the unsuppressed
+audio. Changing it restarts the voice pipeline.
 
 #### PUT /api/v1/voice-pipeline
 
-Updates the pipeline mode and optional Wyoming settings. The listening fields
-are writable here and are validated before any setting is committed:
+Updates the voice mode and noise suppression. Both fields are optional and
+are validated before any setting is committed:
 
 ```json
 {
-  "mode": "local",
-  "max_utterance_ms": 6000,
-  "end_silence_ms": 1500,
-  "vad_floor_rms": 45,
+  "mode": "home-assistant",
   "noise_suppression": true
 }
 ```
 
-Malformed or out-of-range listening fields return HTTP 400 and leave the
-previous configuration unchanged. The request requires `X-LibreEcho-CSRF`.
+A malformed field returns HTTP 400 and leaves the previous configuration
+unchanged. The request requires `X-LibreEcho-CSRF`.
 
 The mode and the Home Assistant integration bit 1 select the same ESPHome
-satellite on TCP 6053. Selecting `home-assistant` enables it; selecting `local`
-or `custom` disables it. Disabling the integration restores the previous Local
-or Custom selection (Local when none was saved). Custom Wyoming Whisper/Piper
-client settings and the local assistant configuration are kept while HA owns
-voice. There is no legacy satellite selector or compatibility state.
+satellite on TCP 6053. Selecting `home-assistant` enables it; selecting `off`
+disables it, which leaves the device without a voice assistant. A device with
+no saved mode, or with the `local` or `custom` mode of an older build, starts
+in `home-assistant`.
 
 On Linux, activation is a bounded tracked restart job without blocking normal
 APIs. The accepted response is `202` with `restart.state: "pending"`; a second
@@ -1581,7 +1570,7 @@ or applied:
 
 | Group | Keys |
 |---|---|
-| `voice` | `wake_word`, `wake_sensitivity`, `stt_max_utterance_ms`, `stt_end_silence_ms`, `stt_vad_floor_rms` |
+| `voice` | `wake_word`, `wake_sensitivity` |
 | `audio` | `volume`, `microphone_gain`, `eq_preset`, `eq_bass`, `eq_low_mid`, `eq_high_mid`, `eq_treble`, `boost_db` |
 | `ha` | `home_assistant_url` (sent only when this device has one set) |
 | `led` | `led_brightness`, `led_visualizer_enabled`, `button_action_brightness`, `button_mute_brightness` |
@@ -2539,10 +2528,8 @@ therefore displays the adapter-reported word read-only and saves sensitivity
 only. Owner-staged models are managed by the endpoints below; training is not
 part of this API.
 
-Custom voice mode selects STT/TTS engines, not another wake model. Home
-Assistant can select or disable the installed Alexa model through the ESPHome
-native API; its `esphome_active_wake_word` setting is separate from saved
-Local/Custom preferences. The web page reports the wake adapter, not that HA
+Home Assistant can select or disable the installed Alexa model through the
+ESPHome native API with its `esphome_active_wake_word` setting. The web page reports the wake adapter, not that HA
 selection or proof that voice capture is active. Existing settings are not
 migrated or rewritten by viewing the page or saving sensitivity.
 
@@ -2930,6 +2917,10 @@ a compatibility alias for `local`.
 Remote mode without a valid HTTPS destination is rejected with `400`. All
 mutations persist atomically using the existing `0600` configuration store.
 
+`local_only: true` means no microphone audio leaves the device. It is accepted
+only while the Home Assistant integration is off and is rejected with `409`
+while it is on; turning the integration on clears it.
+
 ### Integrations
 
 #### GET /api/v1/voice/clips
@@ -3064,12 +3055,11 @@ and the CSRF header.
 Update integration toggles. The `rest` integration is the canonical LAN REST API access control: its `enabled` value mirrors the effective LAN API state, and its `forced` value is true when development binding keeps access enabled regardless of persisted `api_lan`.
 
 The `home-assistant` toggle also selects the active voice pipeline. Enabling it
-persists `home-assistant` mode, records the previous pipeline so a later disable
-restores it, and clears local-only processing in the same transition (microphone
-audio leaves the device). Disabling it persists and restores the saved pipeline,
-or `local` when none was recorded. Home Assistant mode stops the local
-assistant and speech-to-text daemons but keeps the text-to-speech daemon
-running, because reminders and the `announce` device action speak through it.
+persists `home-assistant` mode and clears local-only processing in the same
+transition (microphone audio leaves the device). Disabling it persists the
+`off` mode, which stops the ESPHome satellite. The text-to-speech daemon keeps
+running in both modes, because timers, alarms and the `announce` device action
+speak through it.
 
 Because the pipeline transition restarts daemons, the response is asynchronous
 on the Linux backend:

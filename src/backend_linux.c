@@ -3147,8 +3147,8 @@ static int linux_reboot_bootloader(struct le_backend *b)
  * reset stops the consumer before the producer and brings the pair back as a
  * unit, micd first -- the order the supervisor uses for the same two.
  *
- * timed, buttond, logd and the remaining voice, AirPlay and mDNS daemons (sttd,
- * ttsd, wyomingd, airplayd, mdnsd) are deliberately absent: they read the
+ * timed, buttond, logd and the remaining voice, AirPlay and mDNS daemons (ttsd,
+ * airplayd, mdnsd) are deliberately absent: they read the
  * persistent configuration or write only to /run, so none of them can recreate
  * reset-scoped state between the clear and the reboot.
  */

@@ -271,44 +271,37 @@ code=$(curl -sS -o /tmp/le-ha-url-csrf.out -w '%{http_code}' -X PUT "$URL/api/v1
 curl -fsS -X PUT "$URL/api/v1/home-assistant" -H "$CSRF" -H 'Content-Type: application/json' --data '{"url":"http://ha.example.test:8123"}' |
     jq -e '.ok and .data.url == "http://ha.example.test:8123"' >/dev/null
 jq -e '.home_assistant_url == "http://ha.example.test:8123"' "$CFG" >/dev/null
-curl -fsS "$URL/api/v1/voice-pipeline" | jq -e \
-    '.ok and .data.mode == "local" and
-     .data.stt.engine == "sherpa" and
-     .data.tts.engine == "sherpa" and
-     .data.wake_word.processing == "on-device"' >/dev/null
+# Home Assistant is the only voice pipeline: the mode is home-assistant or
+# off, and the speech engines and listening tunables of the removed on-device
+# assistant are gone from the document.
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"local","max_utterance_ms":6000,"end_silence_ms":1500,"vad_floor_rms":45}' |
-    jq -e '.ok and .data.listening.max_utterance_ms == 6000 and
-           .data.listening.end_silence_ms == 1500 and
-           .data.listening.vad_floor_rms == 45' >/dev/null
-code=$(curl -sS -o /tmp/le-invalid-listening-type.out -w '%{http_code}' \
-    -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"local","max_utterance_ms":"7000"}')
-[ "$code" = 400 ]
-code=$(curl -sS -o /tmp/le-invalid-listening-atomic.out -w '%{http_code}' \
-    -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"invalid","max_utterance_ms":7000}')
-[ "$code" = 400 ]
-curl -fsS "$URL/api/v1/voice-pipeline" |
-    jq -e '.data.listening.max_utterance_ms == 6000' >/dev/null
-# #401: noise suppression on the assistant audio is off by default, a
-# boolean only, persisted as voice_noise_suppression, and leaves the other
-# listening settings alone.
+    -H 'Content-Type: application/json' --data '{"mode":"off"}' |
+    jq -e '.ok and .data.mode == "off" and
+     (.data | has("stt") | not) and (.data | has("tts") | not) and
+     (.data.listening | has("max_utterance_ms") | not) and
+     .data.home_assistant.ready == false and
+     .data.wake_word.processing == "on-device"' >/dev/null
+for body in '{"mode":"local"}' '{"mode":"custom"}' '{"mode":"invalid"}' '{"mode":7}'; do
+    code=$(curl -sS -o /tmp/le-invalid-pipeline.out -w '%{http_code}' \
+        -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
+        -H 'Content-Type: application/json' --data "$body")
+    [ "$code" = 400 ] || { echo "voice mode accepted: $body" >&2; exit 1; }
+done
+curl -fsS "$URL/api/v1/voice-pipeline" | jq -e '.data.mode == "off"' >/dev/null
+# #401: noise suppression on the voice audio is off by default, a boolean
+# only, persisted as voice_noise_suppression, and leaves the mode alone.
 curl -fsS "$URL/api/v1/voice-pipeline" |
     jq -e '.data.listening.noise_suppression == false' >/dev/null
 jq -e '.voice_noise_suppression == false' "$CFG" >/dev/null
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
     -H 'Content-Type: application/json' \
-    --data '{"mode":"local","noise_suppression":true}' |
+    --data '{"noise_suppression":true}' |
     jq -e '.ok and .data.listening.noise_suppression == true and
-           .data.listening.max_utterance_ms == 6000' >/dev/null
+           .data.mode == "off"' >/dev/null
 jq -e '.voice_noise_suppression == true' "$CFG" >/dev/null
-for body in '{"mode":"local","noise_suppression":"true"}' \
-            '{"mode":"local","noise_suppression":1}' \
-            '{"mode":"local","noise_suppression":false,"noise_suppression":true}'; do
+for body in '{"mode":"off","noise_suppression":"true"}' \
+            '{"mode":"off","noise_suppression":1}' \
+            '{"mode":"off","noise_suppression":false,"noise_suppression":true}'; do
     code=$(curl -sS -o /tmp/le-invalid-noise-suppression.out -w '%{http_code}' \
         -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
         -H 'Content-Type: application/json' --data "$body")
@@ -318,15 +311,13 @@ curl -fsS "$URL/api/v1/voice-pipeline" |
     jq -e '.data.listening.noise_suppression == true' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
     -H 'Content-Type: application/json' \
-    --data '{"mode":"local","noise_suppression":false}' |
+    --data '{"mode":"off","noise_suppression":false}' |
     jq -e '.data.listening.noise_suppression == false' >/dev/null
 jq -e '.voice_noise_suppression == false' "$CFG" >/dev/null
+# Local-only processing cannot be required while Home Assistant owns voice.
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"custom","stt_wyoming_uri":"tcp://127.0.0.1:10300","stt_model":"whisper-small","tts_wyoming_uri":"tcp://127.0.0.1:10200","tts_voice":"en_GB-alan-medium"}' |
-    jq -e '.ok and .data.mode == "custom" and
-           .data.stt.engine == "wyoming" and
-           .data.tts.engine == "wyoming"' >/dev/null
+    -H 'Content-Type: application/json' --data '{"mode":"home-assistant"}' |
+    jq -e '.ok and .data.mode == "home-assistant"' >/dev/null
 curl -fsS "$URL/api/v1/privacy" |
     jq -e '.ok and .data.local_only == false' >/dev/null
 code=$(curl -sS -o /tmp/le-local-only-conflict.out -w '%{http_code}' \
@@ -354,15 +345,10 @@ exported=$(curl -fsS "$URL/api/v1/config/export" | jq -c '.data')
 curl -fsS -X POST "$URL/api/v1/config/import" -H "$CSRF" -H 'Content-Type: application/json' --data "$exported" | jq -e '.ok and .data.restored == true' >/dev/null
 curl -fsS "$URL/api/v1/privacy" | jq -e '.data.audio_retention_mode == "remote" and .data.audio_remote_destination.effective_mode == "none"' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' --data '{"mode":"local"}' >/dev/null
+    -H 'Content-Type: application/json' --data '{"mode":"off"}' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/privacy" -H "$CSRF" \
     -H 'Content-Type: application/json' --data '{"local_only":true}' |
     jq -e '.ok and .data.local_only == true' >/dev/null
-code=$(curl -sS -o /tmp/le-invalid-pipeline.out -w '%{http_code}' \
-    -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"custom","stt_wyoming_uri":"http://invalid","tts_wyoming_uri":"tcp://127.0.0.1:10200","stt_model":"whisper-small","tts_voice":"en_GB-alan-medium"}')
-[ "$code" = 400 ]
 expect "$(curl -fsS "$URL/api/v1/system")" '"ntp":false'
 expect "$(curl -fsS "$URL/api/v1/system")" '"clock_valid":true'
 expect "$(curl -fsS "$URL/api/v1/system")" '"ntp_state":"unavailable"'

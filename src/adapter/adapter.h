@@ -39,7 +39,6 @@
 #define LE_ADAPTER_MIC_SOCK       "/run/libreecho/mic.sock"
 #define LE_ADAPTER_TTS_SOCK       "/run/libreecho/tts.sock"
 #define LE_ADAPTER_RADIO_SOCK     "/run/libreecho/radio.sock"
-#define LE_ADAPTER_STT_SOCK       "/run/libreecho/stt.sock"
 /* Datagram socket for hardware button gestures, read by libreecho-esphomed (#394). */
 #define LE_ADAPTER_BUTTON_EVENT_SOCK "/run/libreecho/button-events.sock"
 

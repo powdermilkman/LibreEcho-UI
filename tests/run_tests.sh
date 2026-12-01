@@ -256,7 +256,6 @@ sh tests/test_source_provenance.sh
 sh tests/test_ota_channel_contract.sh
 sh tests/test_update_failure_contract.sh
 sh tests/test_update_identity_contract.sh
-sh tests/test_stt_listening_config_contract.sh
 sh tests/test_pr95_followups_contract.sh
 sh tests/test_setup_connectivity_contract.sh
 sh tests/test_voice_pipeline_restart_contract.sh
@@ -377,9 +376,8 @@ make build/test-voice-ns
 ./build/test-voice-reference
 ./build/test-voice-aec-guard
 ./build/test-timezone
-make build/test-voice-stream build/test-sttd
+make build/test-voice-stream
 ./build/test-voice-stream
-./build/test-sttd
 make test-mdns
 make test-peer-auth
 make test-wake-arbiter
@@ -395,8 +393,6 @@ make test-esphome
 python3 tests/test_esphome_shipping.py
 python3 tests/test_ha_esphome_wiring.py
 python3 tests/test_ci_runtime_environment.py
-make test-wyoming-protocol
-python3 tests/test_wyoming_engines.py
 cc -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror \
     -Isrc -Isrc/adapter tests/test_ttsd.c \
     src/adapter/adapter_client.c src/adapter/adapter_server.c src/log.c \

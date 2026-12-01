@@ -351,7 +351,7 @@ uname -a
 awk '$1 ~ /^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ {print}' /proc/meminfo
 ip addr show 2>&1
 ip route 2>&1
-for p in /dev/wmt /dev/wmtWifi /dev/stpbt /dev/snd /sys/class/net/wlan0 /sys/class/bluetooth/hci0 /run/libreecho/audio.sock /run/libreecho/mic.sock /run/libreecho/bluetooth.sock /run/libreecho/agent.sock /run/libreecho/tts.sock /run/libreecho/stt.sock; do
+for p in /dev/wmt /dev/wmtWifi /dev/stpbt /dev/snd /sys/class/net/wlan0 /sys/class/bluetooth/hci0 /run/libreecho/audio.sock /run/libreecho/mic.sock /run/libreecho/bluetooth.sock /run/libreecho/tts.sock; do
   if [ -e "$p" ]; then printf 'present %s\n' "$p"; else printf 'absent %s\n' "$p"; fi
 done
 printf '%s\n' '=== processes ==='

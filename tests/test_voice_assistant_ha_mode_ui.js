@@ -40,7 +40,7 @@ const healthy={provider:'openai-compatible',provider_name:'Local LLM',base_url:'
   enabled:true,model:'local-model',prompt:'Be brief.',home_location:'Fixture',
   latitude:'51',longitude:'0',weather_provider:'open-meteo'};
 function voicePipeline(homeAssistant,overrides={}) {
-  return {mode:homeAssistant?'home-assistant':'local',stt:{},tts:{},
+  return {mode:homeAssistant?'home-assistant':'off',stt:{},tts:{},
     home_assistant:{protocol:'esphome',port:6053,ready:homeAssistant,connected:homeAssistant},
     restart:{state:'ready',error:''},...overrides};
 }
@@ -138,7 +138,7 @@ async function checkHaStatus(enabled,pipeline,status,okay=false) {
       for(const pipeline of [null,undefined,{},new Error('Status unavailable'),
           voicePipeline(true,{home_assistant:{}}),voicePipeline(true,{restart:{}}),
           voicePipeline(true,{restart:{state:'unknown',error:''}}),
-          voicePipeline(true,{mode:'custom'}),voicePipeline(true,{mode:'local'}),
+          voicePipeline(true,{mode:'off'}),voicePipeline(true,{mode:'off'}),
           voicePipeline(true,{home_assistant:{ready:'true',connected:'true'}})]) {
         await checkHaStatus(true,pipeline,'Configured — status unavailable');
       }
@@ -151,7 +151,7 @@ async function checkHaStatus(enabled,pipeline,status,okay=false) {
       const escaped='&lt;img src=x onerror=&quot;alert(&#39;voice&#39;)&quot;&gt; &amp; rollback failed';
       for(const enabled of [true,false]) {
         const html=await checkHaStatus(enabled,voicePipeline(enabled,{
-          mode:enabled?'home-assistant':'custom',restart:{state:'failed',error}
+          mode:enabled?'home-assistant':'off',restart:{state:'failed',error}
         }),'Failed');
         assert(haIntegration(html).includes(escaped),'transition/rollback error must be escaped and visible');
         assert(!html.includes(error),'raw transition/rollback markup must not reach innerHTML');

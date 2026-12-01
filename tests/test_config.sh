@@ -14,16 +14,17 @@ curl -fsS -X PUT "$URL/api/v1/buttons" -H "$CSRF" -H 'Content-Type: application/
     --data '{"short_press":"Play / pause","long_press":"Reboot device","tones":false,"action":"sound","action_long":"playpause","action_sounds":"action-1,action-2","action_brightness":33,"mute_brightness":44}' \
     | jq -e '.ok and .data.tones == false and .data.action == "sound" and .data.action_long == "playpause" and .data.action_sounds == "action-1,action-2" and .data.action_brightness == 33 and .data.mute_brightness == 44' >/dev/null
 jq -e '.button_short == "Play / pause" and .button_long == "Reboot device" and .button_action_long == "playpause" and .button_action_sounds == "action-1,action-2" and .button_action_brightness == 33 and .button_mute_brightness == 44' "$CFG" >/dev/null
+curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" -H 'Content-Type: application/json' --data '{"mode":"off"}' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/privacy" -H "$CSRF" -H 'Content-Type: application/json' --data '{"local_only":true,"diagnostic_telemetry":false,"crash_reports":false,"audio_retention":"none","log_retention_hours":168}' >/dev/null
-curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" -H 'Content-Type: application/json' --data '{"mode":"custom","stt_wyoming_uri":"tcp://198.51.100.10:10300","stt_model":"whisper-small","tts_wyoming_uri":"tcp://198.51.100.10:10200","tts_voice":"en_GB-alan-medium"}' >/dev/null
+jq -e '.voice_pipeline_mode == "off" and .privacy_local_only == true' "$CFG" >/dev/null
 curl -fsS -X PUT "$URL/api/v1/integrations/home-assistant" -H "$CSRF" -H 'Content-Type: application/json' --data '{"enabled":true}' >/dev/null
 curl -fsS "$URL/api/v1/voice-pipeline" |
     jq -e '.ok and .data.mode == "home-assistant"' >/dev/null
-jq -e '.voice_pipeline_mode == "home-assistant" and .voice_pipeline_previous_mode == "custom"' "$CFG" >/dev/null
+jq -e '.voice_pipeline_mode == "home-assistant"' "$CFG" >/dev/null
 curl -fsS -X PUT "$URL/api/v1/integrations/home-assistant" -H "$CSRF" -H 'Content-Type: application/json' --data '{"enabled":false}' >/dev/null
 curl -fsS "$URL/api/v1/voice-pipeline" |
-    jq -e '.ok and .data.mode == "custom"' >/dev/null
-jq -e '.voice_pipeline_mode == "custom"' "$CFG" >/dev/null
+    jq -e '.ok and .data.mode == "off"' >/dev/null
+jq -e '.voice_pipeline_mode == "off"' "$CFG" >/dev/null
 curl -fsS -X PUT "$URL/api/v1/integrations/home-assistant" -H "$CSRF" -H 'Content-Type: application/json' --data '{"enabled":true}' >/dev/null
 grep -q '"volume": 37' "$CFG"
 jq -e --argjson integrations "$expected_integrations" '
@@ -37,10 +38,7 @@ jq -e --argjson integrations "$expected_integrations" '
   .privacy_log_hours == 168 and .integrations == $integrations and
   .privacy_local_only == false and
   .voice_pipeline_mode == "home-assistant" and
-  .stt_wyoming_uri == "tcp://198.51.100.10:10300" and
-  .stt_wyoming_model == "whisper-small" and
-  .tts_wyoming_uri == "tcp://198.51.100.10:10200" and
-  .tts_wyoming_voice == "en_GB-alan-medium"
+  (has("stt_wyoming_uri") | not) and (has("voice_pipeline_previous_mode") | not)
 ' "$CFG" >/dev/null
 ! grep -qi 'password' "$(dirname "$CFG")/test-suite-config.json"
 curl -fsS -X PUT "$URL/api/v1/system/features" -H "$CSRF" \

@@ -25,14 +25,11 @@ assert 'mkstemp(errpath)' in c and 'unlink(errpath)' in c
 assert 'pipe(errpipe)' in c and 'sizeof(stderr_tail)' in c
 assert 'child_reaped=0' in c and 'waited=waitpid(child,&status,WNOHANG)' in c
 assert 'pipe_open||!child_reaped' in c
-stt=Path('src/adapter/stt_engine_wyoming.c').read_text()
-assert 'speech_start_samples' in stt
-assert 'stream->samples >= stream->speech_start_samples + max_utterance_samples' in stt
 assert 'RLIMIT_FSIZE' not in c and 'setrlimit' not in c
 assert 'O_CREAT|O_TRUNC' not in c and 'LE_UPDATE_ERRLOG' not in c
 assert 'lseek(f,0,SEEK_SET)' in c and 'read(f,buf,sizeof(buf))' in c
 assert 'body.error?.reason' in js
-assert 'ListeningSettings' in openapi and 'max_utterance_ms' in openapi
+assert 'ListeningSettings' in openapi and 'max_utterance_ms' not in openapi
 assert 'error.reason' in api
 PY
 rm -f build/test-update-failure-parser build/test-update-failure-parser.c build/update-stderr.txt

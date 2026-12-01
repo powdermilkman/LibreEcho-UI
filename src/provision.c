@@ -613,13 +613,17 @@ settings:
             c->configured_wake_sensitivity = doc->sensitivity;
         if (doc->has_wake_word || doc->has_sensitivity)
             c->configured_wake_valid = 1;
-        if (doc->has_local_only)
+        /* Local processing only means no microphone audio leaves the device,
+           so it turns the Home Assistant voice mode off, as setup does. */
+        if (doc->has_local_only) {
             c->privacy_local_only = doc->local_only;
+            snprintf(c->voice_pipeline_mode, sizeof(c->voice_pipeline_mode),
+                     "%s", doc->local_only ? "off" : "home-assistant");
+            c->integrations = doc->local_only ? c->integrations & ~1u
+                                              : c->integrations | 1u;
+        }
         if (doc->has_telemetry)
             c->privacy_telemetry = doc->telemetry;
-        /* Setup always enables AirPlay 2; a setup-equivalent configuration
-           must match that, and no other bit is touched. */
-        c->integrations |= 16u;
         if (api_persist_configuration(c)) {
             status.error = "settings-write";
             goto record;

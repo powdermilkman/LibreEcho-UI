@@ -29,7 +29,7 @@ CFLAGS ?= -O2
 BUILD = build
 TARGET = $(BUILD)/libreecho-web
 LOGD_TARGET = $(BUILD)/libreecho-logd
-ADAPTER_TARGETS = $(BUILD)/libreecho-networkd $(BUILD)/libreecho-timed $(BUILD)/libreecho-audiod $(BUILD)/libreecho-micd $(BUILD)/libreecho-ledd $(BUILD)/libreecho-buttond $(BUILD)/libreecho-watchdogd $(BUILD)/libreecho-timerd $(BUILD)/libreecho-capture-mux $(BUILD)/libreecho-radiod $(BUILD)/libreecho-btd $(BUILD)/libreecho-airplayd $(BUILD)/libreecho-ttsd $(BUILD)/libreecho-sttd $(BUILD)/libreecho-esphomed $(BUILD)/libreecho-sttd-wyoming $(BUILD)/libreecho-ttsd-wyoming $(BUILD)/libreecho-mdnsd
+ADAPTER_TARGETS = $(BUILD)/libreecho-networkd $(BUILD)/libreecho-timed $(BUILD)/libreecho-audiod $(BUILD)/libreecho-micd $(BUILD)/libreecho-ledd $(BUILD)/libreecho-buttond $(BUILD)/libreecho-watchdogd $(BUILD)/libreecho-timerd $(BUILD)/libreecho-capture-mux $(BUILD)/libreecho-radiod $(BUILD)/libreecho-btd $(BUILD)/libreecho-airplayd $(BUILD)/libreecho-ttsd $(BUILD)/libreecho-esphomed $(BUILD)/libreecho-mdnsd
 NETWORKD_SOURCES = src/adapter/networkd.c src/adapter/network_health.c \
 	src/adapter/gateway_probe.c src/adapter/network_recovery.c \
 	src/adapter/adapter_server.c src/log.c
@@ -58,8 +58,6 @@ AIRPLAYD_SOURCES = src/adapter/airplayd.c src/adapter/mdns_client.c src/adapter/
 TIMERD_SOURCES = src/adapter/timerd.c src/adapter/timer_schedule.c src/adapter/adapter_client.c src/adapter/adapter_server.c src/json.c src/log.c
 TTSD_SOURCES = src/adapter/ttsd.c src/adapter/tts_engine_mock.c src/adapter/adapter_server.c src/log.c
 TTSD_SHERPA_CXX_SOURCES = src/adapter/tts_engine_sherpa.cpp
-STTD_SOURCES = src/adapter/sttd.c src/adapter/stt_engine_mock.c src/adapter/adapter_server.c src/log.c
-STTD_SHERPA_CXX_SOURCES = src/adapter/stt_engine_sherpa.cpp
 # ESPHome Noise is mandatory in every shipped build. Host developers may use
 # system mbedTLS 3.6 headers/libraries, or an already-staged static prefix:
 #   make ESPHOMED_TLS_PREFIX=/path/to/mbedtls all
@@ -83,7 +81,7 @@ ESPHOME_HA_PYTHON ?=
 LOGD_SOURCES = src/logd.c src/log.c
 TLS_SOURCES = $(if $(and $(strip $(WEB_TLS_LIBS)),$(strip $(RADIOD_TLS_LIBS))),src/tls.c,src/tls_stub.c)
 TLS_AVAILABLE = $(if $(and $(strip $(WEB_TLS_LIBS)),$(strip $(RADIOD_TLS_LIBS))),1,0)
-SOURCES = src/main.c src/http_server.c src/inherited_fds.c $(TLS_SOURCES) src/api.c src/sound_store.c src/news.c src/provision.c src/update_identity.c src/diagnostic_export.c src/boot_control.c src/feature_provenance.c src/authority_provenance.c src/factory_reset.c src/auth.c src/backend.c src/backend_mock.c src/backend_linux.c src/config_store.c src/event_bus.c src/json.c src/log.c src/service_env.c src/adapter/adapter_client.c src/adapter/adapter_server.c src/adapter/wyoming_client.c src/adapter/voice_stream.c src/wake_model.c src/wake_model_store.c src/peers.c src/adapter/mdns_client.c src/adapter/mdns_lease.c src/peer_auth.c src/peer_link.c src/peer_group.c src/peer_settings.c src/peer_announce.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
+SOURCES = src/main.c src/http_server.c src/inherited_fds.c $(TLS_SOURCES) src/api.c src/sound_store.c src/news.c src/provision.c src/update_identity.c src/diagnostic_export.c src/boot_control.c src/feature_provenance.c src/authority_provenance.c src/factory_reset.c src/auth.c src/backend.c src/backend_mock.c src/backend_linux.c src/config_store.c src/event_bus.c src/json.c src/log.c src/service_env.c src/adapter/adapter_client.c src/adapter/adapter_server.c src/adapter/voice_stream.c src/wake_model.c src/wake_model_store.c src/peers.c src/adapter/mdns_client.c src/adapter/mdns_lease.c src/peer_auth.c src/peer_link.c src/peer_group.c src/peer_settings.c src/peer_announce.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
 OBJECTS = $(SOURCES:src/%.c=$(BUILD)/%.o)
 NETWORKD_OBJECTS = $(NETWORKD_SOURCES:src/%.c=$(BUILD)/%.o)
 TIMED_OBJECTS = $(TIMED_SOURCES:src/%.c=$(BUILD)/%.o)
@@ -106,13 +104,12 @@ HELIX_AAC_OBJECTS = $(HELIX_AAC_SOURCES:third-party/helix-aac/%.c=$(BUILD)/helix
 BTD_OBJECTS = $(BTD_SOURCES:src/%.c=$(BUILD)/%.o)
 AIRPLAYD_OBJECTS = $(AIRPLAYD_SOURCES:src/%.c=$(BUILD)/%.o)
 TTSD_OBJECTS = $(TTSD_SOURCES:src/%.c=$(BUILD)/%.o)
-STTD_OBJECTS = $(STTD_SOURCES:src/%.c=$(BUILD)/%.o)
 ESPHOMED_OBJECTS = $(ESPHOMED_SOURCES:src/%.c=$(BUILD)/%.o)
 LOGD_OBJECTS = $(LOGD_SOURCES:src/%.c=$(BUILD)/%.o)
 comma := ,
 GC_LDFLAGS ?= $(if $(filter Darwin,$(shell uname -s)),-Wl$(comma)-dead_strip,-Wl$(comma)--gc-sections)
 
-.PHONY: all adapters clean release provenance test install test-wyoming-protocol test-esphome check-esphomed-crypto
+.PHONY: all adapters clean release provenance test install test-esphome check-esphomed-crypto
 all: CPPFLAGS += -DLE_DEV_CONTROLS=1
 all: $(TARGET) $(LOGD_TARGET) adapters
 
@@ -163,9 +160,6 @@ $(BUILD)/libreecho-airplayd: $(AIRPLAYD_OBJECTS)
 
 $(BUILD)/libreecho-ttsd: $(TTSD_OBJECTS)
 	$(CROSS_COMPILE)$(CC) $(CFLAGS) $(TTSD_OBJECTS) $(LDFLAGS) -lpthread -lm -o $@
-
-$(BUILD)/libreecho-sttd: $(STTD_OBJECTS)
-	$(CROSS_COMPILE)$(CC) $(CFLAGS) $(STTD_OBJECTS) $(LDFLAGS) -o $@
 
 # The shared supervisor ships in the image like the other daemons, so it is
 # built with the same language level, warnings and feature macros rather than a
@@ -399,20 +393,6 @@ $(BUILD)/test-esphome-remote-timer: tests/test_esphome_remote_timer.c src/adapte
 		src/adapter/timer_schedule.c src/adapter/adapter_server.c src/json.c src/log.c -o $@
 
 
-
-$(BUILD)/libreecho-sttd-wyoming: src/adapter/sttd.c \
-		src/adapter/stt_engine_wyoming.c src/adapter/wyoming_client.c \
-		src/adapter/wyoming_protocol.c src/adapter/adapter_server.c \
-		src/adapter/voice_dsp.c src/json.c src/log.c
-	$(CROSS_COMPILE)$(CC) $(CPPFLAGS) $(CSTD) $(WARN) $(CFLAGS) -Isrc \
-		$^ $(LDFLAGS) -lm -o $@
-
-$(BUILD)/libreecho-ttsd-wyoming: src/adapter/ttsd.c \
-		src/adapter/tts_engine_wyoming.c src/adapter/wyoming_client.c \
-		src/adapter/wyoming_protocol.c src/adapter/adapter_server.c \
-		src/json.c src/log.c
-	$(CROSS_COMPILE)$(CC) $(CPPFLAGS) $(CSTD) $(WARN) $(CFLAGS) -Isrc \
-		-DLE_TTSD_ENGINE_WYOMING $^ $(LDFLAGS) -lpthread -lm -o $@
 
 $(BUILD)/test-button-settings: tests/test_button_settings.c \
 	$(filter-out $(BUILD)/main.o $(BUILD)/http_server.o,$(OBJECTS))
@@ -781,13 +761,6 @@ $(BUILD)/test-update-identity: tests/test_update_identity.c src/update_identity.
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc \
 		-Wl,--wrap=fopen $^ -o $@
 
-$(BUILD)/test-wyoming-protocol: tests/test_wyoming_protocol.c \
-		src/adapter/wyoming_protocol.c src/json.c
-	$(CC) $(CSTD) $(WARN) -Werror -Isrc $^ -o $@
-
-test-wyoming-protocol: $(BUILD)/test-wyoming-protocol
-	./$(BUILD)/test-wyoming-protocol
-
 $(BUILD)/test-audiod-review: tests/test_audiod_review.c src/owner_eq.h \
 		src/adapter/audiod.c src/adapter/adapter_client.c \
 		src/adapter/adapter_server.c src/log.c
@@ -877,16 +850,9 @@ SHERPA_LDFLAGS = -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard \
 $(BUILD)/tts_engine_sherpa.arm.o: $(TTSD_SHERPA_CXX_SOURCES)
 	$(CROSS_COMPILE)g++ $(SHERPA_CXXFLAGS) -c $< -o $@
 
-$(BUILD)/stt_engine_sherpa.arm.o: $(STTD_SHERPA_CXX_SOURCES)
-	$(CROSS_COMPILE)g++ $(SHERPA_CXXFLAGS) -c $< -o $@
-
 $(BUILD)/ttsd.arm.o: src/adapter/ttsd.c
 	$(CROSS_COMPILE)$(CC) -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard \
 		-D_POSIX_C_SOURCE=200809L -DLE_TTSD_ENGINE_SHERPA -std=c99 -O2 -Isrc -Isrc/adapter -c $< -o $@
-
-$(BUILD)/sttd.arm.o: src/adapter/sttd.c
-	$(CROSS_COMPILE)$(CC) -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard \
-		-D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Isrc -Isrc/adapter -c $< -o $@
 
 $(BUILD)/adapter_server.arm.o: src/adapter/adapter_server.c
 	$(CROSS_COMPILE)$(CC) -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard \
@@ -911,19 +877,6 @@ $(BUILD)/libreecho-ttsd-sherpa: $(BUILD)/ttsd.arm.o $(BUILD)/tts_engine_sherpa.a
 		-lkaldi-native-fbank-core -lkissfft-float \
 		-lsherpa-onnx-fst -lsherpa-onnx-fstfar -lsherpa-onnx-kaldifst-core \
 		-lkaldi-decoder-core -lucd \
-		-Wl,--start-group $(ORT_ARCHIVES) $(ORT_ABSEIL) -Wl,--end-group \
-		-lpthread -ldl -lm -o $@
-
-$(BUILD)/libreecho-sttd-sherpa-arm32: $(BUILD)/sttd.arm.o \
-		$(BUILD)/stt_engine_sherpa.arm.o $(BUILD)/adapter_server.arm.o
-	$(CROSS_COMPILE)g++ $(SHERPA_LDFLAGS) \
-		$(BUILD)/sttd.arm.o $(BUILD)/stt_engine_sherpa.arm.o \
-		$(BUILD)/adapter_server.arm.o \
-		-lsherpa-onnx-c-api -lsherpa-onnx-core -lsherpa-onnx-cxx-api \
-		-lkaldi-native-fbank-core -lkissfft-float \
-		-lsherpa-onnx-fst -lsherpa-onnx-fstfar \
-		-lsherpa-onnx-kaldifst-core -lkaldi-decoder-core \
-		-lespeak-ng -lpiper_phonemize -lssentencepiece_core -lucd \
 		-Wl,--start-group $(ORT_ARCHIVES) $(ORT_ABSEIL) -Wl,--end-group \
 		-lpthread -ldl -lm -o $@
 
@@ -1030,12 +983,6 @@ $(BUILD)/test-voice-stream: tests/test_voice_stream.c \
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc $^ -o $@
 
-$(BUILD)/test-sttd: tests/test_sttd.c src/adapter/adapter_client.c \
-		src/log.c $(BUILD)/libreecho-sttd
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc tests/test_sttd.c \
-		src/adapter/adapter_client.c src/log.c -o $@
-
 $(BUILD)/mock-audio-adapter: tests/mock_audio_adapter.c \
 		src/adapter/adapter_server.c
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
@@ -1047,27 +994,27 @@ $(BUILD)/mock-voice-source: tests/mock_voice_source.c \
 		-Wpedantic -Werror -Isrc $^ -o $@
 
 $(BUILD)/test-voice-pipeline-restart: tests/test_voice_pipeline_restart.c \
-	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/adapter/wyoming_client.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
+	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
 	@mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -ffunction-sections -fdata-sections -Wl,--gc-sections \
-		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c src/adapter/wyoming_client.c src/service_env.c src/adapter/voice_clip_store.c -o $@
+		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/voice_clip_store.c -o $@
 
 $(BUILD)/test-voice-pipeline-env-isolation: tests/test_voice_pipeline_env_isolation.c \
-	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/adapter/wyoming_client.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
+	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
 	@mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -ffunction-sections -fdata-sections -Wl,--gc-sections \
-		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c src/adapter/wyoming_client.c src/service_env.c src/adapter/voice_clip_store.c -o $@
+		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/voice_clip_store.c -o $@
 
 $(BUILD)/test-home-assistant-discovery: tests/test_home_assistant_discovery_lifecycle.c \
-	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/adapter/wyoming_client.c \
+	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c \
 	src/service_env.c src/adapter/timer_schedule.c
 	@mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -ffunction-sections -fdata-sections -Wl,--gc-sections \
 		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c \
-		src/service_env.c src/adapter/wyoming_client.c src/adapter/voice_clip_store.c -o $@
+		src/service_env.c src/adapter/voice_clip_store.c -o $@
 
 $(BUILD)/libreecho-waked: src/adapter/waked.c src/adapter/voice_aec.c \
 		src/adapter/voice_aec_guard.c src/adapter/voice_reference.c src/adapter/voice_dsp.c \
@@ -1114,12 +1061,6 @@ $(BUILD)/wake-adapter-client-arm32: tests/wake_adapter_client.c \
 		-ffunction-sections -fdata-sections -Wall -Wextra \
 		-Wpedantic -Werror -Isrc $^ -static \
 		-Wl,--gc-sections -o $@
-
-$(BUILD)/stt-stream-file-client-arm32: tests/stt_stream_file_client.c
-	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Os \
-		-march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard \
-		-ffunction-sections -fdata-sections -Wall -Wextra \
-		-Wpedantic -Werror $< -static -Wl,--gc-sections -o $@
 
 $(BUILD)/%.wake.arm.o: src/adapter/%.c
 	@mkdir -p $(BUILD)
@@ -1278,7 +1219,7 @@ install: $(TARGET) $(LOGD_TARGET) adapters
 	install -d $(DESTDIR)$(PREFIX)/share/libreecho/sounds
 	install -m 0644 sounds/*.raw $(DESTDIR)$(PREFIX)/share/libreecho/sounds/
 	install -m 0600 config/defaults.json $(DESTDIR)/etc/libreecho/web-config.json
-	install -m 0755 init/libreecho-web.init init/libreecho-logd.init init/libreecho-networkd.init init/libreecho-timed.init init/libreecho-audiod.init init/libreecho-micd.init init/libreecho-ledd.init init/libreecho-buttond.init init/libreecho-watchdogd.init init/libreecho-timerd.init init/libreecho-radiod.init init/libreecho-btd.init init/libreecho-airplayd.init init/libreecho-ttsd.init init/libreecho-waked.init init/libreecho-sttd.init init/libreecho-esphomed.init init/libreecho-mdnsd.init $(DESTDIR)/etc/init.d/
+	install -m 0755 init/libreecho-web.init init/libreecho-logd.init init/libreecho-networkd.init init/libreecho-timed.init init/libreecho-audiod.init init/libreecho-micd.init init/libreecho-ledd.init init/libreecho-buttond.init init/libreecho-watchdogd.init init/libreecho-timerd.init init/libreecho-radiod.init init/libreecho-btd.init init/libreecho-airplayd.init init/libreecho-ttsd.init init/libreecho-waked.init init/libreecho-esphomed.init init/libreecho-mdnsd.init $(DESTDIR)/etc/init.d/
 	install -m 0644 config/ntp.conf $(DESTDIR)/etc/libreecho/ntp.conf
 	install -d $(DESTDIR)/etc/libreecho/avahi-services
 	install -m 0644 config/esphome.service $(DESTDIR)/etc/libreecho/avahi-services/esphome.service
@@ -1292,7 +1233,7 @@ clean:
 	rm -f $(CAPTURE_MUX_OBJECTS) $(RADIOD_OBJECTS) $(OBJECTS) $(NETWORKD_OBJECTS) $(TIMED_OBJECTS) $(AUDIOD_OBJECTS) $(MICD_OBJECTS) $(LEDD_OBJECTS) \
 		$(LOGD_OBJECTS) $(WATCHDOGD_OBJECTS) $(BTD_OBJECTS) $(AIRPLAYD_OBJECTS) $(TTSD_OBJECTS) \
 		$(TIMERD_OBJECTS) \
-		$(STTD_OBJECTS) $(ESPHOMED_OBJECTS) \
+		$(ESPHOMED_OBJECTS) \
 		$(ADAPTER_TARGETS) \
 		$(TARGET) $(LOGD_TARGET)
 	rm -f $(BUILD)/libreecho-waked $(BUILD)/libreecho-waked-arm32 \
@@ -1319,8 +1260,7 @@ clean:
 		$(BUILD)/test-wake-decode \
 		$(BUILD)/test-wake-led $(BUILD)/test-clap-detector $(BUILD)/test-smoke-alarm-detector $(BUILD)/test-timezone \
 		$(BUILD)/test-voice-stream \
-		$(BUILD)/test-sttd \
-		$(BUILD)/test-wyoming-protocol $(BUILD)/test-esphome-radio-controls \
+		$(BUILD)/test-esphome-radio-controls \
 		$(BUILD)/test-esphome-remote-timer \
 		$(BUILD)/test-audiod-review $(BUILD)/test-led-night-review \
 		$(BUILD)/mock-audio-adapter \
@@ -1329,10 +1269,7 @@ clean:
 		$(BUILD)/test-service-cancel-linux \
 		$(BUILD)/test-voice-pipeline-env-isolation \
 		$(BUILD)/test-home-assistant-discovery \
-		$(BUILD)/libreecho-sttd-sherpa-arm32 \
-		$(BUILD)/sttd.arm.o $(BUILD)/stt_engine_sherpa.arm.o \
 		$(BUILD)/test-wake-engine-arm32 $(BUILD)/wake-adapter-client-arm32 \
-		$(BUILD)/stt-stream-file-client-arm32 \
 		$(BUILD)/*.wake.arm.o $(BUILD)/wake_engine_onnx.arm.o \
 		$(BUILD)/test_wake_engine.arm.o
 
