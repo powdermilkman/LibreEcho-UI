@@ -521,6 +521,17 @@ buttons=$(curl -fsS -X PUT "$URL/api/v1/buttons" -H "$CSRF" \
 printf '%s' "$buttons" | jq -e '.ok and .data.action_sounds == "action-2,action-3"' >/dev/null
 curl -fsS "$URL/api/v1/buttons" | jq -e \
     '.ok and .data.action_sounds == "action-2,action-3" and (.data.available_sounds | type == "array")' >/dev/null
+# Knock commands: off by default, saved, and only a boolean is accepted.
+curl -fsS "$URL/api/v1/buttons" | jq -e '.ok and .data.knock_commands == false' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/buttons" -H "$CSRF" -H 'Content-Type: application/json' \
+    --data '{"knock_commands":true}' | jq -e '.ok and .data.knock_commands == true' >/dev/null
+[ ! -f "$CFG" ] || jq -e '.knock_commands == true' "$CFG" >/dev/null
+code=$(curl -sS -o /tmp/le-knock.out -w '%{http_code}' -X PUT "$URL/api/v1/buttons" -H "$CSRF" \
+    -H 'Content-Type: application/json' --data '{"knock_commands":"yes"}')
+[ "$code" = 400 ]
+curl -fsS "$URL/api/v1/buttons" | jq -e '.data.knock_commands == true' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/buttons" -H "$CSRF" -H 'Content-Type: application/json' \
+    --data '{"knock_commands":false}' | jq -e '.data.knock_commands == false' >/dev/null
 escaped=$(curl -fsS -X PUT "$URL/api/v1/buttons" -H "$CSRF" -H 'Content-Type: application/json' --data '{"short_press":"say \"hi\"","long_press":"path\\test"}')
 printf '%s' "$escaped" | jq -e '.ok and .data.short_press == "say \"hi\"" and .data.long_press == "path\\test"' >/dev/null
 curl -fsS "$URL/api/v1/buttons" | jq -e '.ok and .data.short_press == "say \"hi\"" and .data.long_press == "path\\test"' >/dev/null
