@@ -7,7 +7,7 @@ from test_esphomed_buttons import parse,key_of
 from test_esphomed_led_light import all_fields,fixed
 from test_esphomed_services import Services,call,string_arg,int_arg
 
-SWITCH,TEXT,SET_ROOM_EQ,SWEEP,IDENT=45,74,63,64,65
+SWITCH,TEXT,SET_ROOM_EQ,SWEEP,IDENT=84,85,63,64,65
 FILTERS='63.0,4.50,-6.5;118.5,2.00,-3.0'
 
 class RoomEq(Services):

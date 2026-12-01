@@ -4,7 +4,7 @@ import json,time,unittest
 from test_esphomed import Daemon,frame,receive,text
 from test_esphomed_buttons import parse,key_of
 
-ROOM=73
+ROOM=83
 BASE={'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':''}
 
 class RoomText(Daemon):

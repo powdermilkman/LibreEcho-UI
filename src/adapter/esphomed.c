@@ -102,7 +102,7 @@
 /* Room (#64) as a writable ESPHome text entity, so Home Assistant (and the ha-libreecho companion
  * integration, which keeps it in step with the device's HA area) can read and change it. The web UI
  * stays the other writer: the value is re-read from web-config.json every SETTINGS_POLL_MS. */
-#define ROOM_TEXT_KEY 73U
+#define ROOM_TEXT_KEY 83U
 #define ROOM_TEXT_MAX 48U
 #define TEXT_ENTITY_LIST_TYPE 97U
 #define TEXT_ENTITY_STATE_TYPE 98U
@@ -110,8 +110,8 @@
 /* Room EQ (room_eq.h) for Home Assistant: a "Room EQ" switch (on keeps the measured filters running), a
  * diagnostic "Room EQ filters" text sensor holding audiod's compact list, and the set_room_eq and
  * room_eq_sweep actions the ha-libreecho calibration page calls. State comes from audiod's status. */
-#define ROOM_EQ_SWITCH_KEY 45U
-#define ROOM_EQ_TEXT_KEY 74U
+#define ROOM_EQ_SWITCH_KEY 84U
+#define ROOM_EQ_TEXT_KEY 85U
 #define NELEM(a) (sizeof(a)/sizeof((a)[0]))
 struct client { int fd,mode,phase,hello,states,closing,light,led_light,text_speech,level;unsigned char rx[RX_CAP],tx[TX_CAP];size_t rx_n,tx_n,tx_sent;uint64_t deadline,last_seen,ping_at,time_at;struct en_session noise; };
 struct io {int fd,stage,kind;char tx[2048],rx[4096];size_t tx_n,tx_sent,rx_n;uint64_t deadline;int target;};

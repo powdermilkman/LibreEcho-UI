@@ -6,7 +6,7 @@ from test_esphomed import Daemon,frame,receive,num,text
 from test_esphomed_buttons import parse,key_of
 
 WAKE,TRANSCRIPT,REPLY=70,71,72
-ROOM_EQ_TEXT=74  # Room EQ filters (diagnostic), listed after the last-turn sensors
+ROOM_EQ_TEXT=85  # Room EQ filters (diagnostic), listed after the last-turn sensors
 BASE={'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':''}
 
 class TextSensors(Daemon):

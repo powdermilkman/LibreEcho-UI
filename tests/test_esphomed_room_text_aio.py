@@ -12,12 +12,12 @@ class PinnedRoom(RoomText):
    try:
     await client.connect(login=True);entities,_=await client.list_entities_services()
     rooms=[e for e in entities if isinstance(e,TextInfo)]
-    self.assertEqual([(e.key,e.object_id,e.name,e.entity_category,e.min_length,e.max_length) for e in rooms],[(73,'room','Room',EntityCategory.CONFIG,0,48)])
+    self.assertEqual([(e.key,e.object_id,e.name,e.entity_category,e.min_length,e.max_length) for e in rooms],[(83,'room','Room',EntityCategory.CONFIG,0,48)])
     states=[];client.subscribe_states(lambda s:states.append(s) if isinstance(s,TextState) else None)
     end=time.monotonic()+2
     while not states and time.monotonic()<end:await asyncio.sleep(.02)
-    self.assertEqual([(s.key,s.state) for s in states],[(73,'Kitchen')])
-    client.text_command(73,'Bedroom');end=time.monotonic()+2
+    self.assertEqual([(s.key,s.state) for s in states],[(83,'Kitchen')])
+    client.text_command(83,'Bedroom');end=time.monotonic()+2
     while len(states)<2 and time.monotonic()<end:await asyncio.sleep(.02)
     self.assertEqual(states[-1].state,'Bedroom');self.assertEqual(json.loads(self.config.read_text())['room'],'Bedroom')
    finally:await client.disconnect(force=True)
