@@ -1547,7 +1547,7 @@ false.
   "ssh": false,
   "api_lan": true,
   "discoverable": true,
-  "nearest_answers": false,
+  "nearest_answers": true,
   "wifi_mac": "<six hexadecimal octets>",
   "bt_mac": "<six hexadecimal octets>"
 }
@@ -1575,22 +1575,40 @@ hostname; its TXT records are `version` (LibreEcho version), `room` (may be
 empty) and `path=/`. Turning it off withdraws the record within a few seconds.
 A hostname or room change is re-advertised within about five seconds.
 
-`nearest_answers` (default `false`, persisted, also reported by `GET
+`nearest_answers` (default `true`, persisted, also reported by `GET
 /api/v1/network`, exported and imported with the configuration) makes only
-the nearest device answer when several hear the wake word (#408). It works
-only while this device is paired (see Device pairing below); turn it on on
-every paired device that should take part. On each wake, `libreecho-waked`
-broadcasts a signed claim (LESIG1 type `wake.claim`, UDP port 6054 on the
-local network) with the wake word's level, waits 450 ms for the other
-devices' claims, and passes the wake to the voice assistant only when no
-claim is louder. A device that hears a claim from more than 150 ms before its
-own wake treats that turn as taken and stays quiet. Claims that are not
-signed with this house key, are replayed, or are more than 30 s off this
-device's clock are ignored, so an unpaired device can never silence a paired
-one. waked re-reads the switch and the key every two seconds. Its `status`
-command reports `nearest_answers` with `enabled`, `paired`, `active`, `won`,
-`yielded`, `heard` and `rejected`. A device whose own voice assistant is not
-set up should be left off: it would still win a turn it cannot answer.
+the device that heard the wake word best answer when several hear it (#408).
+There is nothing to set up: devices on one local network trust each other.
+On each wake, `libreecho-waked` broadcasts a claim (LESIG1 type `wake.claim`,
+UDP port 6054 on the local network), waits for the other devices' claims, and
+passes the wake to the voice assistant only when no claim ranks above its
+own. The claim body is `v=2 id=<16 hex> snr=<0..900> level=<-1200..0>
+score=<0..1000>`.
+
+Ranking: the wake word's signal-to-noise ratio first (`snr`, tenths of a dB:
+the loudest quarter of the last 1.2 s before the detection against the
+quietest fifth of the 3 s before it, in the echo-cancelled microphone
+signal), so a device that is playing music, sits next to a fan or has a
+hotter microphone does not win on loudness alone. Ratios within 1.5 dB count
+as equal; then the wake detector's `score` decides, then the raw `level`,
+then the lower `id`.
+
+Timing: the window is 300 ms, or `nearest_answers_window_ms` in the saved
+configuration (150 to 1000; a key for tuning, not exposed in the API). A
+device that hears a claim from more than 150 ms before its own wake treats
+that turn as taken and stays quiet. Devices also broadcast a `wake.hello`
+every 30 s; a device that has heard no other device for 150 s answers at
+once without waiting (after its first 45 s, while it cannot know yet).
+
+Trust: claims are sealed with a key built from a public phrase, not a secret.
+Malformed or replayed claims and claims more than 30 s off this device's
+clock are ignored, but anything on the local network that speaks this
+protocol can make a device stay quiet for a wake. waked re-reads the switch
+every two seconds. Its `status` command reports `nearest_answers` with
+`enabled`, `paired` (a key is loaded), `active`, `peers`, `window_ms`, `won`,
+`yielded`, `alone`, `heard` and `rejected`. A device whose own voice
+assistant is not set up should be switched off here: it would still win a
+turn it cannot answer.
 
 #### GET /api/v1/network/peers
 
