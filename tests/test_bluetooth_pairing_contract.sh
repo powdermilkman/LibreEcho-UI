@@ -36,7 +36,16 @@ assert 'set_controller_setting(context, MGMT_OP_SET_BONDABLE, 1)' in block, (
     'enabling Bluetooth must set HCI_BONDABLE before an incoming '
     'authentication request'
 )
-assert 'set_controller_setting(context, MGMT_OP_SET_CONNECTABLE, 1)' in block, (
+# Power-on sets connectable through set_connectable_on_power(), which also
+# records that connectable is no longer a side effect of a standalone
+# discoverable request (#585); either spelling satisfies the contract.
+connectable_helper = source[
+    source.index('static int set_connectable_on_power'):
+    source.index('}', source.index('static int set_connectable_on_power'))
+]
+assert 'set_controller_setting(context, MGMT_OP_SET_CONNECTABLE, 1)' in connectable_helper
+assert ('set_controller_setting(context, MGMT_OP_SET_CONNECTABLE, 1)' in block or
+        'set_connectable_on_power(context)' in block), (
     'enabling Bluetooth must set HCI_CONNECTABLE before an inbound '
     'connection request'
 )
