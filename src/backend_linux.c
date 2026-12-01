@@ -34,6 +34,7 @@
 #include <limits.h>
 #include <time.h>
 #include <sys/utsname.h>
+#include "dnd.h"
 
 struct linux_state {
     char config[384];
@@ -3514,39 +3515,35 @@ static int recovery_stop(struct le_backend *b)
     return adapter_json_command(LE_ADAPTER_NETWORK_SOCK, "recovery_stop", NULL);
 }
 
-/*
- * Do not disturb. audiod owns the silence (chimes, press tones, samples and
- * wake chirps; alarms pass) and persists the switch; esphomed reads the same
- * flag for Home Assistant announcements. The ring shows the saved
- * do-not-disturb theme as a steady pattern owned by "dnd", so the saved ring
- * colour is never overwritten and the pattern clears when the switch is off.
- */
+/* Do not disturb (src/dnd.h): dnd.json is the state every daemon reads.
+ * ledd is told at once so the ring changes now rather than at its next
+ * poll; audiod and esphomed re-read the file when they next need it. */
+static int dnd_get(struct le_backend *b, struct le_dnd *d, int *active)
+{
+    (void)b;
+    (void)le_dnd_load(NULL, d);
+    *active = le_dnd_active(d, time(NULL));
+    return LE_OK;
+}
+
+static int dnd_put(struct le_backend *b, const struct le_dnd *d)
+{
+    (void)b;
+    if (le_dnd_save(NULL, d) != 0)
+        return LE_IO;
+    (void)adapter_json_command(LE_ADAPTER_LED_SOCK, "dnd_changed", "{}");
+    return LE_OK;
+}
+
+/* The plain switch (config import): on or off now, holding until the next
+ * schedule boundary when a schedule is set. */
 static int do_not_disturb(struct le_backend *b, int enabled)
 {
-    char args[256];
-    struct le_led_state led_state;
-    int rc;
+    struct le_dnd d;
 
-    snprintf(args, sizeof(args), "{\"enabled\":%s}", enabled ? "true" : "false");
-    rc = adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "set_do_not_disturb", args);
-    if (rc != LE_OK)
-        return rc;
-    if (!enabled) {
-        (void)adapter_json_command(LE_ADAPTER_LED_SOCK, "pattern",
-                                   "{\"name\":\"stop\",\"owner\":\"dnd\"}");
-        return LE_OK;
-    }
-    /* The sound is already silenced; a missing ring is reported by the log
-     * of ledd, not as a failed switch. */
-    if (led(b, &led_state) != LE_OK)
-        return LE_OK;
-    snprintf(args, sizeof(args),
-             "{\"name\":\"solid\",\"r\":%u,\"g\":%u,\"b\":%u,"
-             "\"brightness\":%d,\"repeats\":0,\"owner\":\"dnd\"}",
-             led_state.dnd.r, led_state.dnd.g, led_state.dnd.b,
-             led_state.dnd.brightness);
-    (void)adapter_json_command(LE_ADAPTER_LED_SOCK, "pattern", args);
-    return LE_OK;
+    (void)le_dnd_load(NULL, &d);
+    le_dnd_set(&d, enabled, time(NULL));
+    return dnd_put(b, &d);
 }
 
 /* Owner equaliser and speaker boost: audiod persists them and publishes the
@@ -3596,7 +3593,8 @@ static const struct le_backend_ops ops = {
     timer_sunrise_get, timer_sunrise_set,
     sendspin_set_unpaired,
     do_not_disturb,
-    owner_eq, speaker_boost
+    owner_eq, speaker_boost,
+    dnd_get, dnd_put
 };
 
 int le_linux_create(struct le_backend *b, const char *cfg)

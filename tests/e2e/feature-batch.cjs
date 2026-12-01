@@ -167,38 +167,43 @@ async function caseLedSave(browser) {
   await waitForPage(page, 'LED & Buttons');
 
   check(await page.locator('#led-idle-mode').count() === 1, 'LED page renders the idle-behaviour control');
-  check(await page.locator('#led-sleep-mode').count() === 1, 'LED page renders the sleep-light control');
-  check(await page.locator('#led-sleep-brightness').count() === 1, 'sleep light exposes a brightness ceiling');
+  check(await page.locator('#dnd-ring').count() === 1, 'LED page renders the do-not-disturb ring choice');
+  check(await page.locator('#dnd-brightness').count() === 1, 'do not disturb exposes the quiet brightness');
+  check(await page.locator('#led-sleep-mode').count() === 0 && await page.locator('#night-start').count() === 0,
+    'the separate sleep light and night mode controls are gone');
 
   /* Idle behaviour: edit then save through the real button. If the control is
      not made usable by the edit this fails here — there is no force-enable or
      direct handler invocation to hide a disabled Save button. */
   await page.selectOption('#led-idle-mode', 'always');
   if (check(await page.isEnabled('#save-led-idle'), 'editing idle behaviour enables its Save button (real browser click)')) {
-    await page.click('#save-led-idle');
-    await page.waitForResponse(r => r.url().includes('/api/v1/led/idle') && r.request().method() === 'PUT', { timeout: 5000 });
+    /* Wait and click together: a fast mock answers before a later waitForResponse starts. */
+    await Promise.all([
+      page.waitForResponse(r => r.url().includes('/api/v1/led/idle') && r.request().method() === 'PUT', { timeout: 5000 }),
+      page.click('#save-led-idle')]);
     checkEqual(lastBody(requests, '/led/idle', 'PUT'), JSON.stringify({ mode: 'always', auto_off_minutes: 0 }), 'saving idle behaviour PUTs the mode and auto-off time');
     const led = await (await context.request.get(serverGet('/api/v1/led'))).json();
     checkEqual(led.data.idle_mode, 'always', 'the device reflects the saved idle mode');
   }
 
-  /* Sleep light. The restore toggle is a styled checkbox (the input itself is
-     visually hidden), so a user clicks the visible switch next to it. */
-  await page.selectOption('#led-sleep-mode', 'solid');
-  await page.fill('#led-sleep-brightness', '4');
-  await page.selectOption('#led-sleep-period', '5000');
-  await page.selectOption('#led-sleep-timer', '60');
-  await page.click('#led-sleep-restore + .switch');
-  check(await page.isChecked('#led-sleep-restore'), 'the restore sleep light toggle responds to a real click');
-  if (check(await page.isEnabled('#save-led-sleep'), 'editing the sleep light enables its Save button (real browser click)')) {
-    await page.click('#save-led-sleep');
-    await page.waitForResponse(r => r.url().includes('/api/v1/led/sleep') && r.request().method() === 'PUT', { timeout: 5000 });
-    checkEqual(lastBody(requests, '/led/sleep', 'PUT'),
-      JSON.stringify({ mode: 'solid', brightness: 4, period_ms: 5000, timer_minutes: 60, restore_on_boot: true }),
-      'saving the sleep light PUTs mode/brightness/period/timer/restore');
-    const led = await (await context.request.get(serverGet('/api/v1/led'))).json();
-    check(led.data.sleep_light && led.data.sleep_light.mode === 'solid' && led.data.sleep_light.brightness === 4,
-      'the device reflects the saved sleep light');
+  /* Do not disturb. Toggles are styled checkboxes (the input itself is
+     visually hidden), so a user clicks the visible switch next to them. */
+  await page.click('#dnd-schedule + .switch');
+  check(await page.isChecked('#dnd-schedule'), 'the do-not-disturb schedule toggle responds to a real click');
+  await page.fill('#dnd-start', '21:30');
+  await page.selectOption('#dnd-ring', 'night_light');
+  await page.fill('#dnd-brightness', '4');
+  if (check(await page.isEnabled('#save-dnd'), 'editing do not disturb enables its Save button (real browser click)')) {
+    /* Wait and click together: a fast mock answers before a later waitForResponse starts. */
+    await Promise.all([
+      page.waitForResponse(r => r.url().includes('/api/v1/dnd') && r.request().method() === 'PUT', { timeout: 5000 }),
+      page.click('#save-dnd')]);
+    checkEqual(lastBody(requests, '/dnd', 'PUT'),
+      JSON.stringify({ schedule: true, start_minute: 1290, ring: 'night_light', quiet_brightness: 4 }),
+      'saving do not disturb PUTs only the changed settings');
+    const dnd = await (await context.request.get(serverGet('/api/v1/dnd'))).json();
+    check(dnd.data.schedule === true && dnd.data.start_minute === 1290 && dnd.data.ring === 'night_light' && dnd.data.quiet_brightness === 4,
+      'the device reflects the saved do-not-disturb settings');
   }
 
   /* Re-render and full reload must re-bind the same real handlers. */
@@ -206,12 +211,12 @@ async function caseLedSave(browser) {
   await waitForPage(page, 'Audio');
   await page.locator('#nav').getByText('LED & Buttons', { exact: true }).click();
   await waitForPage(page, 'LED & Buttons');
-  check(await page.evaluate(() => typeof document.querySelector('#save-led-sleep').onclick === 'function'),
-    'the sleep Save handler is re-bound after an SPA re-render');
+  check(await page.evaluate(() => typeof document.querySelector('#save-dnd').onclick === 'function'),
+    'the do-not-disturb Save handler is re-bound after an SPA re-render');
   await page.reload();
   await waitForPage(page, 'LED & Buttons');
   check(await page.evaluate(() => typeof document.querySelector('#save-led-idle').onclick === 'function' &&
-    typeof document.querySelector('#save-led-sleep').onclick === 'function'),
+    typeof document.querySelector('#save-dnd').onclick === 'function'),
     'both Save handlers are bound after a full page reload');
   await context.close();
 }

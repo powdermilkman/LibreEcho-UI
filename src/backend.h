@@ -3,6 +3,9 @@
 
 #include <stddef.h>
 #include <stdint.h>
+/* Do not disturb settings, src/dnd.h. */
+struct le_dnd; struct le_backend;
+int le_get_dnd(struct le_backend*,struct le_dnd*,int*); int le_set_dnd(struct le_backend*,const struct le_dnd*);
 
 #define LE_TEXT 64
 #define LE_MAX_WIFI 12

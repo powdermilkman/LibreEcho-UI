@@ -70,6 +70,14 @@ struct le_dnd {
     int announcements;       /* Home Assistant announcements still play */
 };
 
+/* The settings file: LIBREECHO_DND_PATH when set (tests), else LE_DND_SETTINGS_PATH. */
+static inline const char *le_dnd_path(void)
+{
+    const char *path = getenv("LIBREECHO_DND_PATH");
+
+    return path && path[0] ? path : LE_DND_SETTINGS_PATH;
+}
+
 static const char *const le_dnd_ring_names[3] = {"dim", "off", "night_light"};
 
 static inline void le_dnd_defaults(struct le_dnd *d)
@@ -364,7 +372,7 @@ static inline int le_dnd_load(const char *path, struct le_dnd *d)
     int n;
 
     le_dnd_defaults(d);
-    n = le_dnd_read_file(path ? path : LE_DND_SETTINGS_PATH, text, sizeof(text));
+    n = le_dnd_read_file(path ? path : le_dnd_path(), text, sizeof(text));
     if (n < 0) {
         if (errno != ENOENT)
             return -1;
@@ -387,7 +395,7 @@ static inline int le_dnd_save(const char *path, const struct le_dnd *d)
     int n = le_dnd_format(d, text, sizeof(text)), fd, ok;
 
     if (!path)
-        path = LE_DND_SETTINGS_PATH;
+        path = le_dnd_path();
     if (n < 0 || snprintf(temp, sizeof(temp), "%s.tmp", path) >= (int)sizeof(temp))
         return -1;
     fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
@@ -435,7 +443,7 @@ static inline const struct le_dnd *le_dnd_follow(const char *path, int *changed)
         return &le_dnd_cached;
     le_dnd_cache_checked = now.tv_sec;
     memset(&st, 0, sizeof(st));
-    if (stat(path ? path : LE_DND_SETTINGS_PATH, &st) == 0)
+    if (stat(path ? path : le_dnd_path(), &st) == 0)
         size = st.st_size;
     if (le_dnd_cache_loaded && size >= 0 && size == le_dnd_cache_size &&
         st.st_mtim.tv_sec == le_dnd_cache_mtime.tv_sec &&

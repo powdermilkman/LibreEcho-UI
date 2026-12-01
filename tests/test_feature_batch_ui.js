@@ -144,6 +144,7 @@ const recoveryPanel = vm.runInThisContext('recoveryPanel');
 
 function defaultRoute(path, method) {
     if (path === '/led') return LED;
+    if (path === '/dnd') return DND;
     if (path === '/buttons') return BUTTONS;
     if (path === '/audio') return AUDIO;
     if (path === '/baby-monitor') return { sources: [] };
@@ -177,6 +178,7 @@ const LED = {
     night: { enabled: false, active: false, start_minute: 1320, end_minute: 420 },
     profiles: {}
 };
+const DND = { enabled: true, until: 0, schedule: true, start_minute: 1320, end_minute: 420, ring: 'night_light', pulse: true, quiet_brightness: 12, indicator: true, announcements: false };
 const BUTTONS = { short_press: 'Start listening', long_press: 'Open pairing mode', hardware_mute: true, action: 'sound', action_sounds: '', action_brightness: 70, mute_brightness: 60, tones: true };
 const AUDIO = {
     volume: 40, notification_volume: 50, microphone_gain: 60, microphone_muted: false, startup_sound: true,
@@ -219,14 +221,15 @@ async function caseLedControls() {
     clearTimers();
     const html = content.innerHTML;
     has(html, 'Idle behaviour', 'LED page renders the idle-behaviour control');
-    has(html, 'Sleep light', 'LED page renders the sleep-light control');
+    has(html, 'Do not disturb', 'LED page renders the do-not-disturb panel');
+    check(!html.includes('Sleep light') && !html.includes('Night mode'), 'sleep light and night mode are part of do not disturb now');
     has(html, 'Output limiting', 'LED page renders the output-limiting diagnostics');
     has(html, 'Music visualiser', 'LED page renders the music diagnostics');
     has(html, 'kaleidoscope', 'music diagnostics show the reported effect');
     check(!html.includes('effective_brightness'), 'output diagnostics render values, not raw field names');
     has(html, 'Frame limited', 'output limiting labels the frame-limited verdict');
     check(/<option value="indicator" selected>/.test(html), 'idle mode renders the current value selected');
-    check(/<option value="pulse" selected>/.test(html), 'sleep mode renders the current value selected');
+    check(/<option value="night_light" selected>/.test(html), 'ring while quiet renders the current value selected');
 
     check(/<option value="10" selected>/.test(html), 'idle auto-off renders the stored time selected (#323)');
     has(html, 'Mute, setup and errors always show', 'idle auto-off states what is never suppressed');
@@ -237,23 +240,23 @@ async function caseLedControls() {
     clearTimers();
     checkEqual(JSON.stringify(lastBody('/led/idle', 'PUT')), JSON.stringify({ mode: 'always', auto_off_minutes: 30 }), 'saving idle behaviour PUTs the mode and auto-off time');
 
-    $app('#led-sleep-mode').value = 'solid';
-    $app('#led-sleep-brightness').value = '4';
-    $app('#led-sleep-period').value = '5000';
-    $app('#led-sleep-timer').value = '60';
-    $app('#led-sleep-restore').checked = true;
-    await $app('#save-led-sleep').onclick();
-    clearTimers();
-    checkEqual(JSON.stringify(lastBody('/led/sleep', 'PUT')),
-        JSON.stringify({ mode: 'solid', brightness: 4, period_ms: 5000, timer_minutes: 60, restore_on_boot: true }),
-        'saving the sleep light PUTs mode/brightness/period/timer/restore');
-
-    /* Out-of-range brightness is rejected client-side, not silently clamped. */
+    /* Do not disturb: only what changed is sent, so a hand-made change's hold is not restarted. */
     resetCalls();
-    $app('#led-sleep-brightness').value = '25';
-    await $app('#save-led-sleep').onclick();
+    checkEqual($app('#dnd-start').value, '22:00', 'the schedule start renders as HH:MM');
+    $app('#dnd-ring').value = 'off';
+    $app('#dnd-brightness').value = '5';
+    $app('#dnd-announcements').checked = true;
+    await $app('#save-dnd').onclick();
     clearTimers();
-    checkEqual(callsFor('/led/sleep', 'PUT').length, 0, 'an out-of-range sleep brightness is rejected without a request');
+    checkEqual(JSON.stringify(lastBody('/dnd', 'PUT')),
+        JSON.stringify({ ring: 'off', quiet_brightness: 5, announcements: true }),
+        'saving do not disturb PUTs only the changed settings');
+
+    resetCalls();
+    $app('#dnd-end').value = '';
+    await $app('#save-dnd').onclick();
+    clearTimers();
+    checkEqual(callsFor('/dnd', 'PUT').length, 0, 'an empty schedule time is rejected without a request');
 }
 
 async function caseActionButtonNoise() {
@@ -876,9 +879,9 @@ async function caseSaveControlsBindDirty() {
         await ledPage(); clearTimers();
         check(wired.some(w => w.button === '#save-led-idle' && w.ids.includes('#led-idle-mode')),
             'the idle-behaviour Save button is wired through bindDirty');
-        check(wired.some(w => w.button === '#save-led-sleep' &&
-            ['#led-sleep-mode', '#led-sleep-brightness', '#led-sleep-period', '#led-sleep-timer', '#led-sleep-restore'].every(id => w.ids.includes(id))),
-            'the sleep-light Save button is wired through bindDirty for all five controls');
+        check(wired.some(w => w.button === '#save-dnd' &&
+            ['#dnd-enabled', '#dnd-schedule', '#dnd-start', '#dnd-end', '#dnd-ring', '#dnd-pulse', '#dnd-brightness', '#dnd-indicator', '#dnd-announcements'].every(id => w.ids.includes(id))),
+            'the do-not-disturb Save button is wired through bindDirty for every control');
 
         resetDom(); resetCalls(); wired.length = 0;
         state.page = 'Network'; state.renderGeneration++;
