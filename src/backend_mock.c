@@ -47,7 +47,7 @@ static void mock_sync_led(struct mock_state*m){size_t i;for(i=0;i<LE_LED_PIXELS;
 /* The API owns the canonical configuration document. Mock controls may update
  * runtime state, but must never replace that document with a partial snapshot. */
 static int save(struct mock_state*m){(void)m;return 0;}
-static void defaults(struct mock_state*m,unsigned seed){static const char*ssids[]={"LibreNet-5G","LibreNet-IoT","Neighbourhood WiFi","Open Test Network"};static const char*secs[]={"wpa2","wpa2","wpa3","open"};size_t i;memset(m,0,sizeof(*m));m->rng=seed?seed:0x4c454348;m->next_timer_id=1;m->started=time(0);m->temp_base=47;m->wake_available=1;strcpy(m->power,"online");strcpy(m->device_name,"Kitchen LibreEcho");strcpy(m->net.hostname,"libreecho-dev");strcpy(m->net.state,"connected");strcpy(m->net.connectivity,"healthy");strcpy(m->net.recovery_stage,"none");strcpy(m->net.ssid,"LibreNet-5G");strcpy(m->net.ip,"198.51.100.42");strcpy(m->net.gateway,"198.51.100.1");strcpy(m->net.dns,"198.51.100.1");m->net.signal=82;m->net.gateway_reachable=1;m->net.liveness_failures=0;m->net.internet=1;m->net.dhcp=1;m->scan.count=4;for(i=0;i<m->scan.count;i++){strcpy(m->scan.networks[i].ssid,ssids[i]);strcpy(m->scan.networks[i].security,secs[i]);m->scan.networks[i].signal=88-(int)i*17;}m->audio.volume=64;m->audio.microphone_gain=70;m->audio.notification_volume=55;m->audio.startup_sound=1;m->audio.amplifier_on=1;m->audio.output_available=1;m->audio.noise_remaining_seconds=-1;strcpy(m->audio.noise_colour,"white");strcpy(m->audio.tts_voice,"southern-female");m->audio.volume_leveling=0;m->led.current=(struct le_led_profile){72,216,118,72,50};m->led.boot=m->led.current;m->led.listening=(struct le_led_profile){72,185,255,80,50};m->led.thinking=(struct le_led_profile){168,115,239,80,70};m->led.error=(struct le_led_profile){239,80,80,90,40};m->led.dnd=(struct le_led_profile){190,35,35,45,20};m->led.night=(struct le_led_profile){255,40,0,12,50};m->led.night_enabled=0;m->led.night_start_minute=22*60;m->led.night_end_minute=7*60;m->led.visualizer_enabled=1;strcpy(m->wake.wake_word,"LibreEcho");strcpy(m->wake.model_status,"ready");m->wake.enabled=1;m->wake.health_available=1;m->wake.model_loaded=1;m->wake.capture_active=1;m->wake.inference_active=1;m->wake.processed_frames=1;m->wake.sensitivity=68;m->wake.cooldown_ms=1500;m->wake.cpu_cost=8;m->wake.memory_cost_mb=34;m->bluetooth.available=1;m->bluetooth.classic=1;m->bluetooth.le=1;m->bluetooth.ssp=1;m->bluetooth.secure_connection=1;m->bluetooth.connectable=1;m->bluetooth.bondable=1;strcpy(m->bluetooth.state,"off");strcpy(m->bluetooth.transport,"mock");strcpy(m->bluetooth.hci,"none");strcpy(m->bluetooth.local_name,"Kitchen LibreEcho");strcpy(m->bluetooth.profile_state,"pairing-only");strcpy(m->bluetooth.profile_error,"No userspace Bluetooth profile service is registered");strcpy(m->playback.state,"playing");strcpy(m->playback.source,"airplay2");m->playback.media_active=1;m->playback.metadata_available=1;strcpy(m->playback.title,"Open Source Radio");strcpy(m->playback.artist,"LibreEcho");strcpy(m->playback.album,"Development Sessions");
+static void defaults(struct mock_state*m,unsigned seed){static const char*ssids[]={"LibreNet-5G","LibreNet-IoT","Neighbourhood WiFi","Open Test Network"};static const char*secs[]={"wpa2","wpa2","wpa3","open"};size_t i;memset(m,0,sizeof(*m));m->rng=seed?seed:0x4c454348;m->next_timer_id=1;m->started=time(0);m->temp_base=47;m->wake_available=1;strcpy(m->power,"online");strcpy(m->device_name,"Kitchen LibreEcho");strcpy(m->net.hostname,"libreecho-dev");strcpy(m->net.state,"connected");strcpy(m->net.connectivity,"healthy");strcpy(m->net.recovery_stage,"none");strcpy(m->net.ssid,"LibreNet-5G");strcpy(m->net.ip,"198.51.100.42");strcpy(m->net.gateway,"198.51.100.1");strcpy(m->net.dns,"198.51.100.1");m->net.signal=82;m->net.gateway_reachable=1;m->net.liveness_failures=0;m->net.internet=1;m->net.dhcp=1;m->scan.count=4;for(i=0;i<m->scan.count;i++){strcpy(m->scan.networks[i].ssid,ssids[i]);strcpy(m->scan.networks[i].security,secs[i]);m->scan.networks[i].signal=88-(int)i*17;}m->audio.volume=64;m->audio.microphone_gain=70;m->audio.notification_volume=55;m->audio.startup_sound=1;m->audio.amplifier_on=1;m->audio.output_available=1;strcpy(m->audio.tts_voice,"southern-female");m->audio.volume_leveling=0;m->led.current=(struct le_led_profile){72,216,118,72,50};m->led.boot=m->led.current;m->led.listening=(struct le_led_profile){72,185,255,80,50};m->led.thinking=(struct le_led_profile){168,115,239,80,70};m->led.error=(struct le_led_profile){239,80,80,90,40};m->led.dnd=(struct le_led_profile){190,35,35,45,20};m->led.night=(struct le_led_profile){255,40,0,12,50};m->led.night_enabled=0;m->led.night_start_minute=22*60;m->led.night_end_minute=7*60;m->led.visualizer_enabled=1;strcpy(m->wake.wake_word,"LibreEcho");strcpy(m->wake.model_status,"ready");m->wake.enabled=1;m->wake.health_available=1;m->wake.model_loaded=1;m->wake.capture_active=1;m->wake.inference_active=1;m->wake.processed_frames=1;m->wake.sensitivity=68;m->wake.cooldown_ms=1500;m->wake.cpu_cost=8;m->wake.memory_cost_mb=34;m->bluetooth.available=1;m->bluetooth.classic=1;m->bluetooth.le=1;m->bluetooth.ssp=1;m->bluetooth.secure_connection=1;m->bluetooth.connectable=1;m->bluetooth.bondable=1;strcpy(m->bluetooth.state,"off");strcpy(m->bluetooth.transport,"mock");strcpy(m->bluetooth.hci,"none");strcpy(m->bluetooth.local_name,"Kitchen LibreEcho");strcpy(m->bluetooth.profile_state,"pairing-only");strcpy(m->bluetooth.profile_error,"No userspace Bluetooth profile service is registered");strcpy(m->playback.state,"playing");strcpy(m->playback.source,"airplay2");m->playback.media_active=1;m->playback.metadata_available=1;strcpy(m->playback.title,"Open Source Radio");strcpy(m->playback.artist,"LibreEcho");strcpy(m->playback.album,"Development Sessions");
 /* Portable idle/sleep lighting, the output stage and recovery status. The mock
    tracks fields and the sleep timer deterministically; it never claims a live
    hardware capability, so output.frame_load is a fixed model value and the
@@ -66,8 +66,7 @@ m->led.sleep_light.period_ms=6000;
 m->led.output.effective_brightness=m->led.current.brightness;
 m->led.output.frame_load=200;m->led.output.max_load=1000;
 strcpy(m->led.music.grammar,"none");strcpy(m->led.music.effect,"none");
-strcpy(m->audio.noise_source,"white");strcpy(m->audio.noise_bed,"none");
-m->audio.noise_tempo=60;m->audio.noise_fade_seconds=30;}
+}
 static void load_profile(struct mock_state*m,const char*p,unsigned cli_seed){char j[16384],*at;int v;size_t count=0;if(!p||config_read(p,j,sizeof(j))<0||!json_valid_object(j,strlen(j)))return;if(json_get_int(j,"temperature_c",&v)>0&&v>=0&&v<=120)m->temp_base=v;if(!cli_seed&&json_get_int(j,"seed",&v)>0)m->rng=(unsigned)v;at=j;while(count<LE_MAX_WIFI&&(at=strstr(at,"\"ssid\""))){char object[512],*end=strchr(at,'}');size_t n;if(!end)break;n=(size_t)(end-at+1);if(n>=sizeof(object)){at=end+1;continue;}memcpy(object,at,n);object[n]=0;if(json_get_string(object,"ssid",m->scan.networks[count].ssid,sizeof(m->scan.networks[count].ssid))>0){if(json_get_string(object,"security",m->scan.networks[count].security,sizeof(m->scan.networks[count].security))<1)strcpy(m->scan.networks[count].security,"wpa2");if(json_get_int(object,"signal",&v)<1)v=60;m->scan.networks[count].signal=v<0?0:v>100?100:v;count++;}at=end+1;}if(count)m->scan.count=count;}
 /* The owner equaliser and boost as saved in the web configuration (the
    export keys eq_preset, eq_bass..eq_treble and boost_db); anything that
@@ -154,17 +153,6 @@ static int night_mock(struct le_backend *b, int enabled, int start, int end)
     return LE_OK;
 }
 
-static int noise_start_mock(struct le_backend*b,const char*colour,int level,int minutes){
- if(!colour||(strcmp(colour,"white")&&strcmp(colour,"pink")&&strcmp(colour,"brown")))return LE_INVALID;
- if(level<1||level>100||minutes<0||minutes>600)return LE_INVALID;
- M(b)->audio.noise_active=1;M(b)->audio.noise_level=level;
- strcpy(M(b)->audio.noise_colour,colour);
- M(b)->audio.noise_remaining_seconds=minutes?(long)minutes*60:-1;
- return LE_OK;}
-static int noise_stop_mock(struct le_backend*b){
- M(b)->audio.noise_active=0;M(b)->audio.noise_level=0;
- M(b)->audio.noise_remaining_seconds=-1;strcpy(M(b)->audio.noise_colour,"white");
- return LE_OK;}
 static int simulate_audio_mock(struct le_backend*b,const char*text){
  (void)b; if(!text||!text[0])return LE_INVALID; return LE_OK;}
 static char mock_radio_url[512]; static int mock_radio_playing_flag;
@@ -192,36 +180,6 @@ static int radio_playing_mock(struct le_backend*b,struct le_radio_status*o){(voi
  /* Capability is a dev-controlled flag: the shipped mock advertises no Opus
     decoder, so a missing capability must read as false. */
  o->opus=mock_radio_opus_flag;
- return LE_OK;}
-static int noise_start_ex_mock(struct le_backend*b,const struct le_noise_request*r){
- struct mock_state*m=M(b);
- if(!r)return LE_INVALID;
- if(r->source[0]&&strcmp(r->source,"white")&&strcmp(r->source,"pink")&&
-    strcmp(r->source,"brown")&&strcmp(r->source,"heartbeat"))return LE_INVALID;
- if(r->bed[0]&&strcmp(r->bed,"none")&&strcmp(r->bed,"pink")&&
-    strcmp(r->bed,"brown"))return LE_INVALID;
- if(r->level>=0&&(r->level<1||r->level>100))return LE_INVALID;
- if(r->minutes>600)return LE_INVALID;
- if(r->tempo>=0&&(r->tempo<40||r->tempo>100))return LE_INVALID;
- if(r->fade_seconds>600)return LE_INVALID;
- if(r->source[0])strcpy(m->audio.noise_source,r->source);
- if(r->bed[0])strcpy(m->audio.noise_bed,r->bed);
- if(r->tempo>=0)m->audio.noise_tempo=r->tempo;
- if(r->fade_seconds>=0)m->audio.noise_fade_seconds=r->fade_seconds;
- if(r->level>=0)m->audio.noise_level=r->level;
- m->audio.noise_active=1;
- /* noise_colour is only the legacy white/pink/brown alias; the additive
-    generator selection is carried by noise_source. A source such as
-    "heartbeat" is ten bytes and cannot be copied into the eight-byte alias
-    (that overflowed it and aborted the daemon), so map it onto the colour it
-    has always reported as: pink/brown keep their own alias, everything else
-    reads as white. The literals are copied, never the source, so the alias
-    can never be overrun. */
- if(!strcmp(m->audio.noise_source,"pink"))strcpy(m->audio.noise_colour,"pink");
- else if(!strcmp(m->audio.noise_source,"brown"))strcpy(m->audio.noise_colour,"brown");
- else strcpy(m->audio.noise_colour,"white");
- if(r->minutes>=0)
-  m->audio.noise_remaining_seconds=r->minutes?(long)r->minutes*60:-1;
  return LE_OK;}
 static int led_idle_mode_mock(struct le_backend*b,const char*mode,int auto_off){
  struct mock_state*m=M(b);
@@ -296,13 +254,13 @@ static int timer_dismiss_mock(struct le_backend*b,int*stopped){struct mock_state
 static int owner_eq_mock(struct le_backend*b,const char*preset,const int*h){if(fail(M(b),"owner-eq"))return LE_IO;memcpy(M(b)->audio.eq_halves,h,sizeof(M(b)->audio.eq_halves));snprintf(M(b)->audio.eq_preset,sizeof(M(b)->audio.eq_preset),"%s",preset);return save(M(b));}
 static int speaker_boost_mock(struct le_backend*b,int db){if(fail(M(b),"speaker-boost"))return LE_IO;M(b)->audio.boost_db=db;return save(M(b));}
 static int do_not_disturb_mock(struct le_backend*b,int enabled){(void)b;(void)enabled;return LE_OK;}
-static const struct le_backend_ops ops={destroy,status,device,audio,volume,gain,mute,tone,tts_voice,0,0,noise_start_mock,noise_stop_mock,simulate_audio_mock,radio_play_mock,radio_stop_mock,radio_playing_mock,led,colour,brightness,visualizer_enabled,boot_led,led_profile,night_mock,led_test,network,scan,connect_wifi,disconnect_wifi,hostname,wake,wake_set,sensitivity,wake_test,bluetooth,bluetooth_set,bluetooth_scan_mock,bluetooth_pair_mock,bluetooth_unpair_mock,bluetooth_disconnect_mock,bluetooth_pairing_response_mock,bluetooth_discoverable_mock,bluetooth_connectable_mock,bluetooth_pairing_mode_mock,airplay,airplay_set,playback,reboot,shutdown,reset,tick,control,
+static const struct le_backend_ops ops={destroy,status,device,audio,volume,gain,mute,tone,tts_voice,0,0,simulate_audio_mock,radio_play_mock,radio_stop_mock,radio_playing_mock,led,colour,brightness,visualizer_enabled,boot_led,led_profile,night_mock,led_test,network,scan,connect_wifi,disconnect_wifi,hostname,wake,wake_set,sensitivity,wake_test,bluetooth,bluetooth_set,bluetooth_scan_mock,bluetooth_pair_mock,bluetooth_unpair_mock,bluetooth_disconnect_mock,bluetooth_pairing_response_mock,bluetooth_discoverable_mock,bluetooth_connectable_mock,bluetooth_pairing_mode_mock,airplay,airplay_set,playback,reboot,shutdown,reset,tick,control,
  /* light: the mock has no sensor; the dispatcher reports unsupported. */
  0,
  /* sound_sample: the mock has no speaker; preview reports unsupported. */
  0,
  timers_mock, timer_add_mock, timer_cancel_mock, timer_dismiss_mock, timer_add_alarm_mock,
- noise_start_ex_mock, led_idle_mode_mock, led_sleep_mock,
+ led_idle_mode_mock, led_sleep_mock,
  recovery_configure_mock, recovery_prepare_mock, recovery_stop_mock,
  /* network_portal: the mock never stalls; the dispatcher falls back to the
  normal network op. */

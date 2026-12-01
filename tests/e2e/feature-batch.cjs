@@ -14,7 +14,6 @@
  * Covered here:
  *   - the page's real script list actually loads and executes (not a shim);
  *   - LED idle/sleep controls save, across the initial load and re-renders;
- *   - nursery sounds source/bed/tempo/fade/timer;
  *   - the USB .opus Play button appears only when the image advertises the
  *     decoder, from the real listing DOM;
  *   - the removed recent-voice history is neither rendered nor requested;
@@ -212,60 +211,6 @@ async function caseLedSave(browser) {
   check(await page.evaluate(() => typeof document.querySelector('#save-led-idle').onclick === 'function' &&
     typeof document.querySelector('#save-led-sleep').onclick === 'function'),
     'both Save handlers are bound after a full page reload');
-  await context.close();
-}
-
-/* --------------------------------------------------------- case: nursery sounds */
-
-async function caseNurserySounds(browser) {
-  const context = await browser.newContext();
-  const page = await context.newPage();
-  const requests = recordRequests(page);
-  /* Issue LibreEcho-Platform#253: sleep sounds live on the Nursery page, not Audio, and the old
-     /baby-monitor address still lands there. */
-  await page.goto(`${baseURL}/audio`);
-  await waitForPage(page, 'Audio');
-  checkEqual(await page.locator('#noise-colour').count(), 0, 'Audio page no longer carries the sleep-sounds panel');
-  await page.goto(`${baseURL}/baby-monitor`);
-  await waitForPage(page, 'Nursery');
-  check(new URL(page.url()).pathname === '/nursery', 'the old /baby-monitor address is rewritten to /nursery');
-
-  check(await page.locator('#noise-colour').count() === 1, 'Nursery page renders the sleep-sounds panel');
-  check(await page.locator('#noise-tempo').isHidden(), 'heart rate is hidden until Heartbeat is chosen');
-  check((await page.locator('#noise-tempo').getAttribute('min')) === '40' &&
-    (await page.locator('#noise-tempo').getAttribute('max')) === '100', 'tempo is bounded 40-100 bpm');
-
-  await page.selectOption('#noise-colour', 'heartbeat');
-  await page.selectOption('#noise-bed', 'brown');
-  await page.fill('#noise-tempo', '72');
-  await page.fill('#noise-level', '30');
-  await page.fill('#noise-fade', '120');
-  await page.selectOption('#noise-minutes', '60');
-  const startDisabled = await page.evaluate(() => document.querySelector('#noise-start').disabled);
-  check(!startDisabled, 'the nursery-sounds Start control is clickable');
-  await page.click('#noise-start');
-  await page.waitForResponse(r => r.url().includes('/api/v1/audio/noise') && r.request().method() === 'POST', { timeout: 5000 });
-  checkEqual(lastBody(requests, '/audio/noise', 'POST'),
-    JSON.stringify({ colour: 'heartbeat', source: 'heartbeat', bed: 'brown', level: 30, minutes: 60, fade_seconds: 120, tempo: 72 }),
-    'starting a heartbeat POSTs source/bed/tempo/fade/timer/level');
-
-  const audio = await (await context.request.get(serverGet('/api/v1/audio'))).json();
-  check(audio.data.noise && audio.data.noise.source === 'heartbeat' && audio.data.noise.bed === 'brown' &&
-    audio.data.noise.tempo === 72 && audio.data.noise.fade_seconds === 120,
-    'the device reflects the nursery source/bed/tempo/fade');
-
-  /* A fade longer than the timer is refused before any request leaves. */
-  const before = calls(requests, '/audio/noise', 'POST').length;
-  await page.selectOption('#noise-minutes', '15');
-  await page.fill('#noise-fade', '3000');
-  await page.evaluate(() => document.querySelector('#noise-start').click());
-  await page.waitForTimeout(250);
-  checkEqual(calls(requests, '/audio/noise', 'POST').length, before, 'a fade longer than the timer is rejected client-side');
-
-  /* Stop uses the same panel and issues a DELETE. */
-  await page.evaluate(() => document.querySelector('#noise-stop').click());
-  await page.waitForResponse(r => r.url().includes('/api/v1/audio/noise') && r.request().method() === 'DELETE', { timeout: 5000 });
-  checkEqual(calls(requests, '/audio/noise', 'DELETE').length, 1, 'Stop DELETEs the nursery-sounds endpoint');
   await context.close();
 }
 
@@ -500,10 +445,6 @@ async function main() {
     ['recovery settings save is usable', caseRecoverySave],
     ['login-only setup never reopens bootstrap', caseLoginOnlySetup],
     ['recovery expired session returns to sign-in', caseRecoveryExpiredSession],
-    /* Nursery sounds runs last: its POST /audio/noise currently aborts the mock
-       daemon (server-side buffer overflow owned by the server change), which
-       would otherwise knock the server out from under the cases above. */
-    ['nursery sounds source/fade/tempo', caseNurserySounds],
   ];
   for (const [name, run] of cases) {
     console.log('case: ' + name);

@@ -1344,21 +1344,6 @@ static int audio(struct le_backend *b, struct le_audio_state *o)
     if (json_get_bool(response, "startup_sound", &v) > 0) { o->startup_sound = v; found = 1; }
     if (json_get_bool(response, "amplifier_on", &v) > 0) { o->amplifier_on = v; found = 1; }
     if (json_get_bool(response, "output_available", &v) > 0) { o->output_available = v; found = 1; }
-    strcpy(o->noise_colour, "white");
-    o->noise_remaining_seconds = -1;
-    if (json_get_bool(response, "noise_active", &v) > 0) { o->noise_active = v; found = 1; }
-    if (json_get_int(response, "noise_level", &v) > 0) o->noise_level = v;
-    if (json_get_int(response, "noise_remaining_seconds", &v) > 0) o->noise_remaining_seconds = v;
-    (void)json_get_string(response, "noise_colour", o->noise_colour, sizeof(o->noise_colour));
-    if (json_get_string(response, "noise_source", o->noise_source,
-                        sizeof(o->noise_source)) < 1)
-        copy_string(o->noise_source, sizeof(o->noise_source),
-                    o->noise_colour[0] ? o->noise_colour : "white");
-    if (json_get_string(response, "noise_bed", o->noise_bed,
-                        sizeof(o->noise_bed)) < 1)
-        strcpy(o->noise_bed, "none");
-    (void)json_get_int(response, "noise_tempo", &o->noise_tempo);
-    (void)json_get_int(response, "noise_fade_seconds", &o->noise_fade_seconds);
     {
         const char *path = getenv("LE_TTS_VOICE_FILE");
         FILE *voice_file;
@@ -2059,29 +2044,6 @@ static int radio_playing(struct le_backend *b, struct le_radio_status *o)
     if (json_get_bool(response, "opus", &v) > 0)
         o->opus = v;
     return LE_OK;
-}
-
-static int noise_start(struct le_backend *b, const char *colour, int level,
-                       int minutes)
-{
-    char args[128];
-
-    (void)b;
-    if (!colour || (strcmp(colour, "white") && strcmp(colour, "pink") &&
-                    strcmp(colour, "brown")))
-        return LE_INVALID;
-    if (level < 1 || level > 100 || minutes < 0 || minutes > 600)
-        return LE_INVALID;
-    snprintf(args, sizeof(args),
-             "{\"colour\":\"%s\",\"level\":%d,\"minutes\":%d}",
-             colour, level, minutes);
-    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "noise_start", args);
-}
-
-static int noise_stop(struct le_backend *b)
-{
-    (void)b;
-    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "noise_stop", NULL);
 }
 
 static int sensitivity(struct le_backend *b, int value)
@@ -3326,7 +3288,7 @@ static void destroy(struct le_backend *b)
 }
 
 /*
- * Extended noise. Only the fields the caller actually supplied are put on the
+ * Sleep light. Only the fields the caller actually supplied are put on the
  * wire: a negative number or an empty string means "not supplied", so the
  * daemon keeps its current value instead of being forced to a default. The
  * same discipline applies to sleep_light below.
@@ -3344,33 +3306,6 @@ static void destroy(struct le_backend *b)
             return LE_IO;                                                      \
         used += (size_t)n;                                                     \
     } while (0)
-
-static int noise_start_ex(struct le_backend *b, const struct le_noise_request *r)
-{
-    char args[320];
-    size_t used = 0;
-    int first = 1, n;
-
-    (void)b;
-    if (!r)
-        return LE_INVALID;
-    args[used++] = '{';
-    if (r->source[0])
-        LE_JSON_FIELD("\"source\":\"%s\"", r->source);
-    if (r->bed[0])
-        LE_JSON_FIELD("\"bed\":\"%s\"", r->bed);
-    if (r->level >= 0)
-        LE_JSON_FIELD("\"level\":%d", r->level);
-    if (r->minutes >= 0)
-        LE_JSON_FIELD("\"minutes\":%d", r->minutes);
-    if (r->tempo >= 0)
-        LE_JSON_FIELD("\"tempo\":%d", r->tempo);
-    if (r->fade_seconds >= 0)
-        LE_JSON_FIELD("\"fade_seconds\":%d", r->fade_seconds);
-    args[used++] = '}';
-    args[used] = '\0';
-    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "noise_start", args);
-}
 
 static int led_idle_mode(struct le_backend *b, const char *mode, int auto_off)
 {
@@ -3518,7 +3453,7 @@ static int speaker_boost(struct le_backend *b, int db)
 static const struct le_backend_ops ops = {
     destroy, status, device,
     audio, volume, gain, mute, tone, tts_voice, announce, stop_speech,
-    noise_start, noise_stop, simulate_audio, radio_play, radio_stop, radio_playing,
+    simulate_audio, radio_play, radio_stop, radio_playing,
     led, colour, brightness, visualizer_enabled, boot_led, led_profile, night,
     led_test,
     network, scan, connect_wifi, disconnect_wifi, hostname,
@@ -3531,7 +3466,7 @@ static const struct le_backend_ops ops = {
     light,
     sound_sample,
     timers, timer_add, timer_cancel, timer_dismiss, timer_add_alarm,
-    noise_start_ex, led_idle_mode, led_sleep,
+    led_idle_mode, led_sleep,
     recovery_configure, recovery_prepare, recovery_stop,
     network_portal,
     linux_reboot_bootloader,

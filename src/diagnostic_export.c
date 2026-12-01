@@ -575,10 +575,9 @@ void diagnostics_export_json(struct api_context *c, struct api_response *r)
     if (audio_rc)
         append_unavailable(&w, "audio");
     else
-        (void)diag_append(&w, "\"audio\":{\"available\":true,\"output_available\":%s,\"amplifier_on\":%s,\"microphone_muted\":%s,\"volume\":%d,\"microphone_gain\":%d,\"noise_active\":%s},",
+        (void)diag_append(&w, "\"audio\":{\"available\":true,\"output_available\":%s,\"amplifier_on\":%s,\"microphone_muted\":%s,\"volume\":%d,\"microphone_gain\":%d},",
                           json_bool(audio.output_available), json_bool(audio.amplifier_on),
-                          json_bool(audio.muted), audio.volume, audio.microphone_gain,
-                          json_bool(audio.noise_active));
+                          json_bool(audio.muted), audio.volume, audio.microphone_gain);
     if (wake_rc)
         append_unavailable(&w, "wake_word");
     else {

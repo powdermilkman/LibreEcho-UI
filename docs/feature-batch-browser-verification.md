@@ -27,7 +27,6 @@ With no browser installed the launcher falls back: bundled Chromium → `channel
 - the real script list loads and executes (`ledPage`, `voiceHistoryPanel`, `recoveryPanel` defined);
 - LED idle/sleep save, including the enabled-on-edit transition, a real click, the restore
   toggle, an SPA re-render and a full reload re-binding the handlers;
-- nursery sounds source/bed/tempo/fade/timer and client-side fade-vs-timer rejection;
 - USB `.opus` Play gating on the advertised decoder capability;
 - recent voice list/detail/clear, newest-first 10-row cap, escaping and the stale-detail guard;
 - owner-prepared recovery password: shown once, escaped, never persisted, device sends
@@ -72,12 +71,3 @@ Narrow regressions were added to `tests/test_feature_batch_ui.js`: the LED/recov
 are asserted to be wired through `bindDirty`, and `recoveryPanel()` is asserted to mark only
 `recovery-ap` active (client/armed/stopped/stopping/unavailable/handover are not). Both fail on
 the pre-fix source and pass on the fix.
-
-## Server-side note
-
-An earlier run of this suite aborted the mock daemon with a glibc buffer-overflow on
-`POST /api/v1/audio/noise` (confirmed independently with curl: empty reply, process terminated),
-which knocked the server out from under the later cases. That is the server change's domain; a
-rebuilt daemon now serves the same request without aborting and the full suite passes. The
-nursery sounds case is kept last in the case list so a future server regression there cannot mask
-the other cases.

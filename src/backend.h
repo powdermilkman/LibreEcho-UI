@@ -21,13 +21,6 @@ struct le_system_status { double uptime; int cpu, memory, storage, temperature; 
    field differently can be identified from the API rather than guessed at. */
 struct le_device_info { char name[LE_TEXT], hostname[LE_TEXT], model[LE_TEXT], serial[LE_TEXT], os_version[32], kernel[64], hardware_revision[32], backend[16], factory_mac[24], mac_source[32]; };
 struct le_audio_state { int volume, microphone_gain, notification_volume, muted, startup_sound, amplifier_on, output_available; char tts_voice[32];
- /* Sleep-noise generator. noise_remaining_seconds is -1 when it is
-    running untimed, otherwise the seconds left on the sleep timer. */
- int noise_active, noise_level; long noise_remaining_seconds; char noise_colour[8];
- /* Additive sleep-source fields. noise_source is the selected generator
-    (white/pink/brown/heartbeat); noise_colour remains its legacy alias. These
-    are display state only and never touch the master volume. */
- char noise_source[16], noise_bed[8]; int noise_tempo, noise_fade_seconds;
  /* Music volume leveling (audio engine AVL); 1 = on, the stock default. */
  int volume_leveling;
  /* Separate assistant-reply volume (#409). reply_volume_custom 0: replies
@@ -58,13 +51,6 @@ struct le_led_music {
     char grammar[24], effect[24];
     int active;
     unsigned session;
-};
-/* A sleep/nursery noise request. An empty source/bed and a negative numeric
-   field are omitted from the adapter call, so the daemon keeps its current
-   value rather than being forced to a default. */
-struct le_noise_request {
-    char source[16], bed[8];
-    int level, minutes, tempo, fade_seconds;
 };
 /* A sleep-light update. `mode` is mandatory; a negative numeric field means
    "not supplied", which is distinct from a supplied-but-invalid value. */
@@ -200,8 +186,7 @@ void le_backend_destroy(struct le_backend *b);
 const char *le_backend_mode(struct le_backend *b);
 const char *le_result_code(int rc);
 int le_get_system_status(struct le_backend*,struct le_system_status*); int le_get_device_info(struct le_backend*,struct le_device_info*);
-int le_get_audio_state(struct le_backend*,struct le_audio_state*); int le_set_volume(struct le_backend*,int); int le_set_microphone_gain(struct le_backend*,int); int le_set_microphone_muted(struct le_backend*,int); int le_play_test_tone(struct le_backend*); int le_set_tts_voice(struct le_backend*,const char*); int le_set_volume_leveling(struct le_backend*,int); int le_set_reply_volume(struct le_backend*,int,int); int le_set_microphone_mix(struct le_backend*,const char*); int le_set_microphone_lane(struct le_backend*,int); int le_announce(struct le_backend*,const char*); int le_stop_speech(struct le_backend*); int le_start_noise(struct le_backend*,const char*,int,int); int le_stop_noise(struct le_backend*); int le_simulate_audio(struct le_backend*,const char*); int le_radio_play(struct le_backend*,const char*); int le_radio_stop(struct le_backend*); int le_radio_playing(struct le_backend*,struct le_radio_status*); int le_set_do_not_disturb(struct le_backend*,int);
-int le_start_noise_ex(struct le_backend*,const struct le_noise_request*);
+int le_get_audio_state(struct le_backend*,struct le_audio_state*); int le_set_volume(struct le_backend*,int); int le_set_microphone_gain(struct le_backend*,int); int le_set_microphone_muted(struct le_backend*,int); int le_play_test_tone(struct le_backend*); int le_set_tts_voice(struct le_backend*,const char*); int le_set_volume_leveling(struct le_backend*,int); int le_set_reply_volume(struct le_backend*,int,int); int le_set_microphone_mix(struct le_backend*,const char*); int le_set_microphone_lane(struct le_backend*,int); int le_announce(struct le_backend*,const char*); int le_stop_speech(struct le_backend*); int le_simulate_audio(struct le_backend*,const char*); int le_radio_play(struct le_backend*,const char*); int le_radio_stop(struct le_backend*); int le_radio_playing(struct le_backend*,struct le_radio_status*); int le_set_do_not_disturb(struct le_backend*,int);
 /* Owner equaliser: preset is a canonical name from owner_eq.h ("custom"
    included), halves the four band gains; LE_INVALID outside the rules. */
 int le_set_owner_eq(struct le_backend*,const char*preset,const int halves[4]); int le_set_speaker_boost(struct le_backend*,int db);

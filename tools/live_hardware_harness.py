@@ -54,7 +54,9 @@ DESTRUCTIVE_PATHS = {
     "/api/v1/system/shutdown",
     "/api/v1/system/factory-reset",
 }
-CAPTURE_PATHS = {"/api/v1/baby-monitor/stream"}
+# No route streams the microphone to an HTTP client any more; the capture gate
+# stays so a future one cannot be read without --capture.
+CAPTURE_PATHS: set[str] = set()
 CAPTURE_QUERY = "?source=0%3A24&channel=0"
 STATIC_PATHS = ["/", "/swagger.html", "/assets/favicon.svg", "/assets/mark.svg"]
 

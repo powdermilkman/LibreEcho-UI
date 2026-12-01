@@ -326,17 +326,6 @@ Returns the unit's unified playback state. `state` is one of `idle`, `playing`,
 identifies the active integration when known. Track metadata is nullable
 because not every sender or future integration supplies it.
 
-When audiod reports an active sleep generator and playback has no named
-integration or real media metadata, `source` is `noise` and `metadata.title`
-is `White Noise`, `Pink Noise`, `Brown Noise`, or `Heartbeat`, taken from the
-active `noise.source` (`noise.colour` for legacy daemons). These are generator
-labels, not sender track metadata. Stopped/expired generators and unavailable
-or unknown noise state do not supply labels. Radio and named integrations,
-real media metadata, and priority audio retain their existing presentation.
-The label is rebuilt from live state on every request, including colour/source
-changes; no noise title is cached. Sleep audio still uses the Audio page's Stop
-control, not `/playback/transport`; all transport flags are false for noise.
-
 ```json
 {
   "ok": true,
@@ -662,8 +651,8 @@ times a second. No audio is returned.
 
 micd refreshes the snapshot every 8 ms hop while a beamformed stream is
 running; the wake word service keeps one open. Angles are degrees clockwise
-from the front (the volume-down side) viewed from above, the same frame as
-`calibration.geometry` in `GET /api/v1/baby-monitor`.
+from the front (the volume-down side) viewed from above, the frame the
+microphone array geometry is defined in.
 
 ```json
 {
@@ -705,22 +694,6 @@ from the front (the volume-down side) viewed from above, the same frame as
   with `"simulated": true`.
 
 `503` when micd is not running or its beam state cannot be read.
-
-### Baby Monitor
-
-The web UI shows this on the **Nursery** page (renamed from Baby Monitor in
-0.14.1, with the old `/baby-monitor` page address redirecting), alongside the
-sleep sounds from `POST /api/v1/audio/noise`. The API paths are unchanged.
-
-#### GET /api/v1/baby-monitor/stream
-
-Streams selected microphone PCM for local browser playback. The response is
-HTTP/1.1 chunked and intentionally has no `Content-Length` because it is live.
-The shared wake-word lane is returned as `audio/L16; rate=16000; channels=1`;
-the raw fallback is `audio/L24; rate=16000; channels=9`. Both responses include
-the `X-LibreEcho-Audio` format contract, `Cache-Control: no-store`, and
-`Accept-Ranges: none`. Authentication is applied when enabled, and the stream
-is aborted when the browser closes the connection.
 
 ### Timers and alarms
 
@@ -1060,30 +1033,6 @@ Only `http://` or `https://` addresses (optional port and path, at most 199
 bytes, no spaces, quotes or markup characters) are accepted; anything else
 returns HTTP 400 and leaves the saved address unchanged. Saving the address
 does not restart the voice pipeline.
-
-#### POST /api/v1/audio/noise
-
-Starts the built-in sleep-noise generator. `colour` is `white`, `pink` or
-`brown`; `level` is 1-100; `minutes` is a sleep timer, 0 to play until stopped.
-Synthesis is on-device, so it keeps playing with no network.
-
-0.14 also accepts the additive `source` (`white|pink|brown|heartbeat`, supersedes
-`colour`), `bed` (`none|pink|brown`), `tempo` (40..100) and `fade_seconds`
-(0..600, must not exceed a positive `minutes` timer) fields; a duplicated,
-malformed or out-of-range field is `400`. `GET /api/v1/audio` reports the same
-fields under `noise`.
-
-```json
-{ "colour": "brown", "level": 40, "minutes": 30 }
-```
-
-The generator is reported by `GET /api/v1/audio` under `noise`, where
-`remaining_seconds` is -1 when running untimed. A timed generator stops on its
-own and the state clears without a further request.
-
-#### DELETE /api/v1/audio/noise
-
-Stops the generator.
 
 #### POST /api/v1/audio/simulate
 
@@ -2632,23 +2581,18 @@ Update any supported button setting. The request is persisted after every
 successful update. `tones` controls the short rising/falling press cues;
 `action` controls the separate action-button behavior, and `action_brightness`
 and `mute_brightness` are LED-ring brightness values from 0 to 100. `action`
-is one of `sound`, `noise`, `listen`, `playpause` or `disabled`:
+is one of `sound`, `listen`, `playpause` or `disabled`:
 
 - `sound` plays the next sound in `action_sounds`.
-- `noise` makes the action button a sleep-sound switch: a press while no sleep
-  sound is playing starts white noise with no timer (level 40), and a press
-  while any sleep sound is playing stops it.
 - `listen` starts a voice request as if the wake word had been heard
   (push-to-talk), in whichever voice mode is active: on-device, Home Assistant
   or a live session. `libreecho-waked` publishes the same `wake_detected` event
   a detection does, with `model` set to `button`, and lights the listening
   ring. While the microphone is muted the press is refused with a low tone and
   a ring flash, since the request could not hear anything.
-- `playpause` pauses internet radio and resumes it on the next press. A sleep
-  sound has no pause, so it is stopped and the next press starts it again with
-  the same source, bed and level (without its timer). AirPlay and Bluetooth are
-  controlled from the phone; with only those playing, or nothing at all, the
-  press is refused with a low tone and a ring flash.
+- `playpause` pauses internet radio and resumes it on the next press.
+  Bluetooth is controlled from the phone; with only that playing, or nothing
+  at all, the press is refused with a low tone and a ring flash.
 - `disabled` does nothing.
 
 `action_long` is what holding the action button does: `same` (the default) or
@@ -3267,242 +3211,11 @@ recovery routes included) bypasses the management auth/CSRF gate.
   value; a malformed, out-of-range or duplicated field is `400`. Returns the
   extended LED state.
 
-### Audio / sleep noise
-- `POST /api/v1/audio/noise` — see above; additive `source`/`bed`/`tempo`/
-  `fade_seconds`, existing `colour`/`level`/`minutes` retained, `DELETE`
-  unchanged. Sound effect only, no medical claim; master volume untouched.
-
-### USB storage / playback
-- `GET /api/v1/storage/usb` — adds `playable_formats`: `["mp3"]`, or
-  `["mp3","opus","ogg"]` only when `radiod` reports a working Opus decoder. A missing or
-  unknown capability reads as `["mp3"]`.
-- `POST /api/v1/storage/usb/play` — independently capability-gates `.opus` and
-  `.ogg` (radiod sniffs the Ogg container, so either extension can carry Ogg
-  Opus): refused with `415` unless `radiod` reports the decoder, checked before
-  the file is opened so an unknown capability fails closed; the
-  `playable_formats` hint is not the enforcement. Path confinement unchanged.
-
-### Network / recovery
-- `GET /api/v1/network` — adds `mode` and a `recovery` object matching `networkd`
-  (`mode`, `trigger`, `available`, `ssid`, `address`, `reason`, `error`,
-  `secret_available`, `led_owner`, `enabled`, `net_configured`, `auto_enabled`,
-  `auto_timeout_ms`, `auto_pending`, `auto_countdown_ms`, `rate_count`,
-  `children`). `address` is the recovery AP's portal IPv4 (not a secret). No
-  Wi-Fi PSK or internal `psk_path` is exposed in this status.
-- `PUT /api/v1/network/recovery` — `{"enabled":bool,"auto_enabled":bool,
-  "timeout_seconds":30..600}` (all required). The API maps `timeout_seconds` to the
-  daemon `auto_timeout_ms`. The getter is `GET /api/v1/network`.
-- `POST /api/v1/network/recovery/prepare` — authenticated owner plus CSRF,
-  client-connected only; returns `{ssid,psk}` with `Cache-Control: no-store`. The
-  secret is rendered only on an explicit user action and never stored in
-  `localStorage` or logs; the persistent PSK lives in
-  `/data/libreecho/config/recovery-psk`, not tmpfs. Refused (`409`/`501`) rather
-  than returning a fake secret.
-- `POST /api/v1/network/recovery/stop` — auth/CSRF; stops recovery mode.
-
-#### Captive portal (recovery AP only)
-While `networkd` reports the recovery AP actively serving (`recovery.mode ==
-"recovery-ap"`), the web layer makes joining the AP land on the recovery
-sign-in page, and only then:
-- a captive-probe path (`/generate_204`, `/gen_204`, `/hotspot-detect.html`,
-  `/library/test/success.html`, `/connecttest.txt`, `/ncsi.txt`,
-  `/canonical.html`, `/success.txt`), a request whose `Host` is not the portal
-  address, or a bare `GET /` all answer `302` with
-  `Location: http://<portal-address>/?recovery=1`;
-- `GET /?recovery=1` (and any hinted root) is served as `setup.html`, the
-  recovery sign-in landing.
-
-The redirect target is the unauthenticated login landing, so no authenticated
-surface or secret is exposed by it. Outside recovery mode every request is
-served exactly as before (no redirect). The generated dnsmasq config also
-advertises RFC 8910 DHCP option `114` pointing at the same recovery page so a
-joining client is directed there without a probe round-trip.
-
-Contract tests: `tests/test_feature_batch_api.sh` drives every route above over a
-real mock-backend server, with `tests/test_feature_batch_api_agent.py` standing
-in for `agentd` (validation, auth/CSRF denial, capability gating, recovery secret
-handling and the voice-history routes). `tests/run_recovery_backend_integration.sh`
-drives the same routes through a real `networkd` and additionally proves the
-captive redirect fires only while the recovery AP is active.
-
-## Error Codes
-
-| Code | HTTP | Description |
-|------|------|-------------|
-| `not_supported` | 501 | Hardware daemon not running |
-| `invalid` | 400 | Invalid request (bad JSON, missing field) |
-| `io` | 503 | I/O error (hardware unavailable) |
-| `busy` | 409 | Resource busy (e.g., scan in progress) |
-| `auth` | 401/403 | Authentication/authorization failed |
-
-## Rate Limits
-
-- Max 16 concurrent HTTP clients
-- Max 16KB request body
-- Max 12 WiFi scan results
-- Max 128 log entries in memory
-- Max 4 adapter clients per daemon
-
-#### GET /api/v1/provenance
-
-Returns additive build provenance and the bounded, read-only feature component
-observations used by About, System, OTA status, and diagnostic export. The
-`components` array follows the Platform feature manifest and
-transaction journal contract; the UI does not derive a release from the OS
-version, filenames, mutable installed manifests, or a legacy manifest that lacks
-release identity. Missing or malformed values are reported as `"unavailable"`;
-`effective` is `present` only when the bounded hash of the canonical
-`payload.squashfs` (and, for a runtime manifest, `runtime.squashfs`) matches its
-expected metadata. Hashing is performed incrementally by the daemon's existing
-event loop, in bounded chunks under a per-tick time budget so requests are still
-served; while an actual artifact is being verified, its observation is
-`pending`, and no manifest hash is reported as verified. `present` is emitted
-only after the actual bytes match metadata. Digests of payloads inside an
-immutable OTA v3 generation are recorded in `update/feature-hash-cache` (mode
-0600, atomic replace) keyed by the file's device, inode, size, mtime and ctime,
-so each generation is hashed once rather than on every boot; any identity change
-forces a re-hash, and an unreadable, linked or group/world-writable cache is
-ignored. Reuse after deletion would need a recreated file with the same inode,
-size and nanosecond mtime and ctime at the same generation path; generations are
-never rewritten in place, so this is accepted. Each artifact is limited to 512 MiB
-(536870912 bytes): an oversized artifact, read error, growth or other
-identity/stat instability is `unavailable`. Feature metadata is bounded to 256
-KiB (262144 bytes) inclusive; signed OTA control input is bounded to 64 KiB
-(65536 bytes) inclusive, and transaction records to 8192 bytes inclusive. A
-missing artifact remains `missing`, while a readable same-identity artifact
-whose bytes do not match remains `mismatch`.
-The settled `effective` value is `missing`, `mismatch`, or `unavailable` for
-the distinct observations above. The
-`candidate_kind`, `candidate_payload_sha256`, and `candidate_status` fields are
-independent staged-asset observations: candidate kind is `runtime` only for a
-`.runtime.squashfs` asset and `replacement` only for a `.payload.squashfs`
-asset, so a full replacement cannot be presented as a runtime capsule. `candidate_status` is `missing` only when no feature candidate is declared; an unreadable or malformed declaration remains `unavailable`.
-`runtime_capsule_sha256` is `null` when no matching runtime capsule hash was
-observed. The array is limited to the five allow-listed feature IDs and the
-encoded component data is bounded to 8192 bytes.
-
-`authority_provenance` is a separate read-only signed-authority observation, also
-included in diagnostic export. The UI asynchronously runs Platform's existing
-`libreecho-feature-transaction provenance` command; it does not introduce a second
-signature verifier or verify signatures in the HTTP request handler. The helper
-verifies committed system authority, retained runtime authority, the installed
-transaction identity, and current canonical bytes before emitting identity.
-
-On success it has `available: true`, schema `libreecho-feature-provenance-v1`,
-`transaction_id`, `installed_sha256`, `manifest_sha256`, `manifest_sig_sha256`, and
-five `features`. Each feature has `feature_id`, `action` (`preserve`, `runtime`, or
-`replace`), `kind` (`base` or `runtime`), signed authorizing `release` and
-`source_commit`, `payload_sha256`, `manifest_sha256`, nullable `runtime_sha256` and
-`runtime_manifest_sha256`, and `daemon_sha256`. The latter measures the mounted
-executable, **not a running process**. A preserved runtime capsule retains its own
-older signed authority. These are authorizing identities, not a claim of the
-original feature build's source; they do not replace the legacy `components`
-identity fields.
-
-On OTA v3 devices the helper hands off to Platform's generation engine, which
-verifies the signed `target.manifest`, the active immutable generation named by
-`/data/libreecho/update/current`, and every feature payload and manifest hash
-before printing schema `libreecho-feature-provenance-v3`. The UI accepts that
-output only when every observed hash equals its signed target hash and the
-generation equals `update/current`, then reports `available: true`, schema
-`libreecho-feature-provenance-v3`, `generation`, `release` and `version` (read
-from the verified signed target manifest), `target_manifest_sha256`, and five
-`features` with `feature_id`, `payload_sha256` and `manifest_sha256`.
-
-Because the helper re-hashes every payload, a verified v3 observation is stored
-in `/data/libreecho/update/authority-provenance-cache` (owner-only `0600`,
-atomic temp + `fsync` + rename) together with the device/inode/mode/size/mtime/
-ctime identity of `update/current`, `update/pending` and every generation file.
-The helper, verifier, generation tools, target-manifest checker, target file and
-public key live on the boot-time ramfs rootfs, which is recreated (new inodes
-and times) on every boot, so they are recorded by file type/permissions, size
-and SHA-256 of their bytes instead. Later boots reuse the observation without
-running the helper only while every one of those identities is unchanged; a
-symlinked, group/world-accessible, malformed, or other-generation cache is
-ignored and the helper runs again. Each OTA creates a new generation, so it is
-verified once after the update. Once loaded, an unchanged rootfs file keeps its
-recorded hash while its full stat identity is unchanged; any stat change causes
-the bytes to be re-hashed (at most a few hundred KiB in total).
-
-Missing, stale, partial, tampered, timed-out, or otherwise unverifiable evidence
-produces `available: false`, the same schema, `reason: "unavailable"`,
-`transaction_id: null`, and `features: []`, with no release/source claims. Relevant
-canonical payload, manifest, mounted daemon, authority/signature, transaction,
-public-key and verifier changes invalidate the observation. Failed verification
-is retried up to three times at 5-second intervals and then every 5 minutes, so a
-persistently unverifiable state cannot keep re-hashing payloads; the helper is
-given up to 120 seconds; the HTTP loop remains serviceable. No OTA state,
-confirmation, settings, or feature data is changed by this read-only path. About
-and System display signed authorizing identity in native expandable details,
-separate from measured component status and running-process hashes.
-
-Host verification after `make`:
-
-```sh
-LIBREECHO_PLATFORM_SRC=/path/to/companion-platform python3 tests/test_authority_provenance_integration.py
-```
-
-The dedicated `Signed provenance integration` workflow pins the companion
-Platform commit and uses fresh ephemeral test keys, not release signing keys.
-Host passes do not claim hardware acceptance or establish target verifier timing.
-
-```json
-{
-  "ok": true,
-  "data": {
-    "os_version": "LibreEcho OS 0.13.11",
-    "source_commit": "public-build-identity",
-    "source_dirty": false,
-    "source_digest": "public-build-digest",
-    "transaction_state": "none",
-    "last_transaction_result": "idle",
-    "authority_provenance": {"available": false, "schema": "libreecho-feature-provenance-v1", "reason": "unavailable", "transaction_id": null, "features": []},
-    "components": [
-      {
-        "feature_id": "tts",
-        "release": "unavailable",
-        "source_commit": "unavailable",
-        "effective_payload_sha256": "unavailable",
-        "runtime_capsule_sha256": null,
-        "candidate_kind": "unavailable",
-        "candidate_payload_sha256": "unavailable",
-        "candidate_status": "unavailable",
-        "running_daemon_sha256": "unavailable",
-        "running_daemon_status": "unavailable",
-        "effective": "missing",
-        "activation": "unavailable",
-        "last_transaction_result": "idle"
-      }
-    ]
-  },
-  "error": null
-}
-```
-
-The same `components`, `transaction_state`, and `last_transaction_result` fields are additive in
-`GET /api/v1/system/update` and in `POST /api/v1/diagnostics/export`. The
-Platform-side mapping is read-only: mutable feature manifests supply only the
-expected artifact hashes and canonical filenames for byte observations. Release
-and source identity are emitted only when a verified committed authority is
-available (`committed-manifest`/`.sig` or the corresponding committed runtime
-authority); this UI does not verify signatures and therefore reports those
-identity fields as `"unavailable"` rather than treating mutable installed
-records as provenance. The UI hashes the canonical filenames `payload.squashfs`
-and (for runtime actions) `runtime.squashfs` directly with bounded reads and a
-keyed stat cache. Candidate metadata comes from `/data/libreecho/update/staging/manifest`;
-its actual bytes are read only from the corresponding safe staged feature path
-and are reported separately as runtime or replacement. The staging manifest also
-supplies reboot activation and signed transaction identity; the feature
-transaction journal supplies the observed result. No Platform fields are
-invented by the UI.
-
-### Wake Word
 
 ### Deterministic local voice stop (0.14 candidate)
 
 Imperative stop/quiet commands bypass model access and sign-in. A ringing timer
-has priority; otherwise device-owned radio, queued speech, and the noise machine
-stop together. Idle/repeated stop is silent and never opens a follow-up turn.
+has priority; otherwise device-owned radio and queued speech stop together. Idle/repeated stop is silent and never opens a follow-up turn.
 Negations and unrelated text are not treated as stop commands. Adapter failure
 is reported rather than claiming success. Phone-owned AirPlay/Bluetooth transport
 is not stopped remotely: a deterministic response explains that the sender owns

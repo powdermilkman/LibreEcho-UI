@@ -175,115 +175,6 @@
     }
    }
   },
-  "/audio/noise": {
-   "post": {
-    "tags": [
-     "Audio"
-    ],
-    "summary": "Start the sleep-noise generator",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "requestBody": {
-     "required": true,
-     "content": {
-      "application/json": {
-       "schema": {
-        "type": "object",
-        "required": [],
-        "properties": {
-         "colour": {
-          "type": "string",
-          "enum": [
-           "white",
-           "pink",
-           "brown"
-          ],
-          "default": "white"
-         },
-         "level": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 100,
-          "default": 40
-         },
-         "minutes": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 600,
-          "default": 0,
-          "description": "Sleep timer; 0 plays until stopped."
-         },
-         "source": {
-          "type": "string",
-          "enum": [
-           "white",
-           "pink",
-           "brown",
-           "heartbeat"
-          ],
-          "description": "Additive generator selector; supersedes colour when both are given."
-         },
-         "bed": {
-          "type": "string",
-          "enum": [
-           "none",
-           "pink",
-           "brown"
-          ],
-          "description": "Optional background bed under the source."
-         },
-         "tempo": {
-          "type": "integer",
-          "minimum": 40,
-          "maximum": 100,
-          "description": "Heartbeat tempo in bpm."
-         },
-         "fade_seconds": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 600,
-          "description": "Fade-in/out; must not exceed a positive minutes timer. All values are a sound effect only, with no medical claim, and never change the master volume."
-         }
-        }
-       }
-      }
-     }
-    },
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "400": {
-      "$ref": "#/components/responses/Error"
-     },
-     "501": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   },
-   "delete": {
-    "tags": [
-     "Audio"
-    ],
-    "summary": "Stop the sleep-noise generator",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "501": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
   "/audio/simulate": {
    "post": {
     "tags": [
@@ -640,20 +531,6 @@
     }
    }
   },
-  "/baby-monitor": {
-   "get": {
-    "tags": [
-     "Audio"
-    ],
-    "summary": "List capture-capable microphone sources",
-    "description": "Returns the Echo 9-lane transport endpoint, the seven verified microphone lanes, and the seven-entry logical miccal contract. Values are read from /proc/idme/miccal.* with 16384 as the fallback. Raw browser monitoring does not apply logical gains until physical geometry ordering is verified; audio is never recorded.",
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     }
-    }
-   }
-  },
   "/microphones/beams": {
    "get": {
     "tags": [
@@ -664,65 +541,6 @@
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/baby-monitor/stream": {
-   "get": {
-    "tags": [
-     "Audio"
-    ],
-    "summary": "Stream selected microphone audio",
-    "description": "Streams microphone audio at 16 kHz using HTTP chunked transfer encoding. The shared calibrated lane is audio/L16 and the raw fallback is audio/L24; both also carry the X-LibreEcho-Audio contract header and omit Content-Length because the stream is live. When the wake-word service is running, the endpoint subscribes to its shared calibrated mono stream (pcm_s16_le, one channel) so baby monitoring does not open a second ALSA capture. If wake-word is unavailable, it falls back to the selected verified raw microphone lane using the 9-channel packed signed 24-bit little-endian PCM container (pcm_s24_3le) carrying sign-extended 16-bit samples; lanes 7 and 8 are inactive or reserved. The source query value is card:device and channel selects 0 through 6. Authentication is applied when enabled.",
-    "parameters": [
-     {
-      "name": "source",
-      "in": "query",
-      "required": true,
-      "schema": {
-       "type": "string",
-       "pattern": "^[0-9]{1,2}:[0-9]{1,2}$"
-      }
-     },
-     {
-      "name": "channel",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 6,
-       "default": 0
-      }
-     }
-    ],
-    "responses": {
-     "200": {
-      "description": "Chunked PCM audio; format is declared by X-LibreEcho-Audio",
-      "content": {
-       "audio/L16": {
-        "schema": {
-         "type": "string",
-         "format": "binary"
-        }
-       },
-       "audio/L24": {
-        "schema": {
-         "type": "string",
-         "format": "binary"
-        }
-       }
-      }
-     },
-     "400": {
-      "$ref": "#/components/responses/Error"
-     },
-     "501": {
-      "$ref": "#/components/responses/Error"
      },
      "503": {
       "$ref": "#/components/responses/Error"
@@ -959,7 +777,7 @@
      "LED and buttons"
     ],
     "summary": "Update button mappings, cues, action, and brightness",
-    "description": "At least one recognized button field is required. All supplied fields are validated before applying the update. `tones` is a boolean; `action` is one of `sound`, `noise`, `listen`, `playpause`, or `disabled` (`noise` toggles a sleep sound: white noise until the next press; `listen` starts a voice request as if the wake word had been heard; `playpause` pauses and resumes internet radio and stops and restarts a sleep sound); `action_long` is `same` (the default: no separate long press, the button acts when pressed) or any `action` value, run when the action button is held for 800 ms, in which case a quicker press runs `action` on release; `action_sounds` is a comma-separated rotation list of lowercase sound names, each 1–48 characters; `action_brightness` and `mute_brightness` are integers from 0 through 100. Missing, malformed, or out-of-range settings return 400. Persistence failure returns 503 and preserves prior preferences.",
+    "description": "At least one recognized button field is required. All supplied fields are validated before applying the update. `tones` is a boolean; `action` is one of `sound`, `listen`, `playpause`, or `disabled` (`listen` starts a voice request as if the wake word had been heard; `playpause` pauses and resumes internet radio); `action_long` is `same` (the default: no separate long press, the button acts when pressed) or any `action` value, run when the action button is held for 800 ms, in which case a quicker press runs `action` on release; `action_sounds` is a comma-separated rotation list of lowercase sound names, each 1–48 characters; `action_brightness` and `mute_brightness` are integers from 0 through 100. Missing, malformed, or out-of-range settings return 400. Persistence failure returns 503 and preserves prior preferences.",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -999,7 +817,6 @@
           "type": "string",
           "enum": [
            "sound",
-           "noise",
            "listen",
            "playpause",
            "disabled"
@@ -1010,7 +827,6 @@
           "enum": [
            "same",
            "sound",
-           "noise",
            "listen",
            "playpause",
            "disabled"
@@ -3237,7 +3053,7 @@
       "$ref": "#/components/responses/Error"
      }
     },
-    "description": "Active audiod sleep generators supply source=noise and metadata.title=White Noise, Pink Noise, Brown Noise or Heartbeat only for otherwise unidentified idle/media playback. noise.source is authoritative, with legacy noise.colour fallback; stopped, expired, unknown or unavailable generators supply no label. Named integrations, real media metadata and priority audio retain their presentation. Labels are rebuilt on every request. Noise transport flags are all false; use the Audio page Stop control.\n\nmetadata.station is the station name when internet radio is playing: the name from the stored station list when the URL matches one, otherwise the stream's own icy-name. metadata.title for radio is the ICY StreamTitle the station interleaved into the stream, and is null when the station sends none -- no title is invented from the URL.\n\ntransport reports what this device can actually do to whatever is playing: {play, pause, stop, reason}. pause is always false. A live radio stream has no buffered position to resume from, so radiod can only stop and reconnect; AirPlay and Bluetooth playback is driven by the phone that started it (airplayd exposes status and an enable switch only, and the Bluetooth stack here is an AVRCP target, which answers transport commands and cannot send them). reason is the sentence to show beside a control that is disabled."
+    "description": "metadata.station is the station name when internet radio is playing: the name from the stored station list when the URL matches one, otherwise the stream's own icy-name. metadata.title for radio is the ICY StreamTitle the station interleaved into the stream, and is null when the station sends none -- no title is invented from the URL.\n\ntransport reports what this device can actually do to whatever is playing: {play, pause, stop, reason}. pause is always false. A live radio stream has no buffered position to resume from, so radiod can only stop and reconnect; AirPlay and Bluetooth playback is driven by the phone that started it (airplayd exposes status and an enable switch only, and the Bluetooth stack here is an AVRCP target, which answers transport commands and cannot send them). reason is the sentence to show beside a control that is disabled."
    }
   },
   "/playback/transport": {

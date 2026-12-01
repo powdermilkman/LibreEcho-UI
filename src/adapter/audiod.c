@@ -18,7 +18,6 @@
 #include "event_sound.h"
 #include "log.h"
 #include "owner_eq.h"
-#include "sleep_generator.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -188,28 +187,7 @@ struct snd_ctl_elem_value {
 /* start_cue's third outcome: the gate refused, nothing was forked. */
 #define LE_CUE_THROTTLED 1
 
-/*
- * Sleep/nursery source.
- *
- * Written to the media bus rather than the system bus, because this is
- * content the device is playing rather than a notification: it should duck
- * for an announcement and stop when something else takes over media, which
- * is what the media bus already gives us for free.  The shared engine's
- * mono programme feed (and therefore the AEC reference) carries it, so a
- * wake word still sees the audio it must cancel.
- *
- * The synthesis itself lives in the header-only sleep_generator unit, which
- * keeps this daemon's explicit source list and build unchanged.  What stays
- * here is the process plumbing: one child per stream, a bounded stop ramp,
- * and the real media-bus write with the same EAGAIN/poll handling as the
- * other generators.
- */
-#ifndef LE_MEDIA_AUDIO_BUS
-#define LE_MEDIA_AUDIO_BUS "/run/libreecho-audio/media.pcm"
-#endif
-
 static volatile sig_atomic_t g_stop;
-static volatile sig_atomic_t g_sleep_stop;
 /* Raised by SIGTERM in a sample child: finish on a faded chunk and exit. */
 static volatile sig_atomic_t g_sample_stop;
 
@@ -261,9 +239,6 @@ struct audio_hw {
     int airplay_sender_volume;
     int airplay_local_override;
     char airplay_controller_socket[128];
-    /* The running sleep-noise child, so a second start replaces the first
-       rather than layering two generators onto the same bus. */
-    pid_t noise_pid;
     /* One sample child at a time; this also lets the reaper clear ownership. */
     pid_t sample_pid;
     /* Which owner event sound the live sample child is playing, or -1 for a
@@ -278,15 +253,6 @@ struct audio_hw {
     pid_t cue_pid;
     long long cue_started_ms;
     unsigned long cue_throttled;
-    int noise_source;
-    int noise_bed;
-    int noise_tempo;
-    long noise_seconds;
-    long noise_fade_seconds;
-    int noise_level;
-    /* CLOCK_MONOTONIC, so the sleep timer keeps counting correctly across an
-       NTP step -- a wall-clock start would make the remaining time jump. */
-    time_t noise_started;
     int startup_sound;
     int amplifier_on;
     char system_audio_bus[PATH_MAX];
@@ -326,15 +292,6 @@ static void signal_child(int signo)
     (void)signo;
 }
 
-static void clear_noise_state(struct audio_hw *audio)
-{
-    audio->noise_pid = 0;
-    audio->noise_seconds = 0;
-    audio->noise_fade_seconds = 0;
-    audio->noise_level = 0;
-    audio->noise_started = 0;
-}
-
 static void reap_children(struct audio_hw *audio)
 {
     pid_t done;
@@ -346,8 +303,6 @@ static void reap_children(struct audio_hw *audio)
                 audio->sample_pid = 0;
             if (done == audio->cue_pid)
                 audio->cue_pid = 0;
-            if (done == audio->noise_pid)
-                clear_noise_state(audio);
             continue;
         }
         if (done < 0 && errno == EINTR)
@@ -1282,14 +1237,6 @@ static void audio_init(struct audio_hw *audio, int card)
     audio->gain = 65;
     audio->requested_volume = -1;
     audio->volume_guard_warned = 0;
-    audio->noise_pid = 0;
-    audio->noise_source = LE_SLEEP_SOURCE_WHITE;
-    audio->noise_bed = LE_SLEEP_BED_NONE;
-    audio->noise_tempo = LE_SLEEP_TEMPO_DEFAULT;
-    audio->noise_seconds = 0;
-    audio->noise_fade_seconds = 0;
-    audio->noise_level = 0;
-    audio->noise_started = 0;
     audio->muted = 0;
     audio->notification_volume = audio->volume;
     /* Boot playback is a hard-disabled image policy.  Keep the UI truthful
@@ -1692,11 +1639,8 @@ static int volume_leveling_save(int enabled)
     return flag_file_save(LE_VOLUME_LEVELING_PATH, enabled);
 }
 
-static void stop_noise(struct audio_hw *audio);
-
 static void audio_destroy(struct audio_hw *audio)
 {
-    stop_noise(audio);
     if (audio->ctl_fd >= 0)
         close(audio->ctl_fd);
     audio->ctl_fd = -1;
@@ -1832,73 +1776,6 @@ static int write_chirp_fd(int fd, double first_hz, double second_hz,
     return 0;
 }
 
-/*
- * Sleep-source writer.  The generator is deterministic and pure; this is the
- * only place that touches the media bus, and it keeps the same EAGAIN/poll
- * contract as the other generators so a stalled reader cannot spin.
- * g_sleep_stop is raised by SIGTERM -- the stop signal from stop_noise -- and
- * asks the generator for a bounded, click-free ramp instead of cutting the
- * stream off mid-sample.
- */
-static void sleep_stop_signal(int signum)
-{
-    (void)signum;
-    g_sleep_stop = 1;
-}
-
-static int write_sleep_fd(int fd, const struct le_sleep_gen *config)
-{
-    int16_t buffer[LE_TONE_CHUNK_FRAMES * LE_SLEEP_CHANNELS];
-    struct le_sleep_gen gen = *config;
-
-    if (!le_sleep_gen_active(&gen))
-        return 0;
-    for (;;) {
-        size_t frames, bytes, sent = 0;
-
-        if (g_sleep_stop)
-            le_sleep_gen_request_stop(&gen);
-        frames = le_sleep_gen_fill(&gen, buffer, LE_TONE_CHUNK_FRAMES);
-        if (!frames)
-            return 0;
-        bytes = frames * LE_SLEEP_CHANNELS * sizeof(int16_t);
-        while (sent < bytes) {
-            ssize_t n = write(fd, (unsigned char *)buffer + sent,
-                              bytes - sent);
-
-            if (n < 0 && errno == EINTR)
-                continue;
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                struct pollfd pfd = { fd, POLLOUT, 0 };
-                int rc;
-
-                do {
-                    rc = poll(&pfd, 1, 1000);
-                } while (rc < 0 && errno == EINTR && !g_sleep_stop);
-                if (g_sleep_stop)
-                    return 0;     /* the bus is not draining; stop now */
-                if (rc > 0)
-                    continue;
-                if (rc == 0)
-                    continue;
-            }
-            /* A closed reader means playback moved on; stop quietly. */
-            if (n <= 0)
-                return 0;
-            sent += (size_t)n;
-        }
-    }
-}
-
-static time_t monotonic_seconds(void)
-{
-    struct timespec now;
-
-    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
-        return 0;
-    return now.tv_sec;
-}
-
 static long long monotonic_millis(void)
 {
     struct timespec now;
@@ -1932,112 +1809,6 @@ static int cue_may_start(struct audio_hw *audio, long long now_ms)
         now_ms - audio->cue_started_ms < LE_CUE_MIN_INTERVAL_MS)
         return 0;
     return 1;
-}
-
-/*
- * A timed generator exits on its own when the sleep timer runs out.  Nothing
- * The generic reaper also handles this child, so it must clear the tracked
- * state when it collects this particular PID.  The explicit reap below is
- * still needed before a stop or status transition that must synchronise the
- * state immediately.
- */
-static void reap_noise(struct audio_hw *audio)
-{
-    pid_t done;
-
-    if (audio->noise_pid <= 0)
-        return;
-    do {
-        done = waitpid(audio->noise_pid, NULL, WNOHANG);
-    } while (done < 0 && errno == EINTR);
-    if (done == audio->noise_pid || (done < 0 && errno == ECHILD)) {
-        clear_noise_state(audio);
-    }
-}
-
-static void stop_noise(struct audio_hw *audio)
-{
-    pid_t pid;
-    pid_t waited;
-
-    reap_noise(audio);
-    pid = audio->noise_pid;
-    if (pid > 0) {
-        if (kill(pid, SIGTERM) < 0 && errno != ESRCH)
-            le_log_warn("audiod: unable to stop noise child: %s", strerror(errno));
-        do {
-            waited = waitpid(pid, NULL, 0);
-        } while (waited < 0 && errno == EINTR);
-        if (waited < 0 && errno != ECHILD)
-            le_log_warn("audiod: unable to reap noise child: %s", strerror(errno));
-        clear_noise_state(audio);
-    } else {
-        clear_noise_state(audio);
-    }
-}
-
-static void configure_noise_child(void)
-{
-#if defined(__linux__) && defined(PR_SET_PDEATHSIG)
-    pid_t parent = getppid();
-
-    if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != parent)
-        _exit(1);
-#endif
-    /* SIGTERM is the explicit stop: it asks for the bounded fade below, not
-       an immediate exit, so the stream never ends on a step. */
-    g_sleep_stop = 0;
-    signal(SIGTERM, sleep_stop_signal);
-}
-
-/*
- * Start one sleep source.  `source`/`bed`/`tempo` come from the validated
- * command handler; seconds == 0 means "until stopped" and fade_seconds is the
- * pre-timer fade, already bounded to the timer by the caller.  The generator
- * owns level clamping and the output cap.
- */
-static int start_noise(struct audio_hw *audio, int source, int bed, int tempo,
-                       int level, long seconds, long fade_seconds)
-{
-    struct le_sleep_gen config;
-    int fd;
-    pid_t pid;
-
-    if (!audio->output_available ||
-        access(LE_MEDIA_AUDIO_BUS, F_OK) < 0)
-        return -1;
-    if (le_sleep_gen_init(&config, source, bed, tempo, level, seconds,
-                          fade_seconds, 0x1234567u) < 0)
-        return -1;                        /* no source: nothing to play */
-    /* Replace rather than layer: two generators on one bus is noise in the
-       unhelpful sense.  stop_noise reaps the previous child. */
-    stop_noise(audio);
-    fd = open(LE_MEDIA_AUDIO_BUS, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0)
-        return -1;
-    pid = fork();
-    if (pid < 0) {
-        close(fd);
-        return -1;
-    }
-    if (pid == 0) {
-        int result;
-
-        configure_noise_child();
-        result = write_sleep_fd(fd, &config);
-        close(fd);
-        _exit(result == 0 ? 0 : 1);
-    }
-    close(fd);
-    audio->noise_pid = pid;
-    audio->noise_source = source;
-    audio->noise_bed = bed;
-    audio->noise_tempo = config.tempo_bpm;
-    audio->noise_seconds = seconds;
-    audio->noise_fade_seconds = config.fade_out_frames / LE_SLEEP_RATE;
-    audio->noise_level = config.level;
-    audio->noise_started = monotonic_seconds();
-    return 0;
 }
 
 #ifndef LE_SOUND_DIR
@@ -2391,43 +2162,6 @@ static int start_test_tone(const struct audio_hw *audio)
     return 0;
 }
 
-static const char *noise_source_name(int source)
-{
-    if (source == LE_SLEEP_SOURCE_PINK)
-        return "pink";
-    if (source == LE_SLEEP_SOURCE_BROWN)
-        return "brown";
-    if (source == LE_SLEEP_SOURCE_HEARTBEAT)
-        return "heartbeat";
-    return "white";
-}
-
-static const char *noise_bed_name(int bed)
-{
-    if (bed == LE_SLEEP_BED_PINK)
-        return "pink";
-    if (bed == LE_SLEEP_BED_BROWN)
-        return "brown";
-    return "none";
-}
-
-/*
- * Seconds left on the sleep timer, or -1 when the generator is running
- * untimed.  Clamped at zero so a child that has finished writing but has not
- * been reaped yet cannot report a negative remainder.
- */
-static long noise_remaining(const struct audio_hw *audio)
-{
-    time_t elapsed;
-
-    if (audio->noise_pid <= 0 || audio->noise_seconds <= 0)
-        return -1;
-    elapsed = monotonic_seconds() - audio->noise_started;
-    if (elapsed < 0 || elapsed >= audio->noise_seconds)
-        return 0;
-    return (long)(audio->noise_seconds - elapsed);
-}
-
 static int queue_output(struct client *client, const char *message, size_t length)
 {
     size_t pending = client->output_used - client->output_sent;
@@ -2700,7 +2434,6 @@ static int handle_request(struct audio_hw *audio, char *message,
 
     if (!strcmp(command, "status")) {
         refresh_state(audio);
-        reap_noise(audio);
         audio->amplifier_on = amplifier_active(audio);
         if (le_eq_json(eq, sizeof(eq), audio->eq_preset[0] ? audio->eq_preset : "flat",
                        audio->eq_halves) < 0)
@@ -2712,10 +2445,6 @@ static int handle_request(struct audio_hw *audio, char *message,
                        "\"volume_leveling\":%s,"
                        "\"reply_volume\":%d,\"reply_volume_custom\":%s,"
                        "\"output_available\":%s,"
-                       "\"noise_active\":%s,\"noise_colour\":\"%s\","
-                       "\"noise_source\":\"%s\",\"noise_bed\":\"%s\","
-                       "\"noise_tempo\":%d,\"noise_fade_seconds\":%ld,"
-                       "\"noise_level\":%d,\"noise_remaining_seconds\":%ld,"
                        "\"do_not_disturb\":%s,"
                        "\"eq\":%s,\"boost_db\":%d}",
                        audio->volume, audio->gain,
@@ -2729,12 +2458,6 @@ static int handle_request(struct audio_hw *audio, char *message,
                                                   : audio->volume,
                        audio->reply_volume_custom ? "true" : "false",
                        audio->output_available ? "true" : "false",
-                       audio->noise_pid > 0 ? "true" : "false",
-                       noise_source_name(audio->noise_source),
-                       noise_source_name(audio->noise_source),
-                       noise_bed_name(audio->noise_bed),
-                       audio->noise_tempo, audio->noise_fade_seconds,
-                       audio->noise_level, noise_remaining(audio),
                        audio->do_not_disturb ? "true" : "false",
                        eq, audio->boost_db);
         return response_ok(response, response_size, id, data);
@@ -2987,72 +2710,6 @@ static int handle_request(struct audio_hw *audio, char *message,
             return response_error(response, response_size, id, "muted must be boolean");
         if (audio_set_mute(audio, boolean) < 0)
             return response_error(response, response_size, id, "microphone mute unavailable");
-        return response_ok(response, response_size, id, "{}");
-    }
-    if (!strcmp(command, "noise_start")) {
-        char source_name[16] = "white";
-        char bed_name[16] = "none";
-        char legacy_name[16] = "";
-        long level = 40, minutes = 0;
-        long tempo = LE_SLEEP_TEMPO_DEFAULT;
-        long fade = 30;                  /* sensible pre-timer default */
-        long seconds, fade_seconds;
-        int source, bed;
-
-        reap_noise(audio);
-        /*
-         * "source" is the current field; "colour" is the pre-heartbeat name
-         * and is still accepted so existing callers keep working unchanged.
-         */
-        (void)json_string(message, "source", source_name, sizeof(source_name));
-        if (json_string(message, "colour", legacy_name, sizeof(legacy_name)) == 0 &&
-            legacy_name[0])
-            (void)snprintf(source_name, sizeof(source_name), "%s", legacy_name);
-        (void)json_string(message, "bed", bed_name, sizeof(bed_name));
-        (void)json_long(message, "level", &level);
-        (void)json_long(message, "minutes", &minutes);
-        (void)json_long(message, "tempo", &tempo);
-        (void)json_long(message, "fade_seconds", &fade);
-        if (!strcmp(source_name, "pink")) source = LE_SLEEP_SOURCE_PINK;
-        else if (!strcmp(source_name, "brown")) source = LE_SLEEP_SOURCE_BROWN;
-        else if (!strcmp(source_name, "heartbeat"))
-            source = LE_SLEEP_SOURCE_HEARTBEAT;
-        else if (!strcmp(source_name, "white")) source = LE_SLEEP_SOURCE_WHITE;
-        else return response_error(response, response_size, id,
-                                   "source must be white, pink, brown or heartbeat");
-        if (!strcmp(bed_name, "pink")) bed = LE_SLEEP_BED_PINK;
-        else if (!strcmp(bed_name, "brown")) bed = LE_SLEEP_BED_BROWN;
-        else if (!strcmp(bed_name, "none")) bed = LE_SLEEP_BED_NONE;
-        else return response_error(response, response_size, id,
-                                   "bed must be none, pink or brown");
-        if (level < 1 || level > 100 || minutes < 0 || minutes > 600)
-            return response_error(response, response_size, id,
-                                  "level must be 1-100 and minutes 0-600");
-        if (tempo < LE_SLEEP_TEMPO_MIN || tempo > LE_SLEEP_TEMPO_MAX)
-            return response_error(response, response_size, id,
-                                  "tempo must be 40-100");
-        if (fade < 0 || fade > LE_SLEEP_MAX_FADE_SECONDS)
-            return response_error(response, response_size, id,
-                                  "fade_seconds must be 0-3600");
-        seconds = minutes * 60;
-        /* The pre-timer fade can never outlast the timer it precedes. */
-        if (seconds == 0)
-            fade_seconds = 0;
-        else
-            fade_seconds = fade > seconds ? seconds : fade;
-        if (start_noise(audio, source, bed, (int)tempo, (int)level, seconds,
-                        fade_seconds) < 0)
-            return response_error(response, response_size, id,
-                                  "audio output unavailable");
-        le_log_info("audiod: %s sleep source started (level %d, tempo %d, "
-                    "bed %s, fade %lds, %s)",
-                    source_name, (int)level, (int)tempo, bed_name, fade_seconds,
-                    minutes ? "timed" : "until stopped");
-        return response_ok(response, response_size, id, "{}");
-    }
-    if (!strcmp(command, "noise_stop")) {
-        stop_noise(audio);
-        le_log_info("audiod: noise stopped");
         return response_ok(response, response_size, id, "{}");
     }
     /*

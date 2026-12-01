@@ -192,18 +192,13 @@ make build/test-clap-detector
 ./build/test-clap-detector
 make build/test-smoke-alarm-detector
 ./build/test-smoke-alarm-detector
-sh tests/test_microphone_fanout_contract.sh
 sh tests/test_audio_retention_contract.sh
-python3 tests/test_baby_monitor_stream_contract.py
 python3 tests/test_startup_state_contract.py
 node tests/test_sidebar_status_startup.js
 python3 tests/test_wake_word_ui_contract.py
 node tests/test_wifi_security_interaction.js
 python3 tools/test_virtual_echo.py
 python3 tests/test_now_playing_ui_contract.py
-make build/test-noise-playback
-./build/test-noise-playback
-node tests/test_noise_now_playing.js
 python3 tests/test_config_persist_contract.py
 python3 tests/test_web_ui_behaviour_contract.py
 node tests/test_reboot_reconnect.js
@@ -217,7 +212,6 @@ node tests/test_frontend_state_ui.js
 node tests/test_update_identity_ui.js
 node tests/test_device_name_ui.js
 node tests/test_timezone_ui.js
-node tests/test_baby_monitor_ui.js
 node tests/test_peer_pairing_ui.js
 node tests/test_voice_assistant_ha_mode_ui.js
 node tests/test_privacy_disclosure_ui.js
@@ -276,21 +270,19 @@ make build/test-radiod-json
 ./build/test-radiod-json
 make build/test-radiod-mp3-frames
 ./build/test-radiod-mp3-frames
-# 0.14 feature batch: LED output/music core, sleep/nursery audio, private voice
+# 0.14 feature batch: LED output/music core, private voice
 # history, recovery AP lifecycle, and the optional pinned Opus decoder. The
 # Opus arm needs a complete static prefix; tests/test_feature_batch_build.sh
 # stages one from the host static development packages when OPUS_PREFIX is not
 # supplied.
 sh tests/test_led_core.sh
 sh tests/test_led_no_timer_fx.sh
-sh tests/run_sleep_audio_tests.sh
 make build/libreecho-networkd
 make build/test_network_recovery build/test-networkd-recovery
 ./build/test_network_recovery
 python3 tests/test_network_recovery_lifecycle.py
 sh tests/run_recovery_backend_integration.sh
 sh tests/test_feature_batch_api.sh
-sh tests/test_feature_batch_noise_heartbeat.sh
 node tests/test_feature_batch_ui.js
 node tests/test_theme_ui.js
 node tests/test_i18n_ui.js
