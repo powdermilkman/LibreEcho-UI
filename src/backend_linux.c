@@ -2847,56 +2847,6 @@ static int airplay(struct le_backend *b, struct le_airplay_state *o)
     return LE_OK;
 }
 
-/*
- * Spotify Connect, served by a librespot-based daemon on the media bus.
- *
- * "installed" is answered by whether the daemon binary is in the image, not by
- * whether it is running: the device can legitimately have the feature switched
- * off, and a UI that cannot tell those apart offers a toggle that does nothing.
- * A device without the payload reports installed=0 and the page says so.
- */
-#define LE_SPOTIFY_DAEMON "/usr/local/sbin/libreecho-spotifyd"
-
-static int spotify(struct le_backend *b, struct le_spotify_state *o)
-{
-    char document[512];
-
-    (void)b;
-    memset(o, 0, sizeof(*o));
-    copy_string(o->status, sizeof(o->status), "unavailable");
-    copy_string(o->device_name, sizeof(o->device_name), "LibreEcho");
-    o->installed = access(LE_SPOTIFY_DAEMON, X_OK) == 0;
-    if (!o->installed)
-        return LE_OK;
-    copy_string(o->status, sizeof(o->status), "stopped");
-    if (adapter_command(LE_ADAPTER_SPOTIFY_SOCK, "status", NULL,
-                        document, sizeof(document)) == LE_OK) {
-        int value = 0;
-        if (json_get_bool(document, "enabled", &value) > 0)
-            o->enabled = value ? 1 : 0;
-        if (json_get_bool(document, "playing", &value) > 0)
-            o->playing = value ? 1 : 0;
-        (void)json_get_string(document, "device_name", o->device_name,
-                              sizeof(o->device_name));
-        copy_string(o->status, sizeof(o->status),
-                    o->playing ? "playing" : (o->enabled ? "ready" : "stopped"));
-    }
-    return LE_OK;
-}
-
-static int spotify_set(struct le_backend *b, int enabled)
-{
-    char args[32];
-
-    (void)b;
-    if (enabled != 0 && enabled != 1)
-        return LE_INVALID;
-    if (access(LE_SPOTIFY_DAEMON, X_OK) != 0)
-        return LE_NOT_SUPPORTED;
-    snprintf(args, sizeof(args), "{\"enabled\":%s}", enabled ? "true" : "false");
-    return adapter_json_command(LE_ADAPTER_SPOTIFY_SOCK, "set_enabled", args);
-}
-
 static int airplay_set(struct le_backend *b, int enabled)
 {
     char args[32];
@@ -3171,8 +3121,7 @@ static int linux_reboot_bootloader(struct le_backend *b)
  *    restarted with the rest when the reset refuses.
  *  - the daemons that own a reset-scoped file: btd
  *    (config/bluetooth.devices, config/bluetooth.keys), ledd
- *    (config/led-state.json), timerd (config/timers), agentd
- *    (config/agent.json, secrets/openai-codex.json) and waked
+ *    (config/led-state.json), timerd (config/timers) and waked
  *    (config/wake-dump-seconds and the capture audio it writes to
  *    config/wake-dump.raw).
  *  - networkd, the only component that can ask wpa_supplicant to SAVE_CONFIG,
@@ -3209,7 +3158,6 @@ static const char *const factory_reset_services[] = {
     "/etc/init.d/libreecho-ledd.init",
     "/etc/init.d/libreecho-networkd.init",
     "/etc/init.d/libreecho-timerd.init",
-    "/etc/init.d/libreecho-agentd.init",
     "/etc/init.d/libreecho-waked.init",
     "/etc/init.d/libreecho-micd.init"
 };
@@ -3580,7 +3528,6 @@ static const struct le_backend_ops ops = {
     bluetooth_discoverable, bluetooth_connectable, bluetooth_pairing_mode,
     airplay, airplay_set, playback,
     linux_reboot, linux_shutdown, factory_reset, tick, control,
-    spotify, spotify_set,
     light,
     sound_sample,
     timers, timer_add, timer_cancel, timer_dismiss, timer_add_alarm,

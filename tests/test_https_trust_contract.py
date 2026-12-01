@@ -54,8 +54,7 @@ assert "trust-bundle.pem" in api
 assert "--insecure" not in api and '"-k"' not in api
 assert "news_ca_path(ca,sizeof(ca))" in api
 
-for init in ("init/libreecho-agentd.init", "init/libreecho-lived.init",
-             "init/libreecho-esphomed.init"):
+for init in ("init/libreecho-esphomed.init",):
     text = read(init)
     assert "/data/libreecho/config/trust-bundle.pem" in text, init
     assert "-k " not in text and "--insecure" not in text, init

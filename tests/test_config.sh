@@ -3,11 +3,10 @@ set -eu
 URL=${LIBREECHO_TEST_URL:-http://127.0.0.1:18082}
 CFG=${LIBREECHO_TEST_CONFIG:-./build/test-suite-config.json}
 CSRF="X-LibreEcho-CSRF: $(curl -fsS "$URL/api/v1/config" | jq -r '.data.csrf_token')"
-# This check runs both before setup and after setup has enabled AirPlay.
-# Preserve existing integration bits while enabling Home Assistant (1) and
-# Spotify (32) below; unrelated configuration writes must not reset them.
+# This check runs both before and after setup. Preserve existing integration
+# bits while enabling Home Assistant (1) below; unrelated configuration writes must not reset them.
 initial_integrations=$(curl -fsS "$URL/api/v1/config/export" | jq -er '.data.integrations')
-expected_integrations=$((initial_integrations | 1 | 32))
+expected_integrations=$((initial_integrations | 1))
 curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"volume":37}' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" -H 'Content-Type: application/json' --data '{"r":12,"g":34,"b":56,"brightness":43,"visualizer_enabled":false}' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/network" -H "$CSRF" -H 'Content-Type: application/json' --data '{"hostname":"persistent-echo","ssh":true,"api_lan":true}' >/dev/null
@@ -26,7 +25,6 @@ curl -fsS "$URL/api/v1/voice-pipeline" |
     jq -e '.ok and .data.mode == "custom"' >/dev/null
 jq -e '.voice_pipeline_mode == "custom"' "$CFG" >/dev/null
 curl -fsS -X PUT "$URL/api/v1/integrations/home-assistant" -H "$CSRF" -H 'Content-Type: application/json' --data '{"enabled":true}' >/dev/null
-curl -fsS -X PUT "$URL/api/v1/integrations/spotify" -H "$CSRF" -H 'Content-Type: application/json' --data '{"enabled":true}' >/dev/null
 grep -q '"volume": 37' "$CFG"
 jq -e --argjson integrations "$expected_integrations" '
   .hostname_persisted == true and .hostname == "persistent-echo" and

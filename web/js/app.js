@@ -353,7 +353,7 @@ function formatText(c){
  const f=c.format,bits=Number(c.valid_bits);
  if(!f)return null;
  return Number.isFinite(bits)?`${f} (${bits} valid bits)`:f;}
-const AUDIO_TRANSPORTS={'airplay2':'AirPlay 2','bluetooth-a2dp':'Bluetooth A2DP','bluetooth':'Bluetooth'};
+const AUDIO_TRANSPORTS={'sendspin':'Sendspin','bluetooth-a2dp':'Bluetooth A2DP','bluetooth':'Bluetooth'};
 function transportName(id){return AUDIO_TRANSPORTS[id]||id}
 /*
  * "Can it play a stream URL?" is a question people actually ask, so answer it
@@ -910,26 +910,12 @@ function simDeviceRow(t){
   audio_ms:t.stt_audio_ms,processing_ms:t.stt_processing_ms,
   queue_to_first_audio_ms:t.first_pcm_ms};}
 async function simHistoryLoad(){
- try{
-  const h=await api('/assistant/latency');
-  const turns=Array.isArray(h&&h.turns)?h.turns:[];
-  const generation=Number(h&&h.history_generation);
-  const previousGeneration=Number(localStorage.getItem(SIM_DEVICE_GENERATION_KEY)||0);
-  const remotelyCleared=Number.isFinite(generation)&&generation>0&&previousGeneration>0&&generation!==previousGeneration;
-  simDeviceTurns=turns.map(simDeviceRow).filter(Boolean);
-  if(Number.isFinite(generation)&&generation>0){try{localStorage.setItem(SIM_DEVICE_GENERATION_KEY,String(generation))}catch(_){/* private mode, quota */}}
-  if(remotelyCleared){try{localStorage.removeItem(SIM_DEVICE_KEY)}catch(_){/* private mode, quota */}}
-  else if(simDeviceTurns.length){try{localStorage.setItem(SIM_DEVICE_KEY,JSON.stringify(simDeviceTurns))}catch(_){/* private mode, quota */}}
-  else {try{const raw=localStorage.getItem(SIM_DEVICE_KEY);const v=raw?JSON.parse(raw):[];if(Array.isArray(v))simDeviceTurns=v}catch(_){} }
- }catch(_){
-  /* Unreachable, or an image whose agentd predates /assistant/history: show the
-     last copy fetched rather than nothing. */
-  try{const raw=localStorage.getItem(SIM_DEVICE_KEY);const v=raw?JSON.parse(raw):[];
-      if(Array.isArray(v))simDeviceTurns=v}catch(_){}
- }
+ /* The device keeps no voice history in this build; rows cached by an older
+    build are still shown when this browser has no runs of its own. */
+ try{const raw=localStorage.getItem(SIM_DEVICE_KEY);const v=raw?JSON.parse(raw):[];
+     if(Array.isArray(v))simDeviceTurns=v}catch(_){}
  return simHistory();}
 async function simHistoryClear(){
- await api('/assistant/history/clear',{method:'POST',body:'{}'});
  simDeviceTurns=[];
  try{localStorage.removeItem(SIM_HISTORY_KEY);localStorage.removeItem(SIM_DEVICE_KEY);localStorage.removeItem('libreecho-simulation-device-history-cleared-at')}catch(_){} }
 function ms(v){return (v===null||v===undefined)?'—':(v>=1000?(v/1000).toFixed(2)+' s':Math.round(v)+' ms')}
@@ -1345,13 +1331,11 @@ async function simulationPage(){const generation=state.renderGeneration,page=sta
    </div>
    ${panel('History',`<div class="button-row"><span class="muted" id="sim-count-runs">0 of ${SIM_HISTORY_MAX}</span>`+
      action('Download JSON','sim-download')+action('Clear','sim-clear')+`</div><div id="sim-history"></div>`,'sim-history-panel')}
-   ${voiceHistoryPanel()}
    ${specSection()}`;
  const preset=$('#sim-preset'),text=$('#sim-text');
  preset.onchange=()=>{ if(preset.value!=='custom') text.value=SIM_PHRASES[+preset.value][1]; };
  text.oninput=()=>{ preset.value='custom'; };
  simRender();
- bindVoiceHistory();
  $('#sim-download').onclick=()=>{
   const blob=new Blob([JSON.stringify({exported:new Date().toISOString(),
     device:location.host,max_utterance_ms:cap,runs:simHistory()},null,2)],
@@ -1507,7 +1491,7 @@ function bindActionSounds(){
 function actionSoundSelection(){
  return $$('#content input[data-sound]').filter(x=>x.checked).map(x=>x.dataset.sound).join(',');
 }
-async function ledPage(){const generation=state.renderGeneration,page=state.page;const [l,b,a,dnd]=await Promise.all([api('/led'),api('/buttons'),api('/audio').catch(()=>({})),api('/dnd').catch(()=>({enabled:false}))]);const hex='#'+[l.colour.r,l.colour.g,l.colour.b].map(n=>n.toString(16).padStart(2,'0')).join('');const names={listening:'Listening',thinking:'Thinking',error:'Error',dnd:'Do not disturb',night:'Night'};const n=l.night||{enabled:false,active:false,start_minute:1320,end_minute:420};const hhmm=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');const mins=t=>{const p=String(t||'').split(':');return p.length===2?(+p[0])*60+(+p[1]):NaN};const profiles=Object.entries(l.profiles||{}).map(([k,v])=>{const colour=typeof v==='string'?v:'#'+[v.r,v.g,v.b].map(n=>Number(n).toString(16).padStart(2,'0')).join('');const brightness=typeof v==='object'&&v?Number(v.brightness??l.brightness):l.brightness;return `<div class="led-profile"><label class="field"><span>${names[k]||k}</span><input id="led-profile-${k}" data-profile="${k}" type="color" value="${colour}"></label><div class="swatch-row"><code id="led-profile-hex-${k}">${esc(colour)}</code></div>${range('Brightness',brightness,`led-profile-brightness-${k}`)}<button class="secondary-btn profile-save" data-profile="${k}">Save ${names[k]||k}</button></div>`}).join('');if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Light ring',`<label class="field"><span>Current colour</span><input id="led-colour" type="color" value="${hex}"></label>`+range('Brightness',l.brightness,'led-brightness')+toggle('Music visualizer',l.visualizer_enabled!==false,'led-visualizer')+`<p class="muted">Show reactive equalizer animations on the ring while music is playing.</p>`+ledRing(l)+`<div class="led-preview" data-led="${rgb(l.colour)}"><i></i><span>Live preview</span></div><div class="button-row">${saveButton('save-led')}${action('Run LED test','led-test')}</div>`)}${panel('State themes',`<p class="muted">Choose the ring colour and brightness used while LibreEcho is listening, thinking, reporting an error, or in do-not-disturb mode.</p><div class="led-profiles">${profiles}</div>`)}${panel('Do not disturb',toggle('Silence sounds',dnd.enabled===true,'dnd-enabled')+`<p class="muted">While this is on, chimes, press tones, action sounds and Home Assistant announcements are silenced. Timers still ring, and the ring shows the do-not-disturb theme.</p>`+saveButton('save-dnd'))}${panel('Night mode',`<p class="muted">Between these times the ring is capped to the night brightness. Colours are kept, so the device still shows what it is doing -- just dimly. Times are the device's local time.</p>${toggle('Enable night mode',n.enabled,'night-enabled')}<div class="settings-grid">${field('Starts','','night-start','time')}${field('Ends','','night-end','time')}</div><div class="status-line"><span class="status-dot ${n.active?'ok':''}"></span><span>${n.active?'Night mode is active now':'Not active right now'}</span></div>${saveButton('save-night')}`)}${panel('Buttons',toggle('Hardware mute button present',b.hardware_mute,'hw-mute',true)+select('Action button',{sound:'Play a sound',noise:'Sleep sound on/off',listen:'Start listening',playpause:'Play / pause',disabled:'Do nothing'}[b.action||'sound'],'action-behaviour',['Play a sound','Sleep sound on/off','Start listening','Play / pause','Do nothing'])+select('Action button long press',{same:'Same as a short press',sound:'Play a sound',noise:'Sleep sound on/off',listen:'Start listening',playpause:'Play / pause',disabled:'Do nothing'}[b.action_long||'same'],'action-long',['Same as a short press','Play a sound','Sleep sound on/off','Start listening','Play / pause','Do nothing'])+range('Action flash brightness',b.action_brightness??70,'action-brightness')+range('Mute ring brightness',b.mute_brightness??60,'mute-brightness')+`<p class="muted"><strong>Sleep sound on/off</strong> starts white noise that plays until the next press; a press while any sleep sound is playing stops it. <strong>Play a sound</strong> plays the sounds chosen below. <strong>Start listening</strong> starts a voice request as if the wake word had been heard; it is refused with a low tone while the microphone is muted. <strong>Play / pause</strong> pauses and resumes internet radio, and stops and restarts a sleep sound; AirPlay and Bluetooth are controlled from the phone, so with only those playing the press is refused with a low tone. With a <strong>long press</strong> action set, holding the button for most of a second runs it, and a quick press runs the action above when the button is released; <strong>Same as a short press</strong> keeps the button acting the moment it is pressed. The flash is on the light ring &mdash; the action button has no lamp of its own. ${muteLampHardwareNote(b)}</p>`+muteLampNote(a,b)+toggle('Press tones',b.tones!==false,'button-tones')+`<p class="muted">A short rising or falling pair when a button is pressed. The buttons are on top of the device where the ring cannot be seen, so the tone is how you know a press registered &mdash; rising for volume up and for leaving mute, falling for the opposite.</p>`+saveButton('save-buttons'),'wide')}${actionSoundPanel(b)}${ledBasePanels(l)}</div>`;bindRange();if($('#save-dnd')){bindDirty(['#dnd-enabled'],'#save-dnd');$('#save-dnd').onclick=()=>mutate('/dnd',{enabled:$('#dnd-enabled').checked},'Do not disturb saved')}if($('#night-start')){$('#night-start').value=hhmm(n.start_minute);$('#night-end').value=hhmm(n.end_minute);bindDirty(['#night-enabled','#night-start','#night-end'],'#save-night');$('#save-night').onclick=()=>{const s2=mins($('#night-start').value),e2=mins($('#night-end').value);if(!Number.isFinite(s2)||!Number.isFinite(e2)){toast('Enter both times as HH:MM',true);return}mutate('/led/night',{enabled:$('#night-enabled').checked,start_minute:s2,end_minute:e2},'Night mode saved')}}
+async function ledPage(){const generation=state.renderGeneration,page=state.page;const [l,b,a,dnd]=await Promise.all([api('/led'),api('/buttons'),api('/audio').catch(()=>({})),api('/dnd').catch(()=>({enabled:false}))]);const hex='#'+[l.colour.r,l.colour.g,l.colour.b].map(n=>n.toString(16).padStart(2,'0')).join('');const names={listening:'Listening',thinking:'Thinking',error:'Error',dnd:'Do not disturb',night:'Night'};const n=l.night||{enabled:false,active:false,start_minute:1320,end_minute:420};const hhmm=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');const mins=t=>{const p=String(t||'').split(':');return p.length===2?(+p[0])*60+(+p[1]):NaN};const profiles=Object.entries(l.profiles||{}).map(([k,v])=>{const colour=typeof v==='string'?v:'#'+[v.r,v.g,v.b].map(n=>Number(n).toString(16).padStart(2,'0')).join('');const brightness=typeof v==='object'&&v?Number(v.brightness??l.brightness):l.brightness;return `<div class="led-profile"><label class="field"><span>${names[k]||k}</span><input id="led-profile-${k}" data-profile="${k}" type="color" value="${colour}"></label><div class="swatch-row"><code id="led-profile-hex-${k}">${esc(colour)}</code></div>${range('Brightness',brightness,`led-profile-brightness-${k}`)}<button class="secondary-btn profile-save" data-profile="${k}">Save ${names[k]||k}</button></div>`}).join('');if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Light ring',`<label class="field"><span>Current colour</span><input id="led-colour" type="color" value="${hex}"></label>`+range('Brightness',l.brightness,'led-brightness')+toggle('Music visualizer',l.visualizer_enabled!==false,'led-visualizer')+`<p class="muted">Show reactive equalizer animations on the ring while music is playing.</p>`+ledRing(l)+`<div class="led-preview" data-led="${rgb(l.colour)}"><i></i><span>Live preview</span></div><div class="button-row">${saveButton('save-led')}${action('Run LED test','led-test')}</div>`)}${panel('State themes',`<p class="muted">Choose the ring colour and brightness used while LibreEcho is listening, thinking, reporting an error, or in do-not-disturb mode.</p><div class="led-profiles">${profiles}</div>`)}${panel('Do not disturb',toggle('Silence sounds',dnd.enabled===true,'dnd-enabled')+`<p class="muted">While this is on, chimes, press tones, action sounds and Home Assistant announcements are silenced. Timers still ring, and the ring shows the do-not-disturb theme.</p>`+saveButton('save-dnd'))}${panel('Night mode',`<p class="muted">Between these times the ring is capped to the night brightness. Colours are kept, so the device still shows what it is doing -- just dimly. Times are the device's local time.</p>${toggle('Enable night mode',n.enabled,'night-enabled')}<div class="settings-grid">${field('Starts','','night-start','time')}${field('Ends','','night-end','time')}</div><div class="status-line"><span class="status-dot ${n.active?'ok':''}"></span><span>${n.active?'Night mode is active now':'Not active right now'}</span></div>${saveButton('save-night')}`)}${panel('Buttons',toggle('Hardware mute button present',b.hardware_mute,'hw-mute',true)+select('Action button',{sound:'Play a sound',noise:'Sleep sound on/off',listen:'Start listening',playpause:'Play / pause',disabled:'Do nothing'}[b.action||'sound'],'action-behaviour',['Play a sound','Sleep sound on/off','Start listening','Play / pause','Do nothing'])+select('Action button long press',{same:'Same as a short press',sound:'Play a sound',noise:'Sleep sound on/off',listen:'Start listening',playpause:'Play / pause',disabled:'Do nothing'}[b.action_long||'same'],'action-long',['Same as a short press','Play a sound','Sleep sound on/off','Start listening','Play / pause','Do nothing'])+range('Action flash brightness',b.action_brightness??70,'action-brightness')+range('Mute ring brightness',b.mute_brightness??60,'mute-brightness')+`<p class="muted"><strong>Sleep sound on/off</strong> starts white noise that plays until the next press; a press while any sleep sound is playing stops it. <strong>Play a sound</strong> plays the sounds chosen below. <strong>Start listening</strong> starts a voice request as if the wake word had been heard; it is refused with a low tone while the microphone is muted. <strong>Play / pause</strong> pauses and resumes internet radio, and stops and restarts a sleep sound; Bluetooth is controlled from the phone, so with only that playing the press is refused with a low tone. With a <strong>long press</strong> action set, holding the button for most of a second runs it, and a quick press runs the action above when the button is released; <strong>Same as a short press</strong> keeps the button acting the moment it is pressed. The flash is on the light ring &mdash; the action button has no lamp of its own. ${muteLampHardwareNote(b)}</p>`+muteLampNote(a,b)+toggle('Press tones',b.tones!==false,'button-tones')+`<p class="muted">A short rising or falling pair when a button is pressed. The buttons are on top of the device where the ring cannot be seen, so the tone is how you know a press registered &mdash; rising for volume up and for leaving mute, falling for the opposite.</p>`+saveButton('save-buttons'),'wide')}${actionSoundPanel(b)}${ledBasePanels(l)}</div>`;bindRange();if($('#save-dnd')){bindDirty(['#dnd-enabled'],'#save-dnd');$('#save-dnd').onclick=()=>mutate('/dnd',{enabled:$('#dnd-enabled').checked},'Do not disturb saved')}if($('#night-start')){$('#night-start').value=hhmm(n.start_minute);$('#night-end').value=hhmm(n.end_minute);bindDirty(['#night-enabled','#night-start','#night-end'],'#save-night');$('#save-night').onclick=()=>{const s2=mins($('#night-start').value),e2=mins($('#night-end').value);if(!Number.isFinite(s2)||!Number.isFinite(e2)){toast('Enter both times as HH:MM',true);return}mutate('/led/night',{enabled:$('#night-enabled').checked,start_minute:s2,end_minute:e2},'Night mode saved')}}
 bindActionSounds();bindDirty(['#led-colour','#led-brightness','#led-visualizer'],'#save-led');bindDirty(['#action-long','#button-tones','#action-behaviour','#action-brightness','#mute-brightness'],'#save-buttons');$('#save-led').onclick=()=>{const h=$('#led-colour').value;mutate('/led',{r:parseInt(h.slice(1,3),16),g:parseInt(h.slice(3,5),16),b:parseInt(h.slice(5,7),16),brightness:+$('#led-brightness').value,visualizer_enabled:$('#led-visualizer').checked},'LED changes saved')};$$('input[type=color][data-profile]').forEach(i=>{const out=$('#led-profile-hex-'+i.dataset.profile);if(out)i.oninput=()=>{out.textContent=i.value}});
 $$('.profile-save').forEach(button=>button.onclick=()=>{const k=button.dataset.profile;const h=$(`#led-profile-${k}`).value;const brightnessInput=$(`#led-profile-brightness-${k}`);mutate('/led/profile',{name:k,r:parseInt(h.slice(1,3),16),g:parseInt(h.slice(3,5),16),b:parseInt(h.slice(5,7),16),brightness:+brightnessInput.value},`${names[k]||k} theme saved`)});$('#save-buttons').onclick=()=>mutate('/buttons',{tones:$('#button-tones').checked,action:{'Play a sound':'sound','Sleep sound on/off':'noise','Start listening':'listen','Play / pause':'playpause','Do nothing':'disabled'}[$('#action-behaviour').value]||'sound',action_long:{'Same as a short press':'same','Play a sound':'sound','Sleep sound on/off':'noise','Start listening':'listen','Play / pause':'playpause','Do nothing':'disabled'}[$('#action-long').value]||'same',action_sounds:actionSoundSelection(),action_brightness:parseInt($('#action-brightness').value,10),mute_brightness:parseInt($('#mute-brightness').value,10)},'Button changes saved');/* The ring test paints at the ring's own brightness, so with brightness at 0
      it runs invisibly and still reports success -- which reads as a dead
@@ -1560,256 +1544,6 @@ function bindManualWifi(){
  form.onsubmit=e=>{e.preventDefault();const ssid=$('#wifi-manual-ssid').value;return post('/network/wifi/connect',{ssid,password:security.value==='open'?'':password.value,security:security.value},`Connecting to ${ssid}`)};
 }
 async function privacyPage(){const generation=state.renderGeneration,page=state.page;const p=await api('/privacy');if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Processing',toggle('Local speech recognition only',p.local_only,'local-only')+toggle('Retain microphone audio',p.audio_retention!=='none','audio-retention')+toggle('Diagnostic telemetry',p.diagnostic_telemetry,'telemetry')+toggle('Crash reports',p.crash_reports,'crash-reports')+saveButton('save-privacy'))}${panel('Retention',select('Log retention',String(p.log_retention_hours)+' hours','retention',['24 hours','168 hours','720 hours'])+`<div class="privacy-callout">A weekly anonymous active-device count is always on; see the Active-device count panel.</div><div class="button-row">${saveButton('save-retention')}${action('Reset privacy settings','privacy-reset','danger-btn')}</div>`)}</div>`;bindDirty(['#local-only','#audio-retention','#telemetry','#crash-reports'],'#save-privacy');bindDirty(['#retention'],'#save-retention');$('#save-privacy').onclick=()=>mutate('/privacy',{local_only:$('#local-only').checked,audio_retention:$('#audio-retention').checked?'24h':'none',diagnostic_telemetry:$('#telemetry').checked,crash_reports:$('#crash-reports').checked},'Privacy changes saved');$('#save-retention').onclick=()=>mutate('/privacy',{log_retention_hours:parseInt($('#retention').value,10)},'Retention changes saved');$('#privacy-reset').onclick=()=>confirm('Reset privacy settings?')&&toast('Privacy defaults restored')}
-async function assistantAction(path,message){if(state.busy)return;setBusy(true);try{await api(path,{method:'POST',body:'{}'});toast(message);await integrationsPage()}catch(e){toast(e.message,true);await integrationsPage()}finally{setBusy(false)}}
-const WX_PROVIDERS=[['open-meteo','Open-Meteo'],['ukmo','Met Office UK'],['met-no','MET Norway'],['off','Off']];
-function wxLabel(id){const m=WX_PROVIDERS.find(p=>p[0]===id);return m?m[1]:'Open-Meteo'}
-function wxId(label){const m=WX_PROVIDERS.find(p=>p[1]===label);return m?m[0]:'open-meteo'}
-/*
- * Home location.
- *
- * This card used to be titled "Weather" with a field called "Location name",
- * so anyone looking for where their home address goes did not find it: they
- * were hunting for an address and reading a weather-provider setting. The
- * location is not a weather setting -- it feeds weather, local time and, later,
- * directions -- so the title says location first and the field asks for an
- * address. The panel stays expanded; a collapsed panel is another place for it
- * to hide.
- */
-function weatherCard(a){if(a.unsupported)return '';
-return collapsiblePanel('Home location &amp; weather',`<p class="muted">Where this device is. The assistant uses it for weather, local time and, in future, directions.</p><p class="muted">The place name below is what the assistant says back; the coordinates are what the weather providers actually use. Every provider here is free and needs no account, so nothing is sent until a location is set; Met Office UK is the UKMO model, served through Open-Meteo.</p><div class="settings-grid">${field('Home address or place','','wx-location','text','placeholder="Town or postcode"')}${select('Weather provider',wxLabel(a.weather_provider),'wx-provider',WX_PROVIDERS.map(p=>p[1]))}${field('Latitude','','wx-lat','text','placeholder="53.7630"')}${field('Longitude','','wx-lon','text','placeholder="-2.7030"')}</div><div class="button-row">${action('Look up coordinates','wx-lookup')}<span class="muted" id="wx-lookup-note"></span></div><p class="muted" id="wx-warn"></p><div class="settings-grid">${saveButton('save-wx')}</div>`,'weather-provider')}
-/*
- * Look up coordinates from the place name.
- *
- * Two renderers draw this card -- app.js on every page but Integrations, and
- * integrations-ui.js on Integrations -- and each binds it separately. That
- * split is what left the button on screen with no handler at all: app.js bound
- * its own copy, the Integrations renderer replaced it and bound only the save
- * button, and nothing attached the lookup. The lookup and the advisory text
- * therefore live here, and both renderers call this one function, so a
- * renderer change cannot drop the controls again.
- */
-/*
- * True while a lookup is in flight. The coordinates on screen may still belong
- * to the previous place, and bindDirty re-enables Save as soon as anything is
- * typed, so both save handlers check this instead of the button's state.
- */
-function lookupPending(){const save=$('#save-wx');return !!(save&&save.dataset.lookupPending)}
-/* Shared by every binding of the card, so a re-render supersedes a request that
-   was already in flight rather than letting it write into the new card. */
-let lookupSequence=0;
-function bindWeatherLookup(a){
- if(!$('#wx-location')||!$('#wx-lookup'))return;
- /*
-  * Coordinates are what the weather provider actually queries; the place name
-  * is only what the assistant says back. They can therefore disagree
-  * silently, and the device will confidently report the wrong town's weather
-  * under the right town's name.
-  *
-  * agentd makes that worse: it applies each field with json_get_string and
-  * ignores the return, so an empty value leaves the previous one in place.
-  * Clearing a coordinate does nothing at all. Since it cannot be cleared, it
-  * has to be replaced -- hence a lookup rather than a "clear and let the
-  * device work it out".
-  */
- const startLoc=(a.home_location||'').trim();
- const note=$('#wx-lookup-note');
- const warn=()=>{
-  const el=$('#wx-warn'); if(!el)return;
-  const loc=$('#wx-location').value.trim();
-  const lat=$('#wx-lat').value.trim(), lon=$('#wx-lon').value.trim();
-  if(loc&&(!lat||!lon)){
-   el.textContent='This place has no coordinates yet. Look them up before saving — an empty coordinate is ignored by the device, so the previous location would stay in use.';
-   el.className='muted error-text';
-  }else if(loc&&startLoc&&loc!==startLoc&&lat===(a.latitude||'')&&lon===(a.longitude||'')){
-   el.textContent='The place changed but the coordinates did not. Weather would still come from the old location.';
-   el.className='muted error-text';
-  }else{ el.textContent=''; el.className='muted'; }
- };
- ['#wx-location'].forEach(sel=>{const el=$(sel);if(el)el.oninput=()=>{
-  /* A place edit supersedes the request that used the old text immediately.
-     Keep pending: the coordinates still belong to whatever was resolved before,
-     and remove an offered list because it describes the old place. */
-  lookupSequence++;
-  /* Any place edit makes the current coordinate pair stale, including after a
-     successful but unsaved lookup: those coordinates describe the result that
-     was just renamed, not the new text. Keep Save pending until another lookup
-     fills the pair or both coordinates are entered explicitly. */
-  note.textContent='Place changed — look it up again before saving.';
-  setPending(true);
-  warn();
- }});
- /*
-  * Typing coordinates takes over from an offered list, but only once both are
-  * the user's: clearing after one edit would leave the other half of the pair
-  * from the earlier lookup. Either edit supersedes a lookup still in flight and
-  * removes the offered list, so a visible candidate can never silently stop
-  * working after its generation was invalidated.
-  */
- let filled=false,touchedLat=false,touchedLon=false;
- ['#wx-lat','#wx-lon'].forEach(sel=>{const el=$(sel);if(el)el.oninput=()=>{
-  lookupSequence++;
-  if(lookupPending())note.textContent='Manual coordinates in progress — enter both before saving.';
-  if(sel==='#wx-lat')touchedLat=true;else touchedLon=true;
-  if(touchedLat&&touchedLon)setPending(false);
-  warn();
- }});
- warn();
- const fill=(latitude,longitude,place,message,id)=>{
-  if(id!==lookupSequence)return;
-  filled=true;touchedLat=false;touchedLon=false;
-  $('#wx-lat').value=(+latitude).toFixed(4);
-  $('#wx-lon').value=(+longitude).toFixed(4);
-  if(place)$('#wx-location').value=place;
-  /* These coordinates are this place's, so the pending state is over. */
-  setPending(false);
-  note.textContent=message;
-  warn();
- };
- const describe=h=>[h.name,h.admin1,h.admin2,h.country_code].filter(Boolean).join(', ');
- /*
-  * An ambiguous answer is never filled in silently. Taking hits[0] is how the
-  * device ended up reporting one town's weather under another town's name, and
-  * a qualifier this geocoder cannot use leaves the whole world to choose from:
-  * "Carnforth, Lancashire" matches nothing because a county is not a country or
-  * a first-level area, and the bare name matches the English town and an Iowa
-  * one. Show what matched, with the country, and let the user pick. Two places
-  * can still share a name, a first-level area and a country, so a label that
-  * would repeat falls back to its coordinates rather than showing two identical
-  * buttons for different locations.
-  */
- const offer=(hits,prefix,id)=>{
-  if(id!==lookupSequence)return false;
-  const labels=hits.map(describe),repeated=labels.map(l=>labels.filter(x=>x===l).length>1);
-  note.innerHTML=esc(prefix)+' <strong>Choose the place:</strong> '+hits.map((h,i)=>
-   `<button class="secondary-btn wx-candidate" data-index="${i}">${esc(repeated[i]
-     ? labels[i]+` ${(+h.latitude).toFixed(2)}, ${(+h.longitude).toFixed(2)}` : labels[i])}</button>`).join(' ');
-  /*
-   * A choice is still pending: the coordinates on screen belong to whatever was
-   * looked up before, so Save stays shut until one of these is picked -- and
-   * stays shut through an edit, because bindDirty would otherwise re-enable it
-   * and the name could be stored against those coordinates.
-   */
-  setPending(true);
-  $$('.wx-candidate').forEach(button=>button.onclick=()=>{
-   const hit=hits[+button.dataset.index]; if(!hit)return;
-   fill(hit.latitude,hit.longitude,
-        [hit.name,hit.admin1].filter(Boolean).join(', '),'Found '+describe(hit),id);
-  });
-  return true;
- };
- /*
-  * A UK postcode is the input this geocoder cannot answer: it resolves place
-  * names worldwide and US ZIP codes, and returns nothing at all for "PR1 2AB"
-  * or "SW1A 1AA". The most natural thing to type for a UK home therefore
-  * looked like a dead button while "78701" worked. postcodes.io is free,
-  * needs no account, and answers a postcode directly.
-  */
- const UK_POSTCODE=/^[A-Z]{1,2}[0-9][A-Z0-9]?\s?[0-9][A-Z]{2}$/i;
- /* A lookup in flight means the coordinates on screen may still belong to the
-    previous place, so Save stays shut -- and the flag is what holds it shut:
-    bindDirty re-enables the button on any edit, so the save handlers check this
-    as well as the button's state. */
- const save=$('#save-wx');
- /*
-  * Pending means "the coordinates on screen are not this place's yet". Save is
-  * shut while it holds, and opened again when it clears -- the fields are filled
-  * programmatically, so nothing else would re-enable the button.
-  */
- const setPending=pending=>{if(!save)return;if(pending){save.dataset.lookupPending='1';save.disabled=true}else{delete save.dataset.lookupPending;save.disabled=false}};
- /*
-  * Only the newest lookup may write anything, and the counter lives outside this
-  * binding: a re-render binds the card again, and a response still in flight
-  * from the previous binding must not land in the new one.
-  */
- lookupSequence++;
- /* Not mid-lookup, and a request from an earlier binding is superseded -- but
-    the button keeps the state the render gave it, so a fresh card still needs
-    an edit (or a lookup) before it can be saved. */
- if(save)delete save.dataset.lookupPending;
- $('#wx-lookup').onclick=async()=>{
-  const place=$('#wx-location').value.trim();
-  if(!place){note.textContent='Enter a place first';return}
-  /* This request's number: anything older must not write, and a re-bind bumps
-     the sequence so a request from before the re-render cannot either. */
-  const mine=++lookupSequence;
-  filled=false;touchedLat=false;touchedLon=false;
-  setPending(true);
-  note.textContent='Looking up…';
-  try{
-   let postcodeMissed=false;
-   if(UK_POSTCODE.test(place)){
-    const pr=await fetch('https://api.postcodes.io/postcodes/'
-                         +encodeURIComponent(place),{cache:'no-store'});
-    if(pr.ok){
-     const p=(await pr.json()).result||{};
-     if(Number.isFinite(+p.latitude)&&Number.isFinite(+p.longitude)){
-      fill(p.latitude,p.longitude,
-           [p.postcode,p.admin_district||p.region||p.country].filter(Boolean).join(', '),
-           `Found ${[p.postcode,p.admin_district||p.country||''].filter(Boolean).join(', ')}`,mine);
-      return;
-     }
-    }
-    postcodeMissed=pr.status===404;
-   }
-   /* Queried from this browser rather than the device: the daemon is a
-      single bounded poll() loop with no threads, and a blocking lookup
-      inside it would stall every other request. Explicit button, so no
-      request leaves the browser unless it is asked for. */
-   const search=async name=>{
-    const r=await fetch('https://geocoding-api.open-meteo.com/v1/search?count=5&language=en&format=json&name='
-                        +encodeURIComponent(name),{cache:'no-store'});
-    return (await r.json()).results||[];
-   };
-   let used=place,dropped=false,hits=await search(place);
-   /* The geocoder's qualifier has to be an exact country or first-level area,
-      so "Carnforth, Lancashire" (a county, admin2) matches nothing while
-      "Carnforth" and "Carnforth, England" do. Retry without the qualifier
-      rather than reporting no match for a place that exists -- but the retry
-      is offered, never accepted on the user's behalf, because the bare name can
-      match a different region or country. */
-   if(!hits.length&&place.includes(',')){
-    used=place.split(',')[0].trim();
-    if(used&&used!==place){hits=await search(used);if(hits.length)dropped=true;}
-   }
-   if(!hits.length){
-    note.textContent=postcodeMissed
-      ? 'That postcode was not found — a retired postcode is the usual reason. Check the spelling, or enter the town name.'
-      : 'No match for that place. Check the spelling, or enter a town or city name (a UK postcode works too).';
-    return;
-   }
-   if(dropped){offer(hits,`Nothing matched "${place}". Closest name matches:`,mine);return}
-   if(hits.length>1){offer(hits,`${hits.length} places match "${place}".`,mine);return}
-   const h=hits[0];
-   fill(h.latitude,h.longitude,[h.name,h.admin1].filter(Boolean).join(', '),
-        `Found ${describe(h)}`,mine);
-  }catch(e){ if(mine===lookupSequence)note.textContent='Lookup failed: '+e.message; }
-  /* Only a lookup that placed the coordinates ends the pending state: a miss, a
-     failure or an offered list leaves them belonging to whatever was resolved
-     before, so saving stays shut until the user resolves it. */
-  finally{ if(mine===lookupSequence&&filled)setPending(false); }
- };
-}
-function bindWeather(a){
- if(a.unsupported||!$('#wx-provider'))return;
- /* The saved place, for the stale-coordinate guard below: bindWeatherLookup
-    keeps its own copy, and this handler cannot see it. */
- const startLoc=(a.home_location||'').trim();
- $('#wx-location').value=a.home_location||'';
- $('#wx-lat').value=a.latitude||'';
- $('#wx-lon').value=a.longitude||'';
- bindDirty(['#wx-provider','#wx-location','#wx-lat','#wx-lon'],'#save-wx');
- bindWeatherLookup(a);
- $('#save-wx').onclick=()=>{
-  const loc=$('#wx-location').value.trim();
-  const lat=$('#wx-lat').value.trim(), lon=$('#wx-lon').value.trim();
-  if(loc&&(!lat||!lon)){toast('Look up the coordinates first — an empty coordinate is ignored by the device',true);return}
-  if(lookupPending()){toast('Finish the lookup first — the coordinates on screen are not for that place yet.',true);return}
-  /* The same rule the Integrations renderer applies: a renamed place that keeps
-     the old coordinates would report the old town's weather under the new name. */
-  if(loc&&startLoc&&loc!==startLoc&&lat===(a.latitude||'')&&lon===(a.longitude||'')){
-   toast('The place changed but the coordinates did not. Look them up before saving.',true);return}
-  mutate('/assistant',{weather_provider:wxId($('#wx-provider').value),home_location:loc,
-                       latitude:lat,longitude:lon},'Home location saved');};}
 /*
  * Internet radio stations.
  *
@@ -1940,20 +1674,6 @@ async function radioPanel(host){
  host.insertAdjacentHTML('beforeend',collapsiblePanel('Internet radio',radioPanelBody(r),'radio-stations wide'));
  bindRadio(r);}
 /*
- * integrations-ui.js renders the live Integrations page and never draws the
- * home-location card, so on the shipped UI there is nowhere to set a home
- * address at all. Add it here, high on the page, when the renderer that ran
- * did not already produce one.
- */
-async function homeLocationPanel(host){
- if($('.weather-provider',host))return;
- const a=await api('/assistant').catch(e=>({unsupported:e.message}));
- const card=weatherCard(a);
- if(!card||!host.isConnected)return;
- const anchor=$('.voice-assistants',host);
- if(anchor)anchor.insertAdjacentHTML('afterend',card);else host.insertAdjacentHTML('afterbegin',card);
- bindWeather(a);}
-/*
  * Both panels fetch before they insert, and a re-render can start during that
  * fetch -- the sign-in poll on this page does exactly that. Two invocations
  * would then both see no panel and both append one. Claim the grid
@@ -1964,7 +1684,6 @@ async function integrationsExtras(){
  const grid=$('.integration-grid',content),host=grid||content;
  if(!host)return;
  if(grid){if(grid.dataset.extras)return;grid.dataset.extras='1'}
- await homeLocationPanel(host);
  await radioPanel(host);}
 /*
  * The Integrations page is rendered by integrations-ui.js, which loads after
@@ -1979,22 +1698,10 @@ function installIntegrationsExtras(){
  const inner=integrationsPage,wrapped=async function(){const out=await inner.apply(this,arguments);await integrationsExtras();return out};
  wrapped.extrasWrapped=true;
  globalThis.integrationsPage=wrapped;}
-/*
- * Per-integration copy. Spotify Connect needs its own line because the thing
- * that usually goes wrong is not the toggle: it needs a Premium account, and
- * the device only appears in the Spotify app once the daemon is running and on
- * the same network.
- *
- * Tidal is named here deliberately. It has no open Connect protocol -- it is
- * licensed to partner hardware and there is no public SDK -- so there is no
- * honest toggle to offer. Saying that plainly, next to the two transports that
- * do work for it, is more useful than a switch that could never function.
- */
+/* Per-integration copy. */
 function integrationBlurb(x){
  if(x.id==='rest')return 'Versioned local device API.';
- if(x.id==='spotify')return 'Appear as a speaker in the Spotify app. Requires a Spotify Premium account; playback is handled on the device and audio never leaves your network.';
- if(x.id==='airplay2')return 'Appear as an AirPlay 2 speaker. This is also how Tidal, Apple Music and anything else without an open protocol can play here \u2014 cast from the app.';
- if(x.id==='bluetooth')return 'Pair a phone or laptop and play to this device directly. A second route for apps with no open casting protocol, including Tidal.';
+ if(x.id==='bluetooth')return 'Pair a phone or laptop and play to this device directly. For phones and apps that cannot play through Music Assistant.';
  if(x.id==='sendspin')return 'Join Music Assistant as a Sendspin speaker for synchronized multiroom audio. Pair it once with its token; volume follows Music Assistant both ways, and a mute there silences music but not alarms or timers.';
  return 'Optional local integration; no cloud connection required.';
 }
@@ -2504,83 +2211,6 @@ function bindRecovery(){
  };
  const stop=$('#recovery-stop');
  if(stop)stop.onclick=()=>post('/network/recovery/stop',{},'Recovery access point stopped');
-}
-/* Recent voice: a short, private, newest-first ring kept on the device. The
-   transcript and reply are fetched only when a turn is opened, and every
-   collection/detail/clear request is generation-scoped so a late response can
-   never overwrite a newer page or a cleared list. */
-const VOICE_HISTORY_MAX=10;
-let voiceHistorySeq=0;
-/* The canonical ring (voice_history.c) serializes each turn's moment as an ISO
-   8601 `timestamp` with a numeric offset, e.g. "2026-09-30T21:00:12+00:00";
-   the pre-0.14 latency alias used `at_ms` (epoch milliseconds) and the local
-   Simulation cache uses `at`. Resolve all three to epoch milliseconds, and
-   return NaN for a missing or unparseable value so callers can fall back
-   instead of printing "Invalid Date" or NaN. */
-function voiceTurnStamp(t){
- if(!t)return NaN;
- let raw=t.timestamp;
- if(raw==null||raw==='')raw=t.at_ms!=null?t.at_ms:t.at;
- if(raw==null||raw==='')return NaN;
- if(typeof raw==='number')return Number.isFinite(raw)?raw:NaN;
- const text=String(raw).trim();
- if(/^-?\d+(\.\d+)?$/.test(text)){const n=Number(text);return Number.isFinite(n)?n:NaN}   /* legacy numeric or numeric string */
- const parsed=Date.parse(text);   /* canonical ISO 8601 timestamp */
- return Number.isFinite(parsed)?parsed:NaN;
-}
-function voiceTurnTime(t){const v=voiceTurnStamp(t);return Number.isFinite(v)&&v>0?new Date(v).toLocaleTimeString():'—'}
-function voiceTurnPreview(t){return String(t.preview||t.transcript_preview||'').slice(0,80)}
-function voiceTurnStatus(t){return String(t.status||'complete')}
-/* Only the canonical terminal success status reads as success; every other
-   status (stt_failed, assistant_failed, tts_failed, timed_out) is a failure and
-   a cancelled turn is neutral -- an unrecognised status must never be styled
-   green just because it does not match a failure regex. */
-function voiceTurnStatusClass(status){return status==='completed'?'ok':(status==='cancelled'?'neutral':'error')}
-function voiceHistoryRows(turns){
- const list=Array.isArray(turns)?turns.slice():[];
- list.sort((a,b)=>{const av=voiceTurnStamp(a),bv=voiceTurnStamp(b);return (Number.isFinite(bv)?bv:0)-(Number.isFinite(av)?av:0)});
- return list.slice(0,VOICE_HISTORY_MAX);
-}
-function voiceHistoryPanel(){
- return panel('Recent voice',
-  `<p class="muted">Newest first. This is a short, private ring of the last ${VOICE_HISTORY_MAX} voice turns kept on the device; the transcript and reply are fetched only when you open a turn.</p>`+
-  `<div class="button-row">${action('Refresh','voice-refresh')}${action('Clear','voice-clear','danger-btn')}</div>`+
-  `<div id="voice-history" class="voice-history" role="list"><p class="muted">Loading recent voice turns…</p></div>`,'voice-history-panel');
-}
-async function voiceHistoryLoad(){
- const generation=++voiceHistorySeq,renderGen=state.renderGeneration;
- let h;
- try{h=await api('/assistant/history')}
- catch(e){if(generation!==voiceHistorySeq||state.renderGeneration!==renderGen)return;const b=$('#voice-history');if(b)b.innerHTML=`<p class="error-text">${esc(e.message)}</p>`;return}
- if(generation!==voiceHistorySeq||state.renderGeneration!==renderGen)return;
- const b=$('#voice-history');if(!b)return;
- const turns=voiceHistoryRows(h&&h.turns);
- b.innerHTML=turns.length?turns.map(t=>{const id=esc(t.id);return `<div class="voice-turn" role="listitem" data-id="${id}"><div class="voice-turn-head"><time>${esc(voiceTurnTime(t))}</time><span class="status ${voiceTurnStatusClass(voiceTurnStatus(t))}">${esc(voiceTurnStatus(t))}</span><button class="secondary-btn voice-detail" data-id="${id}">Details</button></div><p class="voice-preview">${esc(voiceTurnPreview(t))||'<span class="muted">No transcript</span>'}</p><div class="voice-detail-body" hidden></div></div>`}).join(''):'<p class="muted">No voice turns recorded yet.</p>';
- $$('.voice-detail',b).forEach(btn=>btn.onclick=()=>voiceHistoryDetail(btn.dataset.id,btn));
-}
-async function voiceHistoryDetail(id,btn){
- const box=btn&&btn.closest?btn.closest('.voice-turn'):null,body=box&&box.querySelector?box.querySelector('.voice-detail-body'):null;
- if(!body)return;
- const generation=voiceHistorySeq,renderGen=state.renderGeneration;
- body.hidden=false;body.innerHTML='<p class="muted">Loading…</p>';
- let d;
- try{d=await api('/assistant/history/'+encodeURIComponent(id))}
- catch(e){if(generation===voiceHistorySeq&&state.renderGeneration===renderGen&&body.isConnected!==false)body.innerHTML=`<p class="error-text">${esc(e.message)}</p>`;return}
- if(generation!==voiceHistorySeq||state.renderGeneration!==renderGen||body.isConnected===false)return;
- body.innerHTML=`<dl class="facts"><dt>Transcript</dt><dd>${esc(d.transcript||'—')}</dd><dt>Response</dt><dd>${esc(d.response||'—')}</dd><dt>Status</dt><dd>${esc(d.status||'complete')}</dd></dl>`;
-}
-async function voiceHistoryClear(){
- const renderGen=state.renderGeneration;voiceHistorySeq++;   /* invalidate in-flight loads and details */
- try{await api('/assistant/history',{method:'DELETE'})}
- catch(e){toast(e.message,true);return}
- if(state.renderGeneration!==renderGen)return;
- const b=$('#voice-history');if(b)b.innerHTML='<p class="muted">No voice turns recorded yet.</p>';
- toast('Recent voice cleared');
-}
-function bindVoiceHistory(){
- const refresh=$('#voice-refresh');if(refresh)refresh.onclick=()=>voiceHistoryLoad();
- const clear=$('#voice-clear');if(clear)clear.onclick=()=>voiceHistoryClear();
- voiceHistoryLoad();
 }
 if(location.hash.length>1){const legacy=decodeURIComponent(location.hash.slice(1));if(items.some(([n])=>pageSlug(n)===legacy)||pageAliases[legacy])history.replaceState(null,'','/'+legacy);}
 api('/config').then(async c=>{state.csrf=c.csrf_token;await ensureAuth(c);return Promise.all([api('/status'),api('/device'),api('/system/update').catch(()=>({supported:false,check_status:'not-checked'})),api('/system/features').catch(()=>({simulation:false}))])}).then(async([s,d,ota,features])=>{applyFeatures(features);updateVersionDisplay(d,ota);setDeviceName(d);/* The widget is shell state, so a deep link gets it from this response rather than from a second request or from a later visit to Overview. */renderSidebarStatus(s);await showPage(pageFromLocation(),false);document.body.classList.remove('auth-pending')}).catch(error=>{if(state.authMode==='users'||state.authMode==='bearer-token')redirectToLogin();else{markStartupUnavailable();document.body.classList.remove('auth-pending');errorView(error)}});

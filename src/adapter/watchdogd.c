@@ -357,12 +357,6 @@ int main(int argc, char **argv)
          "/etc/init.d/libreecho-btd.init", 1, NULL, OWNER_ANY},
         {"radiod", PROBE_SOCKET, "/run/libreecho/radio.sock",
          "/etc/init.d/libreecho-radiod.init", 1, NULL, OWNER_ANY},
-        /* Lived stays available while disarmed so the UI can select GPT-Live. */
-        {"lived", PROBE_SOCKET, "/run/libreecho/live.sock",
-         "/etc/init.d/libreecho-lived.init", 1, NULL, OWNER_ANY},
-        /* Status can wait behind an in-flight provider response. */
-        {"agentd", PROBE_PIDFILE, "/var/run/libreecho-agentd.pid",
-         "/etc/init.d/libreecho-agentd.init", 1, NULL, OWNER_LOCAL},
         /* In-process synthesis can occupy the status path for one utterance.
            Home Assistant mode keeps ttsd up too: reminders and the esphomed
            announce action speak through it. */

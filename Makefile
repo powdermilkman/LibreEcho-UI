@@ -29,7 +29,7 @@ CFLAGS ?= -O2
 BUILD = build
 TARGET = $(BUILD)/libreecho-web
 LOGD_TARGET = $(BUILD)/libreecho-logd
-ADAPTER_TARGETS = $(BUILD)/libreecho-networkd $(BUILD)/libreecho-timed $(BUILD)/libreecho-audiod $(BUILD)/libreecho-micd $(BUILD)/libreecho-ledd $(BUILD)/libreecho-buttond $(BUILD)/libreecho-watchdogd $(BUILD)/libreecho-timerd $(BUILD)/libreecho-capture-mux $(BUILD)/libreecho-radiod $(BUILD)/libreecho-btd $(BUILD)/libreecho-airplayd $(BUILD)/libreecho-ttsd $(BUILD)/libreecho-sttd $(BUILD)/libreecho-agentd $(BUILD)/libreecho-esphomed $(BUILD)/libreecho-lived $(BUILD)/libreecho-sttd-wyoming $(BUILD)/libreecho-ttsd-wyoming $(BUILD)/libreecho-mdnsd
+ADAPTER_TARGETS = $(BUILD)/libreecho-networkd $(BUILD)/libreecho-timed $(BUILD)/libreecho-audiod $(BUILD)/libreecho-micd $(BUILD)/libreecho-ledd $(BUILD)/libreecho-buttond $(BUILD)/libreecho-watchdogd $(BUILD)/libreecho-timerd $(BUILD)/libreecho-capture-mux $(BUILD)/libreecho-radiod $(BUILD)/libreecho-btd $(BUILD)/libreecho-airplayd $(BUILD)/libreecho-ttsd $(BUILD)/libreecho-sttd $(BUILD)/libreecho-esphomed $(BUILD)/libreecho-sttd-wyoming $(BUILD)/libreecho-ttsd-wyoming $(BUILD)/libreecho-mdnsd
 NETWORKD_SOURCES = src/adapter/networkd.c src/adapter/network_health.c \
 	src/adapter/gateway_probe.c src/adapter/network_recovery.c \
 	src/adapter/adapter_server.c src/log.c
@@ -60,16 +60,6 @@ TTSD_SOURCES = src/adapter/ttsd.c src/adapter/tts_engine_mock.c src/adapter/adap
 TTSD_SHERPA_CXX_SOURCES = src/adapter/tts_engine_sherpa.cpp
 STTD_SOURCES = src/adapter/sttd.c src/adapter/stt_engine_mock.c src/adapter/adapter_server.c src/log.c
 STTD_SHERPA_CXX_SOURCES = src/adapter/stt_engine_sherpa.cpp
-AGENTD_SOURCES = src/adapter/agentd.c src/adapter/stop_intent.c src/adapter/timer_intent.c src/adapter/timer_schedule.c src/adapter/llm_provider.c \
-	src/adapter/llm_codex.c src/adapter/llm_openai.c src/adapter/llm_http.c src/adapter/llm_store.c \
-	src/adapter/voice_reply.c src/adapter/voice_playback.c \
-	src/adapter/voice_pipeline.c src/adapter/voice_stream.c src/adapter/voice_ns.c \
-	src/adapter/voice_whisper.c \
-	src/adapter/voice_history.c \
-	src/adapter/voice_listening_led.c \
-	src/adapter/spoken_time.c \
-	src/adapter/adapter_client.c src/adapter/adapter_server.c \
-	src/config_store.c src/json.c src/log.c
 # ESPHome Noise is mandatory in every shipped build. Host developers may use
 # system mbedTLS 3.6 headers/libraries, or an already-staged static prefix:
 #   make ESPHOMED_TLS_PREFIX=/path/to/mbedtls all
@@ -90,13 +80,6 @@ ESPHOMED_CRYPTO_PYTHON ?= python3
 ESPHOMED_AIO_PYTHON ?= python3
 # The real-HA gate is separate from native-client interoperability.
 ESPHOME_HA_PYTHON ?=
-LIVED_SOURCES = src/adapter/lived.c src/adapter/live_session.c \
-	src/adapter/live_ring.c src/adapter/live_transport_mock.c \
-	src/adapter/live_transport_realtime.c src/adapter/live_audio_out.c \
-	src/adapter/live_tools.c src/adapter/timer_intent.c src/adapter/radio_resample.c \
-	src/adapter/live_b64.c src/adapter/ws_client.c src/adapter/live_dns.c \
-	src/adapter/llm_store.c src/adapter/live_ha.c \
-	src/adapter/adapter_client.c src/adapter/adapter_server.c src/json.c src/log.c
 LOGD_SOURCES = src/logd.c src/log.c
 TLS_SOURCES = $(if $(and $(strip $(WEB_TLS_LIBS)),$(strip $(RADIOD_TLS_LIBS))),src/tls.c,src/tls_stub.c)
 TLS_AVAILABLE = $(if $(and $(strip $(WEB_TLS_LIBS)),$(strip $(RADIOD_TLS_LIBS))),1,0)
@@ -124,14 +107,12 @@ BTD_OBJECTS = $(BTD_SOURCES:src/%.c=$(BUILD)/%.o)
 AIRPLAYD_OBJECTS = $(AIRPLAYD_SOURCES:src/%.c=$(BUILD)/%.o)
 TTSD_OBJECTS = $(TTSD_SOURCES:src/%.c=$(BUILD)/%.o)
 STTD_OBJECTS = $(STTD_SOURCES:src/%.c=$(BUILD)/%.o)
-AGENTD_OBJECTS = $(AGENTD_SOURCES:src/%.c=$(BUILD)/%.o)
 ESPHOMED_OBJECTS = $(ESPHOMED_SOURCES:src/%.c=$(BUILD)/%.o)
-LIVED_OBJECTS = $(LIVED_SOURCES:src/%.c=$(BUILD)/%.o)
 LOGD_OBJECTS = $(LOGD_SOURCES:src/%.c=$(BUILD)/%.o)
 comma := ,
 GC_LDFLAGS ?= $(if $(filter Darwin,$(shell uname -s)),-Wl$(comma)-dead_strip,-Wl$(comma)--gc-sections)
 
-.PHONY: all adapters clean release provenance test install test-wyoming-protocol test-esphome check-esphomed-crypto test-voice-listening-feedback
+.PHONY: all adapters clean release provenance test install test-wyoming-protocol test-esphome check-esphomed-crypto
 all: CPPFLAGS += -DLE_DEV_CONTROLS=1
 all: $(TARGET) $(LOGD_TARGET) adapters
 
@@ -185,10 +166,6 @@ $(BUILD)/libreecho-ttsd: $(TTSD_OBJECTS)
 
 $(BUILD)/libreecho-sttd: $(STTD_OBJECTS)
 	$(CROSS_COMPILE)$(CC) $(CFLAGS) $(STTD_OBJECTS) $(LDFLAGS) -o $@
-
-$(BUILD)/libreecho-agentd: $(AGENTD_OBJECTS)
-	$(CROSS_COMPILE)$(CC) $(CFLAGS) $(AGENTD_OBJECTS) $(LDFLAGS) \
-		-lpthread -lm -o $@
 
 # The shared supervisor ships in the image like the other daemons, so it is
 # built with the same language level, warnings and feature macros rather than a
@@ -421,64 +398,7 @@ $(BUILD)/test-esphome-remote-timer: tests/test_esphome_remote_timer.c src/adapte
 		-ffunction-sections -fdata-sections $(GC_LDFLAGS) -Isrc -Isrc/adapter $< \
 		src/adapter/timer_schedule.c src/adapter/adapter_server.c src/json.c src/log.c -o $@
 
-$(BUILD)/libreecho-lived: $(LIVED_OBJECTS) $(TLS_SOURCES:src/%.c=$(BUILD)/%.o)
-	$(CROSS_COMPILE)$(CC) $(CFLAGS) $(LIVED_OBJECTS) \
-		$(TLS_SOURCES:src/%.c=$(BUILD)/%.o) $(LDFLAGS) $(WEB_TLS_LIBS) -o $@
 
-LIVE_TEST_CFLAGS = $(CPPFLAGS) $(CSTD) $(WARN) $(CFLAGS) -Isrc -Isrc/adapter
-
-$(BUILD)/test-live-ring: tests/test_live_ring.c src/adapter/live_ring.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-
-$(BUILD)/test-live-session: tests/test_live_session.c src/adapter/live_session.c \
-		src/adapter/live_ring.c src/adapter/live_transport_mock.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-
-$(BUILD)/test-live-tools: tests/test_live_tools.c src/adapter/live_tools.c \
-		src/adapter/timer_intent.c src/adapter/adapter_client.c src/adapter/adapter_server.c \
-		src/adapter/live_ha.c src/adapter/live_dns.c \
-		src/json.c src/log.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-
-$(BUILD)/test-live-ha: tests/test_live_ha.c src/adapter/live_tools.c src/adapter/live_ha.c \
-		src/adapter/live_dns.c src/adapter/timer_intent.c src/adapter/adapter_client.c \
-		src/adapter/adapter_server.c src/json.c src/log.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-$(BUILD)/test-live-audio-out: tests/test_live_audio_out.c \
-		src/adapter/live_audio_out.c src/adapter/radio_resample.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-
-$(BUILD)/test-ws-client: tests/test_ws_client.c src/adapter/ws_client.c \
-		src/adapter/live_b64.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-
-$(BUILD)/test-live-dns: tests/test_live_dns.c src/adapter/live_dns.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-
-
-$(BUILD)/test-lived: tests/test_lived.c $(BUILD)/libreecho-lived
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) tests/test_lived.c -o $@
-
-test-lived: $(BUILD)/test-live-ring $(BUILD)/test-live-session \
-		$(BUILD)/test-live-tools $(BUILD)/test-live-ha $(BUILD)/test-live-audio-out \
-		$(BUILD)/test-ws-client $(BUILD)/test-live-dns $(BUILD)/test-lived
-	./$(BUILD)/test-live-ring
-	./$(BUILD)/test-live-session
-	./$(BUILD)/test-live-tools
-	./$(BUILD)/test-live-ha
-	./$(BUILD)/test-live-audio-out
-	./$(BUILD)/test-ws-client
-	./$(BUILD)/test-live-dns
-	./$(BUILD)/test-lived
-	sh tests/run_live_transport_e2e.sh
 
 $(BUILD)/libreecho-sttd-wyoming: src/adapter/sttd.c \
 		src/adapter/stt_engine_wyoming.c src/adapter/wyoming_client.c \
@@ -646,11 +566,6 @@ $(BUILD)/test-adapter-client-events: tests/test_adapter_client_events.c \
 	@mkdir -p $(BUILD)
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror \
 		-Isrc -Isrc/adapter $^ -o $@
-
-$(BUILD)/test-timer-intent: tests/test_timer_intent.c \
-		src/adapter/timer_intent.c
-	@mkdir -p $(BUILD)
-	$(CC) $(CSTD) $(WARN) -Werror -Isrc $^ -o $@
 
 $(BUILD)/test-timer-schedule: tests/test_timer_schedule.c \
 		src/adapter/timer_schedule.c
@@ -1017,15 +932,6 @@ $(BUILD)/test-voice-ns: tests/test_voice_ns.c src/adapter/voice_ns.c src/adapter
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc -Isrc/adapter $(filter %.c,$^) -lm -o $@
 
-$(BUILD)/test-voice-pipeline-noise: tests/test_voice_pipeline_noise.c \
-		src/adapter/voice_pipeline.c src/adapter/voice_stream.c \
-		src/adapter/voice_ns.c src/adapter/voice_whisper.c src/adapter/voice_listening_led.c \
-		src/adapter/adapter_client.c src/adapter/adapter_server.c \
-		src/json.c src/log.c
-	@mkdir -p $(BUILD)
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc -Isrc/adapter $^ -lpthread -lm -o $@
-
 $(BUILD)/test-voice-aec: tests/test_voice_aec.c src/adapter/voice_aec.c
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc -I$(SPEEX_PREFIX)/include \
@@ -1104,10 +1010,6 @@ $(BUILD)/test-voice-aec-guard: tests/test_voice_aec_guard.c \
 		-Wpedantic -Werror -Isrc -Isrc/adapter -I$(SPEEX_PREFIX)/include \
 		$^ $(SPEEX_PREFIX)/lib/libspeexdsp.a -lm -o $@
 
-$(BUILD)/test-spoken-time: tests/test_spoken_time.c src/adapter/spoken_time.c
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc $^ -o $@
-
 $(BUILD)/test-timezone: tests/test_timezone.c src/timezone.h
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc tests/test_timezone.c -o $@
@@ -1134,99 +1036,15 @@ $(BUILD)/test-sttd: tests/test_sttd.c src/adapter/adapter_client.c \
 		-Wpedantic -Werror -Isrc tests/test_sttd.c \
 		src/adapter/adapter_client.c src/log.c -o $@
 
-$(BUILD)/test-llm-provider: tests/test_llm_provider.c \
-		src/adapter/llm_provider.c src/adapter/llm_codex.c \
-		src/adapter/llm_openai.c
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc $^ -o $@
-
-$(BUILD)/mock-llm-curl: tests/mock_llm_curl.c
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror $< -o $@
-
 $(BUILD)/mock-audio-adapter: tests/mock_audio_adapter.c \
 		src/adapter/adapter_server.c
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc $^ -o $@
 
-$(BUILD)/test-llm-http: tests/test_llm_http.c src/adapter/llm_http.c \
-		$(BUILD)/mock-llm-curl
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc tests/test_llm_http.c \
-		src/adapter/llm_http.c -o $@
-
-$(BUILD)/test-llm-store: tests/test_llm_store.c src/adapter/llm_store.c
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc $^ -o $@
-
-$(BUILD)/test-agentd: tests/test_agentd.c src/adapter/adapter_client.c \
-		src/log.c $(BUILD)/libreecho-agentd $(BUILD)/mock-llm-curl \
-		$(BUILD)/mock-audio-adapter $(BUILD)/libreecho-sttd \
-		$(BUILD)/mock-voice-source
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc tests/test_agentd.c \
-		src/adapter/adapter_client.c src/log.c -lpthread -o $@
-
-$(BUILD)/test-agentd-voice-history-race: \
-		tests/test_agentd_voice_history_race.c \
-		src/adapter/adapter_client.c src/adapter/adapter_server.c \
-		src/log.c $(BUILD)/libreecho-agentd $(BUILD)/mock-llm-curl
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc tests/test_agentd_voice_history_race.c \
-		src/adapter/adapter_client.c src/adapter/adapter_server.c \
-		src/log.c -lpthread -o $@
-
-$(BUILD)/test-stop-intent: tests/test_stop_intent.c src/adapter/stop_intent.c
-	@mkdir -p $(BUILD)
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc $^ -o $@
-
-$(BUILD)/test-voice-reply: tests/test_voice_reply.c \
-		src/adapter/voice_reply.c
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc $^ -o $@
-
-$(BUILD)/test-voice-playback: tests/test_voice_playback.c \
-		src/adapter/voice_playback.c
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc $^ -lpthread -o $@
-
 $(BUILD)/mock-voice-source: tests/mock_voice_source.c \
 		src/adapter/voice_stream.c src/adapter/adapter_server.c
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc $^ -o $@
-
-$(BUILD)/test-voice-pipeline: tests/test_voice_pipeline.c \
-		src/adapter/voice_pipeline.c src/adapter/voice_stream.c \
-		src/adapter/voice_ns.c \
-		src/adapter/voice_whisper.c \
-		src/adapter/voice_listening_led.c src/adapter/adapter_client.c \
-		src/json.c $(BUILD)/libreecho-sttd $(BUILD)/mock-voice-source
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc tests/test_voice_pipeline.c \
-		src/adapter/voice_pipeline.c src/adapter/voice_stream.c \
-		src/adapter/voice_ns.c \
-		src/adapter/voice_whisper.c \
-		src/adapter/voice_listening_led.c src/adapter/adapter_client.c \
-		src/json.c src/log.c -lpthread -lm -o $@
-
-$(BUILD)/test-voice-pipeline-stop-window: tests/test_voice_pipeline_stop_window.c \
-		src/adapter/voice_pipeline.c src/adapter/voice_stream.c \
-		src/adapter/voice_ns.c src/adapter/voice_whisper.c \
-		src/adapter/voice_listening_led.c src/adapter/adapter_client.c \
-		src/adapter/adapter_server.c src/json.c $(BUILD)/libreecho-sttd
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc tests/test_voice_pipeline_stop_window.c \
-		src/adapter/voice_pipeline.c src/adapter/voice_stream.c \
-		src/adapter/voice_ns.c src/adapter/voice_whisper.c \
-		src/adapter/voice_listening_led.c src/adapter/adapter_client.c \
-		src/adapter/adapter_server.c src/json.c src/log.c -lpthread -lm -o $@
-
-$(BUILD)/test-voice-whisper: tests/test_voice_whisper.c \
-		src/adapter/voice_whisper.c
-	@mkdir -p $(BUILD)
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc tests/test_voice_whisper.c \
-		src/adapter/voice_whisper.c -o $@
 
 $(BUILD)/test-voice-pipeline-restart: tests/test_voice_pipeline_restart.c \
 	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/adapter/wyoming_client.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
@@ -1250,16 +1068,6 @@ $(BUILD)/test-home-assistant-discovery: tests/test_home_assistant_discovery_life
 		-Wpedantic -ffunction-sections -fdata-sections -Wl,--gc-sections \
 		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c \
 		src/service_env.c src/adapter/wyoming_client.c src/adapter/voice_clip_store.c -o $@
-
-$(BUILD)/test-voice-listening-feedback: \
-		tests/test_voice_listening_feedback.c \
-		src/adapter/voice_listening_led.c
-	@mkdir -p $(BUILD)
-	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc $^ -o $@
-
-test-voice-listening-feedback: $(BUILD)/test-voice-listening-feedback $(BUILD)/libreecho-esphomed
-	./$(BUILD)/test-voice-listening-feedback
-	python3 tests/test_voice_listening_callers.py
 
 $(BUILD)/libreecho-waked: src/adapter/waked.c src/adapter/voice_aec.c \
 		src/adapter/voice_aec_guard.c src/adapter/voice_reference.c src/adapter/voice_dsp.c \
@@ -1470,7 +1278,7 @@ install: $(TARGET) $(LOGD_TARGET) adapters
 	install -d $(DESTDIR)$(PREFIX)/share/libreecho/sounds
 	install -m 0644 sounds/*.raw $(DESTDIR)$(PREFIX)/share/libreecho/sounds/
 	install -m 0600 config/defaults.json $(DESTDIR)/etc/libreecho/web-config.json
-	install -m 0755 init/libreecho-web.init init/libreecho-logd.init init/libreecho-networkd.init init/libreecho-timed.init init/libreecho-audiod.init init/libreecho-micd.init init/libreecho-ledd.init init/libreecho-buttond.init init/libreecho-watchdogd.init init/libreecho-timerd.init init/libreecho-radiod.init init/libreecho-btd.init init/libreecho-airplayd.init init/libreecho-ttsd.init init/libreecho-waked.init init/libreecho-sttd.init init/libreecho-agentd.init init/libreecho-esphomed.init init/libreecho-mdnsd.init init/libreecho-lived.init $(DESTDIR)/etc/init.d/
+	install -m 0755 init/libreecho-web.init init/libreecho-logd.init init/libreecho-networkd.init init/libreecho-timed.init init/libreecho-audiod.init init/libreecho-micd.init init/libreecho-ledd.init init/libreecho-buttond.init init/libreecho-watchdogd.init init/libreecho-timerd.init init/libreecho-radiod.init init/libreecho-btd.init init/libreecho-airplayd.init init/libreecho-ttsd.init init/libreecho-waked.init init/libreecho-sttd.init init/libreecho-esphomed.init init/libreecho-mdnsd.init $(DESTDIR)/etc/init.d/
 	install -m 0644 config/ntp.conf $(DESTDIR)/etc/libreecho/ntp.conf
 	install -d $(DESTDIR)/etc/libreecho/avahi-services
 	install -m 0644 config/esphome.service $(DESTDIR)/etc/libreecho/avahi-services/esphome.service
@@ -1479,19 +1287,19 @@ clean:
 	rm -f $(BUILD)/libreecho-wyomingd $(BUILD)/libreecho-wyomingd-test $(BUILD)/test-wyomingd $(BUILD)/adapter/wyomingd.o
 	rm -f $(shell find $(BUILD) -name '*.d' 2>/dev/null)
 	rm -f $(BUILD)/.radiod-opus-flags
-	rm -rf $(BUILD)/opus-host-prefix $(BUILD)/led-core $(BUILD)/voice-history-harness
+	rm -rf $(BUILD)/opus-host-prefix $(BUILD)/led-core
 	rm -f $(BUILD)/tls.o $(BUILD)/tls_stub.o
 	rm -f $(CAPTURE_MUX_OBJECTS) $(RADIOD_OBJECTS) $(OBJECTS) $(NETWORKD_OBJECTS) $(TIMED_OBJECTS) $(AUDIOD_OBJECTS) $(MICD_OBJECTS) $(LEDD_OBJECTS) \
 		$(LOGD_OBJECTS) $(WATCHDOGD_OBJECTS) $(BTD_OBJECTS) $(AIRPLAYD_OBJECTS) $(TTSD_OBJECTS) \
 		$(TIMERD_OBJECTS) \
-		$(STTD_OBJECTS) $(AGENTD_OBJECTS) $(ESPHOMED_OBJECTS) $(LIVED_OBJECTS) \
+		$(STTD_OBJECTS) $(ESPHOMED_OBJECTS) \
 		$(ADAPTER_TARGETS) \
 		$(TARGET) $(LOGD_TARGET)
 	rm -f $(BUILD)/libreecho-waked $(BUILD)/libreecho-waked-arm32 \
 		$(BUILD)/libreecho-waked-onnx-arm32 \
 		$(BUILD)/test-voice-aec $(BUILD)/test-voice-reference \
 		$(BUILD)/test-voice-aec-guard \
-		$(BUILD)/test-voice-ns $(BUILD)/test-voice-pipeline-noise \
+		$(BUILD)/test-voice-ns \
 		$(BUILD)/test-network-health $(BUILD)/test-gateway-probe \
 		$(BUILD)/test-button-settings $(BUILD)/test-buttond-privacy \
 		$(BUILD)/test-buttond-events $(BUILD)/test-buttond-actions \
@@ -1509,29 +1317,17 @@ clean:
 		$(BUILD)/test-radiod-mp3-frames \
 		$(BUILD)/test-http-worker-registry $(BUILD)/test-http-client-state \
 		$(BUILD)/test-wake-decode \
-		$(BUILD)/test-wake-led $(BUILD)/test-clap-detector $(BUILD)/test-smoke-alarm-detector $(BUILD)/test-spoken-time $(BUILD)/test-timezone \
+		$(BUILD)/test-wake-led $(BUILD)/test-clap-detector $(BUILD)/test-smoke-alarm-detector $(BUILD)/test-timezone \
 		$(BUILD)/test-voice-stream \
-		$(BUILD)/test-sttd $(BUILD)/test-llm-provider \
-		$(BUILD)/test-llm-http $(BUILD)/mock-llm-curl \
+		$(BUILD)/test-sttd \
 		$(BUILD)/test-wyoming-protocol $(BUILD)/test-esphome-radio-controls \
 		$(BUILD)/test-esphome-remote-timer \
 		$(BUILD)/test-audiod-review $(BUILD)/test-led-night-review \
 		$(BUILD)/mock-audio-adapter \
-		$(BUILD)/test-llm-store \
-		$(BUILD)/test-agentd \
-		$(BUILD)/test-agentd-voice-history-race \
-		$(BUILD)/test-live-ring $(BUILD)/test-live-session \
-		$(BUILD)/test-live-tools $(BUILD)/test-live-ha $(BUILD)/test-live-audio-out \
-		$(BUILD)/test-ws-client $(BUILD)/test-live-dns $(BUILD)/test-lived \
-		$(BUILD)/test-voice-reply \
-		$(BUILD)/test-voice-playback \
-		$(BUILD)/test-voice-listening-feedback \
 		$(BUILD)/test-voice-pipeline-restart \
-		$(BUILD)/test-voice-whisper \
 		$(BUILD)/test-service-env-isolation \
 		$(BUILD)/test-service-cancel-linux \
 		$(BUILD)/test-voice-pipeline-env-isolation \
-		$(BUILD)/test-voice-pipeline-stop-window \
 		$(BUILD)/test-home-assistant-discovery \
 		$(BUILD)/libreecho-sttd-sherpa-arm32 \
 		$(BUILD)/sttd.arm.o $(BUILD)/stt_engine_sherpa.arm.o \
