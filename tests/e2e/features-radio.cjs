@@ -255,6 +255,12 @@ async function main() {
   await page.locator('#save-radio').click();
   await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('1 station saved'), null, { timeout: 5000 });
   await page.waitForFunction(() => document.querySelectorAll('.radio-row').length === 1, null, { timeout: 5000 });
+  /* The save re-renders the page: the old panel is dropped before the new
+     one is appended, so a count taken in between reads 0. Wait for the
+     render to settle, then require exactly one panel, never two. */
+  await page.waitForFunction(() => document.querySelectorAll('.radio-stations').length >= 1
+    && document.querySelectorAll('.radio-row').length === 1, null, { timeout: 5000 });
+  await page.waitForTimeout(400);
   assert.equal(await page.locator('.radio-stations').count(), 1, 'exactly one radio panel after a re-render');
   pass('radio: panel is present exactly once after integrationsPage re-renders');
 
