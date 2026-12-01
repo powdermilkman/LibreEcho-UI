@@ -3104,7 +3104,7 @@
      "LED and buttons"
     ],
     "summary": "Read LED state",
-    "description": "Returns available LED state. On images without ledd, the 200 response contains data.available=false and data.unavailable=true. The data object also carries idle_mode and the sleep_light, output (effective_brightness/frame_load/max_load/limited/slew_limited) and music (active/grammar/mood/effect/session) objects, matching ledd status exactly. speech_reactive is the stored preference for the ring following the assistant's voice while a reply plays (default true).",
+    "description": "Returns available LED state. On images without ledd, the 200 response contains data.available=false and data.unavailable=true. The data object also carries idle_mode and the sleep_light, output (effective_brightness/frame_load/max_load/limited/slew_limited) and music (active/grammar/mood/effect/session) objects, matching ledd status exactly. speech_reactive is the stored preference for the ring following the assistant's voice while a reply plays (default true) and speech_style its look: glow (default), bloom or drift.",
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
@@ -3118,7 +3118,7 @@
     "tags": [
      "LED and buttons"
     ],
-    "summary": "Update LED colour, brightness, music visualizer or speech_reactive preference",
+    "summary": "Update LED colour, brightness, music visualizer, speech_reactive or speech_style (glow, bloom, drift) preference",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"

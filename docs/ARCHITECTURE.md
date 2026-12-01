@@ -222,6 +222,7 @@ Each daemon owns one hardware domain and exposes it via the adapter protocol.
 | `pattern` | `{name:"speech", r, g, b, brightness, repeats, owner}` (plus the usual `profile` fields) | Voice-following glow for a spoken reply; replaces the same owner's pattern and ends with `{name:"stop", owner}`. Changes nothing while `speech_reactive` is off |
 | `speech_level` | `{level: 0-255, owner}` | Loudness of the reply for a running speech pattern; ignored for any other pattern or owner |
 | `set_speech_reactive` | `{enabled}` | Persistent preference, on by default |
+| `set_speech_style` | `{style: "glow"\|"bloom"\|"drift"}` | Persistent look of the speech pattern, `glow` by default |
 
 **Hardware detection:**
 1. Try `/sys/class/leds/` (sysfs LED class)

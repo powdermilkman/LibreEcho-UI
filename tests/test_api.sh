@@ -245,7 +245,23 @@ code=$(curl -sS -o /tmp/le-invalid-visualizer.out -w '%{http_code}' \
 [ "$code" = 400 ]
 # The ring follows the assistant's voice by default; the preference is a
 # strict boolean on the same endpoint and leaves the other fields alone.
-curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.speech_reactive == true' >/dev/null
+curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.speech_reactive == true and .data.speech_style == "glow"' >/dev/null
+# The look is one of glow, bloom or drift; anything else is refused whole.
+curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
+    -H 'Content-Type: application/json' \
+    --data '{"speech_style":"bloom"}' |
+    jq -e '.ok and .data.speech_style == "bloom" and .data.speech_reactive == true' >/dev/null
+for bad in '{"speech_style":"sparkle"}' '{"speech_style":true}' '{"speech_style":"drift","speech_reactive":"yes"}'; do
+    code=$(curl -sS -o /tmp/le-invalid-speech-style.out -w '%{http_code}' \
+        -X PUT "$URL/api/v1/led" -H "$CSRF" \
+        -H 'Content-Type: application/json' --data "$bad")
+    [ "$code" = 400 ]
+done
+curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.speech_style == "bloom"' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
+    -H 'Content-Type: application/json' \
+    --data '{"speech_style":"glow"}' |
+    jq -e '.ok and .data.speech_style == "glow"' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
     -H 'Content-Type: application/json' \
     --data '{"speech_reactive":false}' |

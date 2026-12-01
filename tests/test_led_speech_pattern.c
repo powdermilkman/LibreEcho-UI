@@ -307,6 +307,97 @@ int main(void)
                           "an older state file must leave the setting on");
     }
 
+    /* ---- 10. The look.  Glow is the default; Bloom lights the front and
+       leaves the back dark, widening with the voice; Drift keeps the whole
+       ring dimly lit with one brighter, moving region.  The choice is a
+       strict name, persisted, and bounded by the colour's brightness. ------ */
+    reset(&ctx);
+    require_condition(ctx.state.speech_style == SPEECH_STYLE_GLOW,
+                      "the look must default to glow");
+    fire(&ctx, "{\"v\":1,\"id\":1,\"cmd\":\"status\"}");
+    require_condition(response_has("\"speech_style\":\"glow\""),
+                      "status must report the look");
+    fire(&ctx, "{\"v\":1,\"id\":1,\"cmd\":\"set_speech_style\",\"args\":{\"style\":\"sparkle\"}}");
+    require_condition(!response_ok() && ctx.state.speech_style == SPEECH_STYLE_GLOW,
+                      "an unknown look must be rejected");
+    fire(&ctx, "{\"v\":1,\"id\":1,\"cmd\":\"set_speech_style\",\"args\":{\"style\":\"bloom\"}}");
+    require_condition(response_ok() && ctx.state.speech_style == SPEECH_STYLE_BLOOM,
+                      "bloom must be selectable");
+    {
+        struct led_state stored;
+
+        memset(&stored, 0, sizeof(stored));
+        default_state(&stored);
+        load_state(&stored);
+        require_condition(stored.speech_style == SPEECH_STYLE_BLOOM &&
+                              stored.speech_reactive == 1,
+                          "the look must survive a restart");
+    }
+    fire(&ctx, "{\"v\":1,\"id\":1,\"cmd\":\"status\"}");
+    require_condition(response_has("\"speech_style\":\"bloom\""),
+                      "status must report bloom");
+    fire(&ctx, SPEECH_START);
+    t = ctx.pattern_started;
+    (void)run_to(&ctx, &t, 1.0, 0);
+    {
+        unsigned int quiet_lit = 0U, loud_lit = 0U, quiet_front, loud_front;
+        size_t i;
+
+        for (i = 0; i < RING_PIXELS; i++)
+            quiet_lit += ctx.rendered_pixels[i].b ? 1U : 0U;
+        quiet_front = ctx.rendered_pixels[10].b;
+        require_condition(quiet_front > 0U &&
+                              ctx.rendered_pixels[11].b == quiet_front &&
+                              ctx.rendered_pixels[4].b == 0U &&
+                              ctx.rendered_pixels[5].b == 0U,
+                          "a quiet bloom lights the front pair and leaves the back dark");
+        require_condition(quiet_lit >= 2U && quiet_lit <= 4U,
+                          "a quiet bloom is a narrow arc");
+        (void)run_to(&ctx, &t, 2.0, 255);
+        for (i = 0; i < RING_PIXELS; i++)
+            loud_lit += ctx.rendered_pixels[i].b ? 1U : 0U;
+        loud_front = ctx.rendered_pixels[10].b;
+        require_condition(loud_lit >= 10U && loud_front > quiet_front,
+                          "a loud bloom is wider and brighter");
+        for (i = 0; i < RING_PIXELS / 2U; i++)
+            require_condition(ctx.rendered_pixels[(10U + RING_PIXELS - i) % RING_PIXELS].b ==
+                                  ctx.rendered_pixels[(11U + i) % RING_PIXELS].b,
+                              "the bloom is symmetric about the front centre");
+    }
+    fire(&ctx, ESPHOME_STOP);
+
+    fire(&ctx, "{\"v\":1,\"id\":1,\"cmd\":\"set_speech_style\",\"args\":{\"style\":\"drift\"}}");
+    require_condition(response_ok() && ctx.state.speech_style == SPEECH_STYLE_DRIFT,
+                      "drift must be selectable");
+    fire(&ctx, SPEECH_START);
+    t = ctx.pattern_started;
+    (void)run_to(&ctx, &t, 1.0, 255);
+    {
+        unsigned int low = 255U, high = 0U;
+        size_t i, head_a = 0, head_b = 0;
+
+        for (i = 0; i < RING_PIXELS; i++) {
+            if (ctx.rendered_pixels[i].b < low) low = ctx.rendered_pixels[i].b;
+            if (ctx.rendered_pixels[i].b > high) { high = ctx.rendered_pixels[i].b; head_a = i; }
+        }
+        require_condition(low > 0U && high > low * 2U,
+                          "drift keeps the whole ring lit with one brighter region");
+        (void)run_to(&ctx, &t, 2.7, 255);
+        high = 0U;
+        for (i = 0; i < RING_PIXELS; i++)
+            if (ctx.rendered_pixels[i].b > high) { high = ctx.rendered_pixels[i].b; head_b = i; }
+        require_condition(head_a != head_b, "the drift highlight moves round the ring");
+    }
+    fire(&ctx, ESPHOME_STOP);
+    /* The Listening theme's brightness still bounds a shaped look. */
+    ctx.state.profiles[PROFILE_LISTENING].brightness = 0;
+    fire(&ctx, SPEECH_START);
+    t = ctx.pattern_started;
+    (void)run_to(&ctx, &t, 1.0, 255);
+    require_condition(ring_sum(&ctx) == 0U,
+                      "a Listening theme at zero brightness keeps a shaped look dark");
+    fire(&ctx, ESPHOME_STOP);
+
     (void)unlink(STATE_PATH);
     puts("LED speech pattern: ok");
     return 0;

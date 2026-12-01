@@ -107,6 +107,18 @@
 #define SPEECH_RELEASE_S 0.22
 #define SPEECH_STALE_S 0.30
 #define SPEECH_BLEND_S 0.25
+/*
+ * The look is the owner's choice.  Glow moves the whole ring.  Bloom is an
+ * arc centred on the front of the device (between pixels 10 and 11) that
+ * widens and brightens with the voice and leaves the back dark.  Drift is a
+ * dim ring with one soft highlight that circles every SPEECH_DRIFT_TURN_S and
+ * flares with the voice.
+ */
+#define SPEECH_STYLE_GLOW  0
+#define SPEECH_STYLE_BLOOM 1
+#define SPEECH_STYLE_DRIFT 2
+#define SPEECH_STYLE_COUNT 3
+#define SPEECH_DRIFT_TURN_S 5.0
 
 /* Idle base ring modes (#110).  The indicator is the default: a resting
    device shows two dim green front-centre pixels, so "powered and listening for the
@@ -209,6 +221,11 @@ struct led_state {
     /* The ring follows the assistant's voice while it replies; on by
        default.  Off leaves the turn's own pattern running instead. */
     int speech_reactive;
+    int speech_style;
+};
+
+static const char *const speech_style_names[SPEECH_STYLE_COUNT] = {
+    "glow", "bloom", "drift"
 };
 
 
@@ -1774,6 +1791,7 @@ static void default_state(struct led_state *state)
     state->sleep_timer_minutes = 0;
     state->sleep_restore_on_boot = 0;
     state->speech_reactive = 1;
+    state->speech_style = SPEECH_STYLE_GLOW;
 }
 
 static void read_colour(struct json_span object, struct colour *colour,
@@ -1902,6 +1920,8 @@ static void load_state(struct led_state *state)
         unsigned int v;
         if (get_arg_unsigned(&r, "reactive", &v, 1) == 0)
             state->speech_reactive = (int)v;
+        if (get_arg_unsigned(&r, "style", &v, SPEECH_STYLE_COUNT - 1U) == 0)
+            state->speech_style = (int)v;
     }
 }
 
@@ -1941,7 +1961,7 @@ static int persist_state(const struct led_state *state)
         "\"idle\":{\"mode\":%d,\"policy\":%u,\"auto_off_minutes\":%d},"
         "\"sleep\":{\"mode\":%d,\"brightness\":%u,\"period_ms\":%u,"
         "\"timer_minutes\":%d,\"restore_on_boot\":%d},"
-        "\"speech\":{\"reactive\":%d},"
+        "\"speech\":{\"reactive\":%d,\"style\":%d},"
         "\"profiles\":{",
         state->current.r, state->current.g, state->current.b,
         state->current.brightness, state->boot.r, state->boot.g, state->boot.b,
@@ -1951,7 +1971,7 @@ static int persist_state(const struct led_state *state)
         state->sleep_mode,
         state->sleep_brightness, state->sleep_period_ms,
         state->sleep_timer_minutes, state->sleep_restore_on_boot,
-        state->speech_reactive ? 1 : 0);
+        state->speech_reactive ? 1 : 0, state->speech_style);
     if (n < 0 || (size_t)n >= sizeof(text))
         return -1;
     for (i = 0; i < PROFILE_COUNT; i++) {
@@ -3026,6 +3046,66 @@ static void start_speech_pattern(struct daemon_context *ctx,
     ctx->speech_rendered_at = now;
 }
 
+/* Brightness fraction of pixel i for the shaped looks at envelope `env`. */
+static double speech_pixel(int style, size_t i, double env, double elapsed)
+{
+    double distance, lobe;
+
+    if (style == SPEECH_STYLE_BLOOM) {
+        /* Pixels away from the front centre: 0.5, 1.5, ... 5.5. */
+        double half = 1.2 + 4.3 * env, edge;
+        distance = (double)((i + 2U) % RING_PIXELS) - 0.5;
+        if (distance > (double)RING_PIXELS / 2.0)
+            distance = (double)RING_PIXELS - distance;
+        if (distance < 0.0)
+            distance = -distance;
+        edge = half - distance + 0.5;
+        if (edge < 0.0) edge = 0.0;
+        if (edge > 1.0) edge = 1.0;
+        return (0.30 + 0.70 * env) * edge;
+    }
+    /* Drift: distance round the ring from the circling head. */
+    if (elapsed < 0.0)
+        elapsed = 0.0;
+    distance = elapsed / SPEECH_DRIFT_TURN_S;
+    distance = (distance - (double)(unsigned long)distance) * (double)RING_PIXELS;
+    distance = (double)i - distance;
+    if (distance < 0.0)
+        distance = -distance;
+    if (distance > (double)RING_PIXELS / 2.0)
+        distance = (double)RING_PIXELS - distance;
+    lobe = 1.0 - distance / 3.2;
+    if (lobe < 0.0)
+        lobe = 0.0;
+    return 0.14 + 0.20 * env + (0.18 + 0.62 * env) * lobe * lobe;
+}
+
+/* Bloom and Drift: one colour, a brightness per pixel.  The colour's own
+   brightness and the night cap bound the frame exactly as for a solid ring. */
+static void apply_speech_shape(struct daemon_context *ctx,
+                               const struct colour *c, double elapsed)
+{
+    struct colour capped = night_capped(ctx, *c);
+    struct led_rgb logical[RING_PIXELS];
+    double blend = 1.0;
+    size_t i;
+
+    if (elapsed >= 0.0 && elapsed < SPEECH_BLEND_S)
+        blend = elapsed / SPEECH_BLEND_S;
+    for (i = 0; i < RING_PIXELS; i++) {
+        double f = speech_pixel(ctx->state.speech_style, i, ctx->speech_env,
+                                elapsed);
+        f = ctx->speech_from + (f - ctx->speech_from) * blend;
+        if (f < 0.0) f = 0.0;
+        if (f > 1.0) f = 1.0;
+        logical[i] = (struct led_rgb){
+            (unsigned int)((double)capped.r * f + 0.5),
+            (unsigned int)((double)capped.g * f + 0.5),
+            (unsigned int)((double)capped.b * f + 0.5)};
+    }
+    output_commit_level(ctx, logical, (double)capped.brightness);
+}
+
 static void update_pattern(struct daemon_context *ctx, double now)
 {
     double elapsed = now - ctx->pattern_started;
@@ -3050,6 +3130,10 @@ static void update_pattern(struct daemon_context *ctx, double now)
         ctx->speech_env += (target - ctx->speech_env) * dt /
             ((target > ctx->speech_env ? SPEECH_ATTACK_S : SPEECH_RELEASE_S) + dt);
         ctx->speech_rendered_at = now;
+        if (ctx->state.speech_style != SPEECH_STYLE_GLOW) {
+            apply_speech_shape(ctx, &output, elapsed);
+            return;
+        }
         shown = SPEECH_FLOOR + (1.0 - SPEECH_FLOOR) * ctx->speech_env;
         if (elapsed >= 0.0 && elapsed < SPEECH_BLEND_S)
             shown = ctx->speech_from +
@@ -3423,7 +3507,7 @@ static int status_json(const struct daemon_context *ctx, char *out,
         "\"visualizer_enabled\":%s,\"visualizer_active\":%s,"
         "\"visualizer_owner\":\"%s\","
         "\"visualizer_mood\":\"%s\","
-        "\"speech_reactive\":%s,"
+        "\"speech_reactive\":%s,\"speech_style\":\"%s\","
         "\"meter_active\":%s,\"meter_value\":%u,\"meter_owner\":\"%s\","
         "\"night\":{\"enabled\":%s,\"active\":%s,"
         "\"start_minute\":%d,\"end_minute\":%d},"
@@ -3455,6 +3539,9 @@ static int status_json(const struct daemon_context *ctx, char *out,
                 ctx->visualizer_mood < VISUALIZER_MOOD_COUNT
             ? visualizer_mood_names[ctx->visualizer_mood] : "idle",
         ctx->state.speech_reactive ? "true" : "false",
+        speech_style_names[ctx->state.speech_style >= 0 &&
+                           ctx->state.speech_style < SPEECH_STYLE_COUNT
+                               ? ctx->state.speech_style : SPEECH_STYLE_GLOW],
         ctx->meter_active ? "true" : "false", ctx->meter_value,
         ctx->meter_owner,
         ctx->state.night_enabled ? "true" : "false",
@@ -3631,6 +3718,30 @@ static int handle_request(struct daemon_context *ctx, int fd,
                                  ? "{\"speech_reactive\":true}"
                                  : "{\"speech_reactive\":false}",
                              NULL);
+    }
+
+    if (strcmp(request.command, "set_speech_style") == 0) {
+        char style[16];
+        int previous = ctx->state.speech_style, chosen = -1;
+        size_t k;
+
+        if (!request.have_args ||
+            json_get_string(request.args, "style", style, sizeof(style)) != 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "set_speech_style requires a style");
+        for (k = 0; k < SPEECH_STYLE_COUNT; k++)
+            if (!strcmp(style, speech_style_names[k]))
+                chosen = (int)k;
+        if (chosen < 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "speech style must be glow, bloom or drift");
+        ctx->state.speech_style = chosen;
+        if (chosen != previous && persist_state(&ctx->state) != 0) {
+            ctx->state.speech_style = previous;
+            return send_response(fd, request.id, 0, NULL,
+                                 "speech setting could not be saved");
+        }
+        return send_response(fd, request.id, 1, "{\"speech_style\":true}", NULL);
     }
 
     /* One loudness sample for a running speech pattern.  Anything else on
