@@ -54,7 +54,7 @@ with tempfile.TemporaryDirectory(prefix='esphomed-suite-',dir=scratch) as direct
    for case in ['unsubscribe-full','disconnect-full','reconnect-full','reconnect-before-clear','sent-before-clear','sent-full','other-jobs-full','cleanup-retry','reconnect-adapter-capacity']:
     with tempfile.TemporaryDirectory(prefix='timer-',dir=d) as private:run([binary,case,private],env)
   elif name=='duck-hold':
-   for case in ['off-without-custom-level','local-turn-holds-until-playback-ends','turn-clear-and-cancel-release','level-switched-off-mid-turn','server-wake-waits-for-wake-word','no-bus-path-directory']:
+   for case in ['holds-without-custom-level','local-turn-holds-until-playback-ends','turn-clear-and-cancel-release','level-switched-off-mid-turn','server-wake-waits-for-wake-word','no-bus-path-directory']:
     with tempfile.TemporaryDirectory(prefix='duck-',dir=d) as private:run([binary,case,private],env)
   elif name=='idle':
    for case in ['quiet-owner-pinged','silent-owner-dropped','idle-disconnect-no-error-flash','active-turn-disconnect-flashes']:

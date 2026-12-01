@@ -1,9 +1,9 @@
 /* Voice-turn duck hold (#550).  esphomed keeps media ducked from wake to the
  * end of the reply by keeping duck.hold fresh beside the system bus; the
  * audio engine reads it.  These regressions pin that:
- *  - nothing is held while the owner has no custom duck level (duck.volume
- *    absent), so the default behaviour is unchanged;
- *  - with a level, the hold starts with a local turn, is re-touched about once
+ *  - the hold is taken with or without a custom duck level (duck.volume):
+ *    the level only says how far the engine ducks;
+ *  - the hold starts with a local turn, is re-touched about once
  *    a second, lasts through playback and ends when playback stops, on
  *    turn_clear and on cancel;
  *  - a server-wake stream holds only once HA reports the wake word;
@@ -29,7 +29,7 @@ static void setup(const char *d){
  snprintf(status_path,sizeof status_path,"%s/status.json",dir);snprintf(missing,sizeof missing,"%s/absent.sock",dir);
  S.status_path=status_path;S.led_path=S.timer_path=S.audio_path=S.wake_path=S.radio_path=missing;S.bus_path=bus;
  assert(!mkfifo(bus,0600));bus_reader=open(bus,O_RDONLY|O_NONBLOCK|O_CLOEXEC);assert(bus_reader>=0);
- duck_paths();assert(!strcmp(S.duck_hold_path,hold)&&!strcmp(S.duck_volume_path,level));
+ duck_paths();assert(!strcmp(S.duck_hold_path,hold));
 }
 static int exists(const char *p){struct stat st;return !lstat(p,&st)&&S_ISREG(st.st_mode);}
 static void set_level(int on){if(on){FILE *f=fopen(level,"w");assert(f);fputs("10\n",f);fclose(f);}else (void)unlink(level);}
@@ -39,9 +39,11 @@ static void bus_untouched(void){char b[64];assert(read(bus_reader,b,sizeof b)<=0
 /* A VoiceAssistantEventResponse with only the event type. */
 static void event(unsigned type){unsigned char b[8];struct ep_writer w={b,sizeof b,0,0};ep_uint(&w,1,type);voice_event(b,w.length);}
 int main(int argc,char **argv){assert(argc==3);setbuf(stdout,NULL);setup(argv[2]);
- if(!strcmp(argv[1],"off-without-custom-level")){
-  S.turn=1;run(3000);assert(!exists(hold)&&"no custom level: no hold");
-  S.turn=3;run(3000);assert(!exists(hold));S.turn=4;S.playing=1;run(3000);assert(!exists(hold));
+ if(!strcmp(argv[1],"holds-without-custom-level")){
+  run(100);assert(!exists(hold)&&"no turn: no hold");
+  S.turn=1;run(10);assert(exists(hold)&&"no custom level: the turn is still held");
+  S.turn=3;run(1100);assert(exists(hold));S.turn=4;S.playing=1;run(1100);assert(exists(hold));
+  S.playing=0;run(10);assert(!exists(hold)&&"playback stopped: hold released");
  }else if(!strcmp(argv[1],"local-turn-holds-until-playback-ends")){
   set_level(1);run(100);assert(!exists(hold)&&"no turn: no hold");
   S.turn=1;run(10);assert(exists(hold)&&"wake must take the hold at once");
@@ -57,7 +59,7 @@ int main(int argc,char **argv){assert(argc==3);setbuf(stdout,NULL);setup(argv[2]
   S.turn=1;run(10);assert(exists(hold));cancel_turn("timeout");assert(!exists(hold)&&"cancel must release the hold");
  }else if(!strcmp(argv[1],"level-switched-off-mid-turn")){
   set_level(1);S.turn=1;run(10);assert(exists(hold));
-  set_level(0);run(1100);assert(!exists(hold)&&"switching the custom level off drops the hold");
+  set_level(0);run(1100);assert(exists(hold)&&"switching the custom level off keeps the turn held");
  }else if(!strcmp(argv[1],"server-wake-waits-for-wake-word")){
   set_level(1);S.turn=1;S.server_turn=1;run(3000);assert(!exists(hold)&&"server wake stream waiting for its wake word must not duck");
   S.turn=2;run(3000);assert(!exists(hold));

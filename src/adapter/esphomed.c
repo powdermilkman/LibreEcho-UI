@@ -122,8 +122,8 @@ struct state {
  int noise_suppression;struct le_voice_ns ns;
  char conversation[128],tts_url[1024],next_url[1024],result[24];int continue_turn,run_end,early_tts,playing,announcement,pipeline,tts_done,timer_pending;
  time_t result_time;struct esp_playback playback;int mdns_fd;
- /* Voice-turn duck hold (#550): duck.hold/duck.volume beside the system bus; held: the hold file is ours; refresh: next re-touch (ms). */
- char duck_hold_path[256],duck_volume_path[256];int duck_held,server_heard;uint64_t duck_refresh;
+ /* Voice-turn duck hold (#550): duck.hold beside the system bus; held: the hold file is ours; refresh: next re-touch (ms). */
+ char duck_hold_path[256];int duck_held,server_heard;uint64_t duck_refresh;
  char process_start[32],boot_id[64],listener_inode[32];unsigned listener_port;
  /* set_ring (#397): when its ledd overlay ends; 0 when none is running. */
  uint64_t action_ring_end;
@@ -323,27 +323,26 @@ static void playback_stopped(void){if(!S.playing)return;S.playing=0;event_send(A
  * chime, the listening window, the thinking pause and the reply.  A server
  * wake stream (turn 1-2 while HA listens for its own wake word) only counts
  * once HA reports the wake word or STT start (server_heard).  Nothing is
- * written to the bus itself: other writers (chimes, replies) share it.  The hold follows the owner's
- * custom duck level: it is only taken while audiod publishes duck.volume, so
- * "Custom media duck level" off (the default) keeps today's behaviour.  The
+ * written to the bus itself: other writers (chimes, replies) share it.  The
+ * hold is taken whether or not the owner set a custom duck level: the level
+ * (duck.volume) only says how far the engine ducks.  The
  * file is re-touched about once a second; the engine ignores a hold older
  * than 3 s, so a crash cannot leave music ducked, and it is removed when
  * playback stops, at turn end, startup and exit. */
 static void duck_release(void){if(S.duck_held&&S.duck_hold_path[0])(void)unlink(S.duck_hold_path);S.duck_held=0;S.duck_refresh=0;}
-static int duck_custom(void){struct stat st;return S.duck_volume_path[0]&&!lstat(S.duck_volume_path,&st)&&S_ISREG(st.st_mode);}
 static void duck_hold_tick(void){
  if(!((S.turn>=1&&S.turn<=3&&(!S.server_turn||S.server_heard))||S.playing)){if(S.duck_held)duck_release();S.duck_refresh=0;return;}
  if(S.duck_refresh&&S.now<S.duck_refresh)return;
  S.duck_refresh=S.now+1000;
- if(!S.duck_hold_path[0]||!duck_custom()){if(S.duck_held)duck_release();S.duck_refresh=S.now+1000;return;}
+ if(!S.duck_hold_path[0]){S.duck_held=0;return;}
  int fd=open(S.duck_hold_path,O_WRONLY|O_CREAT|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC,0640);
  if(fd<0){S.duck_held=0;return;}
  if(futimens(fd,NULL)){close(fd);(void)unlink(S.duck_hold_path);S.duck_held=0;return;}
  close(fd);S.duck_held=1;
 }
 /* Derive the hold and level paths from the system bus directory. */
-static void duck_paths(void){const char *slash=strrchr(S.bus_path,'/');int dir=slash?(int)(slash-S.bus_path):0;S.duck_hold_path[0]=S.duck_volume_path[0]=0;
- if(!slash||dir>200)return;snprintf(S.duck_hold_path,sizeof S.duck_hold_path,"%.*s/duck.hold",dir,S.bus_path);snprintf(S.duck_volume_path,sizeof S.duck_volume_path,"%.*s/duck.volume",dir,S.bus_path);}
+static void duck_paths(void){const char *slash=strrchr(S.bus_path,'/');int dir=slash?(int)(slash-S.bus_path):0;S.duck_hold_path[0]=0;
+ if(!slash||dir>200)return;snprintf(S.duck_hold_path,sizeof S.duck_hold_path,"%.*s/duck.hold",dir,S.bus_path);}
 static void turn_clear(const char *result,int notify){int active=S.turn||S.playing,server=S.server_turn;duck_release();if(notify)(void)announce_done(0);playback_stopped();esp_playback_close(&S.playback);S.playing=S.turn=S.continue_turn=S.run_end=S.early_tts=S.announcement=S.pipeline=S.tts_done=S.server_turn=S.server_heard=0;S.next_url[0]=S.tts_url[0]=S.conversation[0]=0;snprintf(S.result,sizeof S.result,"%s",result);S.result_time=time(NULL);
  /* A server-wake stream ends by timeout or HA error; retry after a second so a rejected run cannot spin. */
  if(server)S.server_retry=S.now+1000;
