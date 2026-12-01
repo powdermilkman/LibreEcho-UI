@@ -2041,7 +2041,40 @@ static int wake_set(struct le_backend *b, const char *word)
  * plays it into the pipeline in place of the microphones without interrupting
  * the stream, so wake, STT and the assistant see it exactly as if it had been
  * spoken in the room.
+ *
+ * Only an image that ships the mux can do this: micd falls back to the plain
+ * codec capture when the mux is absent (init/libreecho-micd.init), and nothing
+ * would ever pick the phrase up (LibreEcho#411, UI#514).
  */
+#ifndef LE_MIC_INJECT_DIR
+#define LE_MIC_INJECT_DIR "/run/libreecho/mic-inject"
+#endif
+#ifndef LE_CAPTURE_MUX_PATH
+#define LE_CAPTURE_MUX_PATH "/usr/local/sbin/libreecho-capture-mux"
+#endif
+/* The mux takes a pending phrase between capture periods (tens of ms), so a
+ * pending.raw older than this was never going to be played. active.raw is
+ * removed when playback ends; one older than the longest phrase means the mux
+ * died mid-phrase. */
+#define LE_MIC_INJECT_PENDING_STALE_S 10
+#define LE_MIC_INJECT_ACTIVE_STALE_S 120
+
+/* 1 when path exists and is younger than max_age_s; a stale one is removed so
+ * it cannot block every later phrase. */
+static int mic_inject_busy(const char *path, time_t max_age_s)
+{
+    struct stat st;
+    time_t now = time(NULL);
+
+    if (lstat(path, &st) != 0)
+        return 0;
+    if (now >= st.st_mtime && now - st.st_mtime > max_age_s) {
+        (void)unlink(path);
+        return 0;
+    }
+    return 1;
+}
+
 static int simulate_audio(struct le_backend *b, const char *text)
 {
     char args[1024], escaped[768];
@@ -2051,8 +2084,10 @@ static int simulate_audio(struct le_backend *b, const char *text)
         return LE_INVALID;
     if (strlen(text) >= sizeof(escaped) / 2)
         return LE_INVALID;
+    if (access(LE_CAPTURE_MUX_PATH, X_OK) != 0)
+        return LE_NOT_SUPPORTED;
     json_escape(escaped, sizeof(escaped), text);
-    if (mkdir("/run/libreecho/mic-inject", 0755) < 0 && errno != EEXIST)
+    if (mkdir(LE_MIC_INJECT_DIR, 0755) < 0 && errno != EEXIST)
         return LE_IO;
     /*
      * One slot, so refuse rather than overwrite. pending.raw is audio the mux
@@ -2061,12 +2096,14 @@ static int simulate_audio(struct le_backend *b, const char *text)
      * caller -- watching for a wake that never comes for the phrase it
      * thinks it sent -- reads that as the phrase having failed.
      */
-    if (!access("/run/libreecho/mic-inject/pending.raw", F_OK) ||
-        !access("/run/libreecho/mic-inject/active.raw", F_OK))
+    if (mic_inject_busy(LE_MIC_INJECT_DIR "/pending.raw",
+                        LE_MIC_INJECT_PENDING_STALE_S) ||
+        mic_inject_busy(LE_MIC_INJECT_DIR "/active.raw",
+                        LE_MIC_INJECT_ACTIVE_STALE_S))
         return LE_BUSY;
     snprintf(args, sizeof(args),
              "{\"text\":\"%s\",\"path\":\"%s\"}",
-             escaped, "/run/libreecho/mic-inject/pending.raw");
+             escaped, LE_MIC_INJECT_DIR "/pending.raw");
     return adapter_json_command(LE_ADAPTER_TTS_SOCK, "render", args);
 }
 
