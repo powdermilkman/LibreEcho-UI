@@ -61,6 +61,18 @@ float le_wake_engine_vad_score(const struct le_wake_engine *engine);
  */
 int le_wake_engine_has_vad(const struct le_wake_engine *engine);
 
+/*
+ * The optional stop word: a "stop" model folder beside vad. It costs nothing
+ * until armed; while armed it runs on every inference stride, on the same
+ * features as the wake words. le_wake_engine_has_stop is 0 when the folder is
+ * missing or the model did not load. Arming or disarming clears its window,
+ * and le_wake_engine_stop_score reports the window mean, 0 while disarmed or
+ * until the window has filled.
+ */
+int le_wake_engine_has_stop(const struct le_wake_engine *engine);
+void le_wake_engine_set_stop_active(struct le_wake_engine *engine, int active);
+float le_wake_engine_stop_score(const struct le_wake_engine *engine);
+
 void le_wake_engine_destroy(struct le_wake_engine *engine);
 
 #ifdef __cplusplus

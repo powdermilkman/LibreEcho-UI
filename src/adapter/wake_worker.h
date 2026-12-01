@@ -32,6 +32,9 @@ struct le_wake_event {
    * self-contained rather than copying a process-local pointer.
    */
   char model_name[24];
+  /* 1 for the stop word, which is only heard while armed and is never a
+   * wake: model_name is then "stop". */
+  int stop;
 };
 
 struct le_wake_worker_metrics {
@@ -134,6 +137,16 @@ int le_wake_worker_reload(struct le_wake_worker *worker);
 
 /* Safe live observation; ages are monotonic and -1 until inference advances. */
 int le_wake_worker_health(struct le_wake_worker *worker, int *inference_age_ms);
+
+/*
+ * Arm or disarm the stop word. It runs only while armed, so a stop model
+ * costs no inference while nothing is sounding. A detection arrives on the
+ * event callback with event->stop set. Returns -1 with no worker.
+ */
+int le_wake_worker_set_stop_active(struct le_wake_worker *worker, int active);
+
+/* 1 when the running engine loaded a stop model. */
+int le_wake_worker_has_stop(struct le_wake_worker *worker);
 
 void le_wake_worker_stop(struct le_wake_worker *worker,
                          struct le_wake_worker_metrics *metrics);

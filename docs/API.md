@@ -1225,7 +1225,8 @@ ringing timer and alarm and cancels the reply; music and pending timers are left
 alone, as the wake-word stop does while something rings. It appears in the voice
 history as a completed turn. With a Wyoming (`custom` pipeline) recogniser no
 window is ever opened, because that would carry room audio to another machine;
-in Home Assistant mode agentd is not running and the wake word is still needed.
+in Home Assistant mode agentd is not running; there the on-device stop word
+(see HOME_ASSISTANT_VOICE.md) does the same job, without this setting.
 The listening ring does not light for a stop window. A non-boolean value is
 rejected with HTTP 400.
 

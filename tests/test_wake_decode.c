@@ -95,6 +95,31 @@ le_wake_engine_last_inference_us(const struct le_wake_engine *engine) {
   return fake_inference_us;
 }
 
+/* The stop model: present unless a case removes it, scored from its own
+ * script, and silent (0) while disarmed, as the real engine is. */
+static int fake_has_stop = 1;
+static volatile int fake_stop_active;
+static volatile unsigned int fake_stop_changes;
+static float feed_stop;
+
+int le_wake_engine_has_stop(const struct le_wake_engine *engine) {
+  (void)engine;
+  return fake_has_stop;
+}
+
+void le_wake_engine_set_stop_active(struct le_wake_engine *engine,
+                                    int active) {
+  (void)engine;
+  if (active != fake_stop_active)
+    ++fake_stop_changes;
+  fake_stop_active = active && fake_has_stop;
+}
+
+float le_wake_engine_stop_score(const struct le_wake_engine *engine) {
+  (void)engine;
+  return fake_stop_active ? feed_stop : 0.0f;
+}
+
 void le_wake_engine_destroy(struct le_wake_engine *engine) { (void)engine; }
 
 /* ---- model directories ---- */
@@ -104,6 +129,7 @@ void le_wake_engine_destroy(struct le_wake_engine *engine) { (void)engine; }
 static char model_root[] = "/tmp/le-wake-decode-XXXXXX";
 static char model_wake[128];
 static char model_twin[128];
+static char model_stop[128];
 
 static void write_manifest(const char *directory, const char *name,
                            float cutoff) {
@@ -132,6 +158,11 @@ static void make_model_dirs(void) {
   assert(mkdir(path, 0700) == 0);
   write_manifest(model_wake, "wake", 0.9f);
   write_manifest(model_twin, "twin", 0.5f);
+  /* The stop word sits beside the wake word, as vad does. */
+  assert(snprintf(model_stop, sizeof(model_stop), "%s/stop", model_root) <
+         (int)sizeof(model_stop));
+  assert(mkdir(model_stop, 0700) == 0);
+  write_manifest(model_stop, "stop", 0.6f);
 }
 
 /* ---- harness ---- */
@@ -413,6 +444,78 @@ int main(void) {
     assert(scenario.capture.count == 1);
     assert(!strcmp(scenario.capture.events[0].model_name, "twin"));
     finish(&scenario, &metrics);
+  }
+
+  /* The stop word: heard only while armed, at its own manifest cutoff
+   * (owner sensitivity is for wakes), never as a wake or a clip. */
+  {
+    unsigned int i, changes;
+
+    begin(&scenario, model_wake, 100);
+    assert(le_wake_worker_set_near_miss(&scenario.worker, 0.3f, on_near_miss,
+                                        &scenario.capture) == 0);
+    assert(le_wake_worker_has_stop(&scenario.worker) == 1);
+    prime(&scenario, 0.10f);
+    /* Disarmed: a perfect stop score is never even computed. */
+    feed_stop = 1.0f;
+    feed(&scenario, 0.0f, 0.9f);
+    assert(scenario.capture.count == 0);
+    assert(!fake_stop_active);
+
+    changes = fake_stop_changes;
+    assert(le_wake_worker_set_stop_active(&scenario.worker, 1) == 0);
+    /* Under its cutoff of 0.6, even at sensitivity 100. */
+    feed_stop = 0.55f;
+    feed(&scenario, 0.0f, 0.9f);
+    assert(fake_stop_active);
+    assert(fake_stop_changes == changes + 1);
+    assert(scenario.capture.count == 0);
+    /* Unvoiced: the vad model vetoes it as it does a wake. */
+    feed_stop = 0.9f;
+    feed(&scenario, 0.0f, 0.3f);
+    assert(scenario.capture.count == 0);
+    feed(&scenario, 0.0f, 0.9f);
+    assert(scenario.capture.count == 1);
+    assert(scenario.capture.events[0].stop == 1);
+    assert(!strcmp(scenario.capture.events[0].model_name, "stop"));
+    assert(close_to(scenario.capture.events[0].cutoff, 0.6f));
+    /* No wake clip and no near miss for a stop. */
+    assert(scenario.capture.accepted == 0 && scenario.capture.near == 0);
+    /* One utterance is one stop: it re-arms after a second below cutoff. */
+    feed(&scenario, 0.0f, 0.9f);
+    assert(scenario.capture.count == 1);
+    feed_stop = 0.1f;
+    for (i = 0; i < 13; ++i)
+      feed(&scenario, 0.0f, 0.9f);
+    feed_stop = 0.9f;
+    feed(&scenario, 0.0f, 0.9f);
+    assert(scenario.capture.count == 2 && scenario.capture.events[1].stop);
+
+    /* Disarmed again: silent, and the engine stops running the model. */
+    assert(le_wake_worker_set_stop_active(&scenario.worker, 0) == 0);
+    feed_stop = 1.0f;
+    for (i = 0; i < 14; ++i)
+      feed(&scenario, 0.0f, 0.9f);
+    assert(scenario.capture.count == 2);
+    assert(!fake_stop_active);
+    finish(&scenario, &metrics);
+    /* Stops are not wakes in the counters either. */
+    assert(metrics.events == 0);
+  }
+
+  /* No stop model installed: arming is harmless and nothing is heard. */
+  {
+    fake_has_stop = 0;
+    begin(&scenario, model_wake, 50);
+    assert(le_wake_worker_has_stop(&scenario.worker) == 0);
+    assert(le_wake_worker_set_stop_active(&scenario.worker, 1) == 0);
+    prime(&scenario, 0.10f);
+    feed_stop = 1.0f;
+    feed(&scenario, 0.0f, 0.9f);
+    assert(scenario.capture.count == 0);
+    finish(&scenario, &metrics);
+    assert(le_wake_worker_set_stop_active(NULL, 1) < 0);
+    fake_has_stop = 1;
   }
 
   printf("test_wake_decode: all cases passed\n");
