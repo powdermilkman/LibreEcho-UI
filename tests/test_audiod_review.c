@@ -14,6 +14,8 @@
 #define LE_BOOST_PATH "/tmp/libreecho-audiod-review-speaker-boost"
 #define LE_TONE_RUNTIME_PATH LE_MASTER_VOLUME_DIR "/tone.conf"
 #define LE_BOOST_RUNTIME_PATH LE_MASTER_VOLUME_DIR "/boost.conf"
+#define LE_ROOM_PATH "/tmp/libreecho-audiod-review-room-eq"
+#define LE_ROOM_RUNTIME_PATH LE_MASTER_VOLUME_DIR "/room.conf"
 #define LE_AVL_DISABLED_DIR "/tmp/libreecho-audiod-review-run"
 #define LE_AVL_DISABLED_PATH LE_AVL_DISABLED_DIR "/avl.disabled"
 #include <sys/syscall.h>
@@ -993,7 +995,7 @@ static void test_owner_eq(void)
     require_no_temp(LE_MASTER_VOLUME_DIR, "boost.conf", "no temp file left beside boost.conf");
     require_condition(owner_boost_load() == 3, "persisted boost survives a restart");
     mock_audiod_ipc(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"status\"}", response, sizeof(response));
-    require_condition(strstr(response, "\"boost_db\":3}") != NULL, "status reports the boost");
+    require_condition(strstr(response, "\"boost_db\":3,") != NULL, "status reports the boost");
     mock_audiod_ipc(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"set_boost\",\"args\":{\"boost_db\":6}}", response, sizeof(response));
     require_file(LE_BOOST_RUNTIME_PATH, "schema=1\nboost_db=6\n", 0640, "boost 6 dB published");
     unlink(LE_BOOST_RUNTIME_PATH);
@@ -1065,6 +1067,120 @@ static void test_owner_eq(void)
     }
     unlink(LE_TONE_PATH); unlink(LE_BOOST_PATH);
     unlink(LE_TONE_RUNTIME_PATH); unlink(LE_BOOST_RUNTIME_PATH);
+}
+
+/* Room equaliser: persisted by audiod, published as room.conf only while
+ * enabled with filters, re-published by the poll, strict on every input. */
+static void test_room_eq(void)
+{
+    struct audio_hw audio;
+    struct le_room_eq room;
+    char response[2048];
+    static const char conf[] = "schema=1\nfilters=2\npeq1=63.0,4.50,-6.5\npeq2=118.5,2.00,-3.0\n";
+
+    unlink(LE_ROOM_PATH); unlink(LE_ROOM_RUNTIME_PATH);
+    room_load(&room);
+    require_condition(!room.enabled && !room.count, "missing room file means none");
+    memset(&audio, 0, sizeof(audio)); audio.volume = 40;
+    mock_audiod_ipc(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"status\"}", response, sizeof(response));
+    require_condition(strstr(response, "\"room_eq_enabled\":false,\"room_eq\":\"\",\"room_sweep_playing\":false}") != NULL,
+                      "status reports no room equaliser");
+
+    mock_audiod_ipc(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"enabled\":true,\"filters\":\"63.0,4.50,-6.5;118.5,2.00,-3.0\"}}",
+                    response, sizeof(response));
+    require_condition(strstr(response, "\"ok\":true") != NULL && audio.room.enabled && audio.room.count == 2,
+                      "set_room_eq accepted");
+    require_file(LE_ROOM_RUNTIME_PATH, conf, 0640, "room.conf published for the engine");
+    require_file(LE_ROOM_PATH, "enabled=1\nfilters=63.0,4.50,-6.5;118.5,2.00,-3.0\n", 0600, "room equaliser persisted 0600");
+    require_no_temp(LE_MASTER_VOLUME_DIR, "room.conf", "no temp file left beside room.conf");
+    mock_audiod_ipc(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"status\"}", response, sizeof(response));
+    require_condition(strstr(response, "\"room_eq_enabled\":true,\"room_eq\":\"63.0,4.50,-6.5;118.5,2.00,-3.0\"") != NULL,
+                      "status reports the filters");
+    room_load(&room);
+    require_condition(room.enabled && room.count == 2 && room.f[1].fc_tenths == 1185 &&
+                      room.f[0].q_hundredths == 450 && room.f[1].gain_tenths == -30, "persisted room survives a restart");
+
+    {
+        static const char *const bad[] = {
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"filters\":\"63.0,4.50,-6.5\"}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"enabled\":true}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"enabled\":true,\"filters\":\"10.0,4.50,-6.5\"}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"enabled\":true,\"filters\":\"63.0,4.50,-16.0\"}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"enabled\":true,\"filters\":\"63.0,4.50,6.1\"}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"enabled\":true,\"filters\":\"63.0,17.00,-6.5\"}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"enabled\":true,\"filters\":\"63.05,4.50,-6.5\"}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"enabled\":true,\"filters\":\"63.0,4.50,-6.5;\"}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"enabled\":true,\"filters\":\"63.0,4.50\"}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"enabled\":true,\"filters\":\"a,4.50,-6.5\"}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"enabled\":true,\"filters\":\"40,1,-1;41,1,-1;42,1,-1;43,1,-1;44,1,-1;45,1,-1;46,1,-1;47,1,-1;48,1,-1\"}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"room_sweep\",\"args\":{\"repeats\":0}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"room_sweep\",\"args\":{\"repeats\":17}}"
+        };
+        size_t k;
+        for (k = 0; k < sizeof(bad) / sizeof(bad[0]); ++k) {
+            mock_audiod_ipc(&audio, bad[k], response, sizeof(response));
+            require_condition(strstr(response, "\"ok\":false") != NULL && audio.room.count == 2 && audio.room.enabled,
+                              "invalid room request rejected without change");
+            require_file(LE_ROOM_RUNTIME_PATH, conf, 0640, "rejected request leaves room.conf");
+        }
+    }
+
+    /* /run cleared or edited: the poll re-publishes the exact text. */
+    unlink(LE_ROOM_RUNTIME_PATH);
+    audio.last_owner_eq_check_ms = 0;
+    owner_eq_reconcile(&audio, 1000);
+    require_file(LE_ROOM_RUNTIME_PATH, conf, 0640, "missing room.conf re-published");
+
+    /* Off keeps the filters but removes room.conf. */
+    mock_audiod_ipc(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"enabled\":false,\"filters\":\"63.0,4.50,-6.5;118.5,2.00,-3.0\"}}",
+                    response, sizeof(response));
+    require_condition(strstr(response, "\"ok\":true") != NULL && !audio.room.enabled && audio.room.count == 2, "room off");
+    require_condition(access(LE_ROOM_RUNTIME_PATH, F_OK) != 0, "off removes room.conf");
+    require_file(LE_ROOM_PATH, "enabled=0\nfilters=63.0,4.50,-6.5;118.5,2.00,-3.0\n", 0600, "off keeps the measured filters");
+    write_file(LE_ROOM_RUNTIME_PATH, conf);
+    owner_eq_reconcile(&audio, 1000 + VOLUME_GUARD_POLL_MS);
+    require_condition(access(LE_ROOM_RUNTIME_PATH, F_OK) != 0, "a stray room.conf is removed while off");
+
+    /* Start publishes the persisted choice. */
+    write_file(LE_ROOM_PATH, "filters=50.0,6.00,-9.0\nenabled=1\n");
+    audio_init(&audio, 97);
+    require_condition(audio.room.enabled && audio.room.count == 1, "start restores the persisted room equaliser");
+    require_file(LE_ROOM_RUNTIME_PATH, "schema=1\nfilters=1\npeq1=50.0,6.00,-9.0\n", 0640, "start publishes room.conf");
+    audio_destroy(&audio);
+
+    {
+        static const char *const bad_file[] = {
+            "enabled=1\n", "filters=50.0,6.00,-9.0\n", "enabled=2\nfilters=50.0,6.00,-9.0\n",
+            "enabled=1\nfilters=50.0,6.00,-9.0\nextra=1\n", "enabled=1\nfilters=50.0,6.00,-9.0",
+            "enabled=1\nenabled=1\nfilters=\n", "enabled=1\nfilters=5.0,6.00,-9.0\n", ""
+        };
+        size_t k;
+        for (k = 0; k < sizeof(bad_file) / sizeof(bad_file[0]); ++k) {
+            write_file(LE_ROOM_PATH, bad_file[k]);
+            room_load(&room);
+            require_condition(!room.enabled && !room.count, "malformed persisted room means none");
+        }
+    }
+
+    /* Off with no filters removes the persisted file. */
+    memset(&audio, 0, sizeof(audio));
+    mock_audiod_ipc(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"set_room_eq\",\"args\":{\"enabled\":false,\"filters\":\"\"}}",
+                    response, sizeof(response));
+    require_condition(strstr(response, "\"ok\":true") != NULL && access(LE_ROOM_PATH, F_OK) != 0 &&
+                      access(LE_ROOM_RUNTIME_PATH, F_OK) != 0, "cleared room removes both files");
+
+    /* The sweep: deterministic, faded at both ends, at the published level. */
+    {
+        double peak = 0.0, first = room_sweep_sample(0), limit = pow(10.0, LE_ROOM_SWEEP_LEVEL_DBFS / 20.0) * 32767.0;
+        size_t i, n = (size_t)LE_PCM_RATE * LE_ROOM_SWEEP_MS / 1000U;
+        for (i = 0; i < n; ++i) {
+            double v = fabs(room_sweep_sample(i));
+            if (v > peak) peak = v;
+        }
+        require_condition(fabs(first) < 1.0 && fabs(room_sweep_sample(n - 1)) < 50.0, "sweep fades in and out");
+        require_condition(peak <= limit + 0.5 && peak > limit * 0.99, "sweep peaks at the published level");
+    }
+    unlink(LE_ROOM_PATH); unlink(LE_ROOM_RUNTIME_PATH);
 }
 
 /* Music volume leveling: persisted owner choice drives the engine's RAM flag. */
@@ -1232,6 +1348,7 @@ int main(void)
     test_volume_leveling();
     test_reply_volume();
     test_owner_eq();
+    test_room_eq();
     test_airplay_restore();
     test_airplay_restart_recovery();
     test_pending_restore_beats_stale_config();
