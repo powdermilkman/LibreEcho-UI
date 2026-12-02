@@ -860,6 +860,50 @@ $(BUILD)/libreecho-ttsd-sherpa: $(BUILD)/ttsd.arm.o $(BUILD)/tts_engine_sherpa.a
 		-Wl,--start-group $(ORT_ARCHIVES) $(ORT_ABSEIL) -Wl,--end-group \
 		-lpthread -ldl -lm -o $@
 
+# Sound events (soundd). The host build links a deterministic fake classifier
+# so the daemon is testable without a model; the device build links YAMNet on
+# the full ONNX Runtime the Piper voice already builds (ORT_BUILD).
+SOUNDD_C_SOURCES = src/adapter/soundd.c src/adapter/sound_events.c \
+	src/adapter/voice_stream.c src/json.c
+$(BUILD)/libreecho-soundd: $(SOUNDD_C_SOURCES) src/adapter/sound_classifier_fake.c \
+		src/adapter/sound_events.h src/adapter/sound_classifier.h \
+		src/adapter/voice_stream.h src/json.h
+	@mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror \
+		-Isrc -Isrc/adapter $(filter %.c,$^) -lm -o $@
+
+$(BUILD)/test-sound-events: tests/test_sound_events.c src/adapter/sound_events.c \
+		src/adapter/sound_events.h
+	@mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror \
+		-Isrc -Isrc/adapter $(filter %.c,$^) -lm -o $@
+
+$(BUILD)/sound_classifier_onnx.arm.o: src/adapter/sound_classifier_onnx.cpp \
+		src/adapter/sound_classifier.h src/adapter/sound_events.h
+	@mkdir -p $(BUILD)
+	$(CROSS_COMPILE)g++ -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard -std=c++17 -O2 \
+		-Wall -Wextra -Werror -Isrc -Isrc/adapter -I$(ORT_PREFIX)/include \
+		$(if $(WAKE_ORT_SOURCE),-I$(WAKE_ORT_SOURCE)/include) -c $< -o $@
+
+$(BUILD)/libreecho-soundd-onnx-arm32: $(SOUNDD_C_SOURCES) $(BUILD)/sound_classifier_onnx.arm.o \
+		src/adapter/sound_events.h src/adapter/sound_classifier.h
+	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -march=armv7-a \
+		-mfpu=neon-vfpv4 -mfloat-abi=hard -Wall -Wextra -Wpedantic -Werror \
+		-Isrc -Isrc/adapter -c src/adapter/soundd.c -o $(BUILD)/soundd.arm.o
+	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -march=armv7-a \
+		-mfpu=neon-vfpv4 -mfloat-abi=hard -Isrc -Isrc/adapter \
+		-c src/adapter/sound_events.c -o $(BUILD)/sound_events.arm.o
+	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -march=armv7-a \
+		-mfpu=neon-vfpv4 -mfloat-abi=hard -Isrc -Isrc/adapter \
+		-c src/adapter/voice_stream.c -o $(BUILD)/voice_stream.sound.arm.o
+	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -march=armv7-a \
+		-mfpu=neon-vfpv4 -mfloat-abi=hard -Isrc -c src/json.c -o $(BUILD)/json.sound.arm.o
+	$(CROSS_COMPILE)g++ $(SHERPA_LDFLAGS) $(BUILD)/soundd.arm.o $(BUILD)/sound_events.arm.o \
+		$(BUILD)/voice_stream.sound.arm.o $(BUILD)/json.sound.arm.o \
+		$(BUILD)/sound_classifier_onnx.arm.o \
+		-Wl,--start-group $(ORT_ARCHIVES) $(ORT_ABSEIL) -Wl,--end-group \
+		-lpthread -ldl -lm -o $@
+
 $(BUILD)/test-voice-ns: tests/test_voice_ns.c src/adapter/voice_ns.c src/adapter/voice_ns.h
 	@mkdir -p $(BUILD)
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \

@@ -18,6 +18,12 @@ SOCKET=${SOCKET:-/run/libreecho/tts.sock}
 MODEL_ROOT=${MODEL_ROOT:-$RUNTIME_ROOT/usr/local/share/libreecho/tts/models}
 VOICE_FILE=${VOICE_FILE:-/data/libreecho/config/tts-voice}
 CONFIG=${CONFIG:-/data/libreecho/config/web-config.json}
+# Sound events ride in this add-on as a sidecar: a feature or service of their
+# own would change the signed feature set and the image's fixed service graph.
+SOUND_DAEMON=${SOUND_DAEMON:-$RUNTIME_ROOT/usr/local/sbin/libreecho-soundd}
+SOUND_MODEL=${SOUND_MODEL:-$RUNTIME_ROOT/usr/local/share/libreecho/sound/yamnet.onnx}
+SOUND_PIDFILE=${SOUND_PIDFILE:-/var/run/libreecho-soundd.pid}
+SOUND_LOGFILE=${SOUND_LOGFILE:-/var/log/libreecho-soundd.log}
 
 config_string() {
     key=$1
@@ -110,8 +116,48 @@ terminate() {
     kill -KILL "$target" 2>/dev/null || true
 }
 
+# Sound events sidecar. soundd stays idle (no stream, no model loaded) until
+# the owner turns on sound_events, so it always runs beside ttsd when this
+# add-on carries it, and it supervises its own stream and model. An add-on
+# built without sound events starts nothing. It is stopped before the add-on
+# is unmounted.
+sound_pids() {
+    for entry in /proc/[0-9]*; do
+        candidate=${entry#/proc/}
+        [ "$candidate" = "$$" ] && continue
+        [ -r "$entry/cmdline" ] || continue
+        argv0=$(tr '\0' '\n' < "$entry/cmdline" 2>/dev/null | sed -n '1p')
+        [ "$argv0" = "$SOUND_DAEMON" ] && printf '%s\n' "$candidate"
+    done
+}
+
+start_sound_events() {
+    [ -x "$SOUND_DAEMON" ] && [ -f "$SOUND_MODEL" ] || return 0
+    [ -n "$(sound_pids)" ] && return 0
+    mkdir -p "$(dirname "$SOUND_PIDFILE")" "$(dirname "$SOUND_LOGFILE")"
+    if command -v setsid >/dev/null 2>&1; then
+        setsid "$SOUND_DAEMON" --model "$SOUND_MODEL" --foreground \
+            </dev/null >>"$SOUND_LOGFILE" 2>&1 &
+    else
+        "$SOUND_DAEMON" --model "$SOUND_MODEL" --foreground \
+            </dev/null >>"$SOUND_LOGFILE" 2>&1 &
+    fi
+    echo "$!" >"$SOUND_PIDFILE"
+}
+
+stop_sound_events() {
+    for stray in $(sound_pids); do
+        terminate "$stray" 5
+    done
+    rm -f "$SOUND_PIDFILE"
+}
+
 start_service() {
-    if is_running; then echo "libreecho-ttsd already running"; return 0; fi
+    if is_running; then
+        echo "libreecho-ttsd already running"
+        start_sound_events
+        return 0
+    fi
     mount_runtime || return 1
     VOICE=$(selected_voice)
     MODEL_DIR="$MODEL_ROOT/$VOICE"
@@ -162,6 +208,7 @@ start_service() {
         done
         [ -n "$started" ] && echo "$started" >"$PIDFILE"
     fi
+    start_sound_events
 }
 
 stop_service() {
@@ -178,6 +225,7 @@ stop_service() {
     done
     rm -f "$PIDFILE"
     rm -f "$SOCKET"
+    stop_sound_events
     unmount_runtime
 }
 
