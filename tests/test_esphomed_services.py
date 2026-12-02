@@ -65,15 +65,21 @@ class Announce(Services):
  def test_announce_speaks_text_through_audiod(self):
   self.subscribe();self.s.sendall(call(ANNOUNCE,string_arg('Dinner is ready "now"')))
   self.assertEqual(self.wait_for(lambda:self.last_args('audio','speak')),{'text':'Dinner is ready "now"'})
+ def test_long_text_is_spoken_whole(self):
+  # #542: text over the old 200-byte cap was refused; a ~900 byte announcement, even all quotes, must reach audiod intact.
+  self.subscribe()
+  for text in ('Dinner is ready. '*52,'"'*900):
+   self.s.sendall(call(ANNOUNCE,string_arg(text)));self.assertEqual(self.wait_for(lambda:self.last_args('audio','speak') if (self.last_args('audio','speak') or {}).get('text')==text else None),{'text':text})
+   time.sleep(.2)
  def test_malformed_text_closes_client_without_speaking(self):
-  for bad in ('','a'*501,'hi\nthere'):
+  for bad in ('','a'*901,'hi\nthere'):
    self.fresh_client();self.s.sendall(call(ANNOUNCE,string_arg(bad)));self.assert_closed()
   time.sleep(.1);self.assertEqual(self.calls('audio','speak'),[])
   # A refused announcement is named in the daemon log (#542), once per refusal.
   os.set_blocking(self.proc.stderr.fileno(),False);log=self.proc.stderr.read() or b''
-  self.assertEqual(log.count(b'esphomed: announce refused: text must be 1 to 500 bytes'),3)
+  self.assertEqual(log.count(b'esphomed: announce refused: text must be 1 to 900 bytes'),3)
  def test_long_announcement_up_to_the_speak_limit_is_spoken(self):
-  # audiod speak holds 511 bytes of text; 500 is accepted whole, quotes and all (#542).
+  # 500 bytes, quotes and all, is accepted whole (#542).
   long='"'*250+'a'*250
   self.subscribe();self.s.sendall(call(ANNOUNCE,string_arg(long)))
   self.assertEqual(self.wait_for(lambda:self.last_args('audio','speak')),{'text':long})

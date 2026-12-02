@@ -3531,8 +3531,8 @@ static int handle_request(struct audio_hw *audio, char *message,
         return response_ok(response, response_size, id, "{\"playing\":true}");
     }
     if (!strcmp(command, "speak")) {
-        char text[512];
-        char escaped_text[1024];
+        char text[1024];
+        char escaped_text[2048];
         char request_id[64] = "";
         struct le_adapter *tts;
         char tts_response[LE_ADAPTER_MSG_MAX];
@@ -3569,7 +3569,7 @@ static int handle_request(struct audio_hw *audio, char *message,
         if (!tts)
             return response_error(response, response_size, id, "tts daemon unavailable");
         {
-            char args[1200];
+            char args[2400];
 
             if (request_id[0])
                 (void)snprintf(

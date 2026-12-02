@@ -800,8 +800,7 @@ static void device_info(struct client *c){unsigned char b[512];struct ep_writer 
 #define AMBIENT_MAX_MINUTES 1440
 #define LIST_SERVICES_TYPE 41U
 #define EXECUTE_SERVICE_TYPE 42U
-/* audiod speak takes at most 511 bytes of text (#542). */
-#define SERVICE_TEXT_MAX 500U
+#define SERVICE_TEXT_MAX 900U /* audiod speak takes up to 1023 bytes; 900 quote-heavy bytes still fit the 2 KiB job line */
 #define SERVICE_NAME_MAX 48U
 #define SERVICE_RING_MAX_SECONDS 300U
 #define SERVICE_RING_OWNER "esphome-action"
