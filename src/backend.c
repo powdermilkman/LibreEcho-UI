@@ -27,6 +27,7 @@ int le_set_led_idle_mode(struct le_backend*b,const char*m,int auto_off){return b
 int le_set_led_sleep(struct le_backend*b,const struct le_led_sleep_request*r){return b&&b->ops->led_sleep?b->ops->led_sleep(b,r):LE_NOT_SUPPORTED;}
 int le_set_led_speech_reactive(struct le_backend*b,int v){return b&&b->ops->led_speech_reactive?b->ops->led_speech_reactive(b,v):LE_NOT_SUPPORTED;}
 int le_set_led_speech_style(struct le_backend*b,const char*s){return b&&b->ops->led_speech_style?b->ops->led_speech_style(b,s):LE_NOT_SUPPORTED;}
+int le_set_led_ring_aim(struct le_backend*b,int v){return b&&b->ops->led_ring_aim?b->ops->led_ring_aim(b,v):LE_NOT_SUPPORTED;}
 int le_recovery_configure(struct le_backend*b,int e,int a,int t){return b&&b->ops->recovery_configure?b->ops->recovery_configure(b,e,a,t):LE_NOT_SUPPORTED;}
 int le_recovery_prepare(struct le_backend*b,char*out,size_t n){return b&&b->ops->recovery_prepare?b->ops->recovery_prepare(b,out,n):LE_NOT_SUPPORTED;}
 int le_recovery_stop(struct le_backend*b){return b&&b->ops->recovery_stop?b->ops->recovery_stop(b):LE_NOT_SUPPORTED;}
