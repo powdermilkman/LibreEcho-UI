@@ -307,6 +307,21 @@ class Fixture(Daemon):
    messages.append(receive(self.s))
    if messages[-1][0]==90:break
   ended=next(i for i,(t,b) in enumerate(messages) if t==106 and b==num(2,1));done=next(i for i,(t,b) in enumerate(messages) if t==120);self.assertLess(ended,done);self.assertEqual(messages[-1][0],90);self.assertIn(text(2,'no-tts-conversation'),messages[-1][1]);self.assertEqual(len([r for r in self.adapters['timer'].calls if r['cmd']=='remote_clear']),clears)
+ def test_run_end_without_reply_ends_the_turn_although_run_start_named_a_reply_url(self):
+  # Home Assistant names the reply URL at RUN_START. A run that ends with no TTS stage
+  # ("never mind") must end the turn at RUN_END, not at the two-minute turn limit (#541).
+  self.hello();self.s.sendall(frame(89,num(1,1)+num(2,4)));a=self.adapters['wake'];a.wait_streams();a.samples(0);time.sleep(.1);a.wake(100);self.assertEqual(receive(self.s)[0],90);self.s.sendall(frame(91))
+  self.s.sendall(frame(92,num(1,1)+text(2,text(1,'url')+text(2,'http://127.0.0.1:9/never-fetched.wav'))))
+  self.s.sendall(frame(92,num(1,12))+frame(92,num(1,6)+text(2,text(1,'conversation_id')+text(2,'no-reply'))+text(2,text(1,'continue_conversation')+text(2,'0'))))
+  time.sleep(.2);self.assertTrue(json.loads((self.p/'status.json').read_text())['in_progress'])
+  self.s.sendall(frame(92,num(1,2)));deadline=time.time()+3
+  while time.time()<deadline and json.loads((self.p/'status.json').read_text())['in_progress']:time.sleep(.05)
+  self.assertFalse(json.loads((self.p/'status.json').read_text())['in_progress'],'the turn stayed open after RUN_END without a reply')
+  self.assertEqual(self.busbytes,b'');self.s.sendall(frame(7))
+  while True:
+   t,b=receive(self.s)
+   if t==8:break
+   self.assertNotEqual(t,90,'no new run may start after a run that did not continue')
  def test_empty_wake_selection_survives_reload_without_local_config_loss(self):
   import signal
   saved=json.loads(self.config.read_text());saved['wake_word']='Local saved word';self.config.write_text(json.dumps(saved));self.hello();self.s.sendall(frame(123));self.assertEqual(receive(self.s)[0],122)
