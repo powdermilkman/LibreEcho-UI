@@ -426,6 +426,7 @@ python3 tests/test_stop_without_wake.py
 make test-mdns
 make test-peer-auth
 make test-wake-arbiter
+make test-intercom
 make test-peer-group
 make test-peer-settings
 make test-peer-announce
