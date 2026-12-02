@@ -50,6 +50,16 @@ boards can point the daemon at a different file with `--light-sensor PATH`.
 The sensor is found when HA lists entities, so a sensor that appears late in
 boot shows up at HA's next reconnect.
 
+The media player shows **playing** whenever the device is playing music, whatever
+started it: the radio, Sendspin (Music Assistant), AirPlay, Bluetooth or a sleep
+sound. `libreecho-esphomed` reads the audio engine's media bus flag (`media` in
+`/run/libreecho-audio/status.json`, at most four times a second; `--media-status
+PATH` points it elsewhere for tests). Alarms, timers, system sounds and
+announcements other than the satellite's own do not count. A paused radio stays
+**paused**. Pause, play and stop from Home Assistant still act only on the radio:
+music from another sender is controlled from where it was started (for Sendspin,
+Music Assistant's own player entity).
+
 The last turn is offered as text sensors. **Last wake word** (the wake model
 waked reports, on by default) updates when a wake word is heard. **Last
 transcript** and **Last reply** carry speech text, so they are listed only when
