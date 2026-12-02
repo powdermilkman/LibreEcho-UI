@@ -61,7 +61,7 @@ class ButtonEvents(Daemon):
 class ButtonEntities(ButtonEvents):
  def test_one_event_entity_per_button_lists_all_gestures(self):
   listed=self.subscribe()
-  self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,17,18,97,41,41,41,17,17,103,103,52,49,41,41,41,41,41,19])
+  self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,17,18,97,17,17,103,103,52,49,41,41,41,41,41,41,41,41,19])
   buttons=[parse(b) for t,b in listed if t==107 and key_of(parse(b)[2][0])<20]
   self.assertEqual([(p[1][0],key_of(p[2][0]),p[3][0]) for p in buttons],[
    (b'volume_up',10,b'Volume up button'),(b'volume_down',11,b'Volume down button'),

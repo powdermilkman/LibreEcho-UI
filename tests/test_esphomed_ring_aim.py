@@ -46,7 +46,7 @@ class RingAimOn(RingAim):
   self.adapters['mic'].beams=beams(300.0,12.0);sent=len(self.aims())
   self.reply()
   self.assertEqual(len(self.aims()),sent,'the reply moved the aim')
-  led=[r['args'] for r in self.adapters['led'].calls if r['cmd']=='pattern']
+  led=[r['args'] for r in self.adapters['led'].calls if r['cmd']=='pattern' and r['args'].get('owner')!='wakeword']
   self.assertEqual(led[-1],{'name':'stop','owner':'esphome'},'the turn releases the ring (and with it the aim)')
 
  def test_diffuse_sound_does_not_aim_the_ring(self):

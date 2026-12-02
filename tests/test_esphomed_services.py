@@ -44,8 +44,10 @@ class Services(Daemon):
 class ServiceList(Services):
  def test_services_are_listed_before_list_entities_done(self):
   self.subscribe()
-  self.assertEqual([t for t,_ in self.listed][-20:],[18,17,18,61,97,41,41,41,17,17,103,103,52,49,41,41,41,41,41,19])
-  svc=[all_fields(b) for t,b in self.listed[-9:-4]]
+  self.assertEqual([t for t,_ in self.listed][-20:],[18,61,17,18,97,17,17,103,103,52,49,41,41,41,41,41,41,41,41,19])
+  # Room EQ (#37) adds its own services between these; pick ours by name, in listing order.
+  ours=(b'announce',b'play_sound',b'set_ring',b'set_ambient',b'clear_ambient')
+  svc=[f for f in (all_fields(b) for t,b in self.listed if t==41) if dict(f)[1] in ours]
   self.assertEqual([dict(f)[1] for f in svc],[b'announce',b'play_sound',b'set_ring',b'set_ambient',b'clear_ambient'])
   self.assertEqual([struct.unpack('<I',dict(f)[2])[0] for f in svc],[ANNOUNCE,PLAY_SOUND,SET_RING,SET_AMBIENT,CLEAR_AMBIENT])
   announce=[all_fields(v) for k,v in svc[0] if k==3]

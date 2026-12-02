@@ -31,8 +31,9 @@ class Dnd(Daemon):
  def read(self):
   with open(self.dnd) as f:return json.load(f)
  def listed(self):
-  self.hello();self.s.sendall(frame(11));msgs=[receive(self.s) for _ in range(29)]
-  self.assertEqual(msgs[-1][0],19);return [(t,dict(all_fields(b))) for t,b in msgs]
+  self.hello();self.s.sendall(frame(11));msgs=[]
+  while not msgs or msgs[-1][0]!=19:msgs.append(receive(self.s))
+  return [(t,dict(all_fields(b))) for t,b in msgs]
  def states(self,seconds=3,until=None):
   # Latest DND state per key: switches (26), select (53), number (50), times (104).
   latest={};end=time.monotonic()+seconds
@@ -67,7 +68,8 @@ class DndEntities(Dnd):
   self.assertEqual(float_of(dnd[5][1][7]),100.0)
 
  def test_ring_select_lists_three_options(self):
-  self.hello();self.s.sendall(frame(11));msgs=[receive(self.s) for _ in range(29)]
+  self.hello();self.s.sendall(frame(11));msgs=[]
+  while not msgs or msgs[-1][0]!=19:msgs.append(receive(self.s))
   select=[b for t,b in msgs if t==52][0]
   self.assertEqual([v for k,v in all_fields(select) if k==6],[b'Dim',b'Off',b'Night light'])
 

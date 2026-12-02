@@ -13,7 +13,8 @@ class SpeechRing(Activity):
    if predicate():return True
    time.sleep(.02)
   return predicate()
- def led(self):return [r for r in self.adapters['led'].calls if r['cmd'] in ('pattern','speech_level')]
+ # The turn also releases waked's wakeword LED owner (at start and on idle); that is not the ring's speech look.
+ def led(self):return [r for r in self.adapters['led'].calls if r['cmd'] in ('pattern','speech_level') and r['args'].get('owner')!='wakeword']
  def turn(self,seconds):
   self.subscribe();a=self.adapters['wake'];a.wait_streams()
   for i in range(0,6400,320):a.samples(i)

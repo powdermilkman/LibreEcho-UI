@@ -56,7 +56,7 @@ class LedLight(Daemon):
 class LedLightEntity(LedLight):
  def test_list_entities_has_rgb_light_with_effects(self):
   listed=self.subscribe()
-  self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,17,18,97,41,41,41,17,17,103,103,52,49,41,41,41,41,41,19])
+  self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,17,18,97,17,17,103,103,52,49,41,41,41,41,41,41,41,41,19])
   light=all_fields(listed[17][1])
   self.assertEqual(light[0],(1,b'led_ring'))
   self.assertEqual(light[1],(2,struct.pack('<I',LIGHT_KEY)))

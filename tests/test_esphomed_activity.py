@@ -42,7 +42,7 @@ class Activity(Daemon):
 class ActivityEntities(Activity):
  def test_activity_entities_list_their_event_types(self):
   listed=self.subscribe()
-  self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,17,18,97,41,41,41,17,17,103,103,52,49,41,41,41,41,41,19])
+  self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,17,18,97,17,17,103,103,52,49,41,41,41,41,41,41,41,41,19])
   entities=[parse(b) for t,b in listed if t==107][4:]
   self.assertEqual([(p[1][0],key_of(p[2][0]),p[3][0]) for p in entities],[
    (b'voice_assistant',20,b'Voice assistant'),(b'playback',21,b'Playback'),(b'timer',22,b'Timer')])
