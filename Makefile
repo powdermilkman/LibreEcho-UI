@@ -72,7 +72,7 @@ endif
 ESPHOMED_SOURCES = src/adapter/esphomed.c src/adapter/esphome_proto.c src/adapter/esphome_ble_proxy.c \
 	src/adapter/esphome_frame.c src/adapter/esphome_noise.c src/adapter/esphome_playback.c \
 	src/adapter/radio_resample.c src/adapter/mdns_client.c src/adapter/mdns_lease.c \
-	src/adapter/voice_ns.c src/config_store.c src/json.c src/wake_model.c src/wake_model_store.c src/service_env.c
+	src/adapter/voice_ns.c src/adapter/voice_whisper.c src/config_store.c src/json.c src/wake_model.c src/wake_model_store.c src/service_env.c
 ESPHOMED_TEST_TLS_PREFIX ?= $(ESPHOMED_TLS_PREFIX)
 ESPHOMED_CRYPTO_PYTHON ?= python3
 ESPHOMED_AIO_PYTHON ?= python3
@@ -973,6 +973,13 @@ $(BUILD)/mock-voice-source: tests/mock_voice_source.c \
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc $^ -o $@
 
+$(BUILD)/test-voice-whisper: tests/test_voice_whisper.c \
+		src/adapter/voice_whisper.c
+	@mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
+		-Wpedantic -Werror -Isrc tests/test_voice_whisper.c \
+		src/adapter/voice_whisper.c -o $@
+
 $(BUILD)/test-voice-pipeline-restart: tests/test_voice_pipeline_restart.c \
 	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c
 	@mkdir -p $(BUILD)
@@ -1276,6 +1283,7 @@ clean:
 		$(BUILD)/test-audiod-review $(BUILD)/test-led-night-review \
 		$(BUILD)/mock-audio-adapter \
 		$(BUILD)/test-voice-pipeline-restart \
+		$(BUILD)/test-voice-whisper \
 		$(BUILD)/test-service-env-isolation \
 		$(BUILD)/test-service-cancel-linux \
 		$(BUILD)/test-voice-pipeline-env-isolation \

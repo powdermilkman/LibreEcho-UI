@@ -1084,7 +1084,7 @@
      "Audio"
     ],
     "summary": "Voice sounds of the Home Assistant satellite",
-    "description": "Master switch, one switch per earcon (listen, followup, end, error) and how long a follow-up waits for speech (followup_seconds, 2-15).",
+    "description": "Master switch, one switch per earcon (listen, followup, end, error) how long a follow-up waits for speech (followup_seconds, 2-15), and whisper replies (whisper, whisper_volume 10-100 % of the reply level).",
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
@@ -1099,7 +1099,7 @@
      "Audio"
     ],
     "summary": "Change voice sounds",
-    "description": "Changes only the named fields. Switches are booleans; followup_seconds is an integer from 2 to 15. The satellite applies the change within about two seconds.",
+    "description": "Changes only the named fields. Switches are booleans; followup_seconds is an integer from 2 to 15; whisper_volume is an integer from 10 to 100. The satellite applies the change within about two seconds.",
     "security": [
      {
       "BearerAuth": []
@@ -1133,6 +1133,14 @@
           "type": "integer",
           "minimum": 2,
           "maximum": 15
+         },
+         "whisper": {
+          "type": "boolean"
+         },
+         "whisper_volume": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 100
          }
         }
        }

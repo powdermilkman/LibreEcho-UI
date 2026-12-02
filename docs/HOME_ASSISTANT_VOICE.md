@@ -183,6 +183,21 @@ heard nothing (`stt-no-text-recognized`), the follow-up ends quietly: no error
 flash and no error sound. Once speech starts, Home Assistant decides when it
 ends as usual.
 
+### Whisper replies
+
+Whisper a request and the reply comes back quietly. While the request is sent
+to Home Assistant the satellite keeps up to 1.28 s of it (after the wake
+word) and classifies it when the reply starts (`src/adapter/voice_whisper.c`):
+a whisper has no pitch, so most speech frames show only weak periodicity.
+A whispered request's spoken reply plays at `voice_whisper_volume` percent of
+its normal level (default 25); music and announcements are unchanged. A
+follow-up too short to judge keeps the previous turn's choice. The
+**Whisper replies** switch (`switch.<device>_whisper_replies`, config
+category, key 180) turns it off; the level is set in the control centre
+(Audio, Voice sounds). The thresholds are a first guess and still need tuning
+on hardware. A whispered wake word may not trigger; the Action button starts a
+turn too.
+
 ### Cancelling a request
 
 A request can be cancelled at any stage, and the light ring then goes straight

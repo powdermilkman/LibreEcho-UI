@@ -9,6 +9,7 @@ from test_esphomed_led_light import all_fields,float_of,flt,fixed
 VOLUME,SENSITIVITY,LED_BRIGHTNESS=40,41,42
 WAKE_SWITCH=43
 SOUNDS_SWITCH=44
+WHISPER_SWITCH=180
 
 def number_command(key,value):return frame(51,fixed(1,key)+flt(2,value))
 def switch_command(key,on):return frame(33,fixed(1,key)+num(2,int(on)))
@@ -19,7 +20,7 @@ class Settings(Daemon):
   self.adapters['led'].track=self.adapters['wake'].track=self.adapters['audio'].track=True
   self.adapters['led'].status={'brightness':40};self.adapters['wake'].status={'sensitivity':55}
  def subscribe(self):
-  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(22)];self.s.sendall(frame(20))
+  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(23)];self.s.sendall(frame(20))
  def calls(self,kind,cmd):return [r for r in self.adapters[kind].calls if r['cmd']==cmd]
  def wait_call(self,kind,cmd,seconds=3):
   end=time.monotonic()+seconds
@@ -49,12 +50,14 @@ class Settings(Daemon):
 class SettingsEntities(Settings):
  def test_entities_are_listed_in_config_category(self):
   self.subscribe()
-  self.assertEqual([t for t,_ in self.listed][4:9],[17,17,49,49,49])
+  self.assertEqual([t for t,_ in self.listed][4:10],[17,17,17,49,49,49])
   sw=all_fields(self.listed[4][1])
   self.assertIn((1,b'wake_word'),sw);self.assertIn((2,struct.pack('<I',WAKE_SWITCH)),sw);self.assertIn((7,1),sw)
   sw=all_fields(self.listed[5][1])
   self.assertIn((1,b'voice_sounds'),sw);self.assertIn((2,struct.pack('<I',SOUNDS_SWITCH)),sw);self.assertIn((7,1),sw)
-  for idx,(object_id,key) in zip((6,7,8),((b'volume',VOLUME),(b'wake_word_sensitivity',SENSITIVITY),(b'led_brightness',LED_BRIGHTNESS))):
+  sw=all_fields(self.listed[6][1])
+  self.assertIn((1,b'whisper_replies'),sw);self.assertIn((2,struct.pack('<I',WHISPER_SWITCH)),sw);self.assertIn((7,1),sw)
+  for idx,(object_id,key) in zip((7,8,9),((b'volume',VOLUME),(b'wake_word_sensitivity',SENSITIVITY),(b'led_brightness',LED_BRIGHTNESS))):
    f=all_fields(self.listed[idx][1])
    self.assertIn((1,object_id),f);self.assertIn((2,struct.pack('<I',key)),f);self.assertIn((10,1),f)  # entity_category CONFIG
    # ListEntitiesNumberResponse: min_value=6, max_value=7, step=8 (not 8/9/10).
@@ -99,6 +102,16 @@ class SettingsCommands(Settings):
   got=self.read_until(lambda t,f:t==26 and f.get(1)==struct.pack('<I',WAKE_SWITCH) and f.get(2)==1)
   self.assertTrue(any(t==26 and f.get(2)==1 for t,f in got),'wake switch on not reported')
   self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'alexa')
+
+ def test_whisper_switch_is_saved_and_reported(self):
+  self.subscribe()
+  match=lambda t,f:t==26 and f.get(1)==struct.pack('<I',WHISPER_SWITCH)
+  got=self.read_until(match)
+  self.assertEqual([f[2] for t,f in got if match(t,f)][-1],1,'whisper replies default on')
+  self.s.sendall(switch_command(WHISPER_SWITCH,False))
+  got=self.read_until(match)
+  self.assertEqual([f.get(2,0) for t,f in got if match(t,f)][-1],0)
+  self.assertIs(json.loads(self.config.read_text())['voice_whisper_replies'],False)
 
  def test_voice_sounds_switch_is_saved_and_reported(self):
   self.subscribe()
