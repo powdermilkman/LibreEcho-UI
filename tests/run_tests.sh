@@ -138,7 +138,7 @@ grep -q '"SAVE_CONFIG\\n"' src/adapter/networkd.c
 sh tests/test_led_pattern_ownership.sh
 make build/libreecho-ledd build/libreecho-buttond
 python3 tests/test_buttond_led_restart.py
-make build/test-action-sample build/test-dnd-audio build/test-cue-rate-limit build/test-audiod-review build/test-led-night-review build/test-button-settings build/test-buttond-privacy build/test-buttond-events build/test-buttond-actions build/test-buttond-timing build/test-buttond-gesture build/test-watchdog-policy
+make build/test-action-sample build/test-dnd-audio build/test-cue-rate-limit build/test-earcon build/test-audiod-review build/test-led-night-review build/test-button-settings build/test-buttond-privacy build/test-buttond-events build/test-buttond-actions build/test-buttond-timing build/test-buttond-gesture build/test-watchdog-policy
 ./build/test-action-sample
 # Owner event sounds (#410): WAV conversion/store and audiod playback.
 make build/test-sound-store build/test-event-sound
@@ -146,6 +146,7 @@ make build/test-sound-store build/test-event-sound
 ./build/test-event-sound
 ./build/test-dnd-audio
 ./build/test-cue-rate-limit
+./build/test-earcon
 ./build/test-audiod-review
 ./build/test-led-night-review
 ./build/test-button-settings
@@ -393,6 +394,7 @@ sh tests/test_timed_timeout.sh
 make build/libreecho-web
 # Owns its own port and private sound directory.
 sh tests/test_event_sounds_api.sh
+sh tests/test_voice_sounds_api.sh
 # mDNS advertisement and the nearest-answers switch through the real daemon, own ports.
 python3 tests/test_network_peers.py
 python3 tests/test_peer_pairing.py

@@ -71,7 +71,7 @@ with tempfile.TemporaryDirectory(prefix='esphomed-suite-',dir=scratch) as direct
  run([sys.executable,'tests/test_esphomed_media_sources.py'],env)
  run([sys.executable,'tests/test_esphomed_led_light.py'],env)
  run([sys.executable,'tests/test_esphomed_settings.py'],env)
- run([sys.executable,'tests/test_esphomed_media_commands.py'],env)
+ run([sys.executable,'tests/test_esphomed_media_commands.py'],env) run([sys.executable,'tests/test_esphomed_voice_sounds.py'],env)
  run([sys.executable,'tests/test_esphomed_services.py'],env)
  run([sys.executable,'tests/test_esphomed_stop_word.py'],env)
  timerd=d/'libreecho-timerd';run(flags+['-Isrc','src/adapter/timerd.c','src/adapter/timer_schedule.c','src/adapter/adapter_client.c','src/adapter/adapter_server.c','src/json.c','src/log.c']+libs+['-o',timerd])

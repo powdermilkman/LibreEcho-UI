@@ -15,6 +15,7 @@
 #endif
 
 #include "adapter.h"
+#include "earcon.h"
 #include "event_sound.h"
 #include "log.h"
 #include "owner_eq.h"
@@ -2290,6 +2291,86 @@ static int start_cue(struct audio_hw *audio, double first_hz,
     return 0;
 }
 
+/*
+ * Voice earcons (earcon.h): rendered once in the child, then written to the
+ * system bus as stereo. Same bus, same rate gate and same in-flight guard as
+ * the cue, so a voice sound can never pile up on a button cue or itself.
+ */
+static int write_earcon_fd(int fd, int earcon)
+{
+    static int16_t mono[LE_EARCON_MAX_FRAMES];
+    int16_t stereo[LE_TONE_CHUNK_FRAMES * LE_TONE_CHANNELS];
+    size_t total = le_earcon_render(earcon, mono, LE_EARCON_MAX_FRAMES);
+    size_t done = 0;
+
+    if (!total)
+        return -1;
+    while (done < total) {
+        size_t frames = total - done < LE_TONE_CHUNK_FRAMES
+                      ? total - done : LE_TONE_CHUNK_FRAMES;
+        size_t bytes = frames * LE_TONE_CHANNELS * sizeof(int16_t);
+        size_t sent = 0, i;
+
+        for (i = 0; i < frames; ++i)
+            stereo[i * 2] = stereo[i * 2 + 1] = mono[done + i];
+        while (sent < bytes) {
+            ssize_t n = write(fd, (unsigned char *)stereo + sent, bytes - sent);
+
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                struct pollfd pfd = { fd, POLLOUT, 0 };
+                int rc;
+
+                do {
+                    rc = poll(&pfd, 1, 200);
+                } while (rc < 0 && errno == EINTR);
+                if (rc > 0)
+                    continue;
+            }
+            if (n <= 0)
+                return -1;
+            sent += (size_t)n;
+        }
+        done += frames;
+    }
+    return 0;
+}
+
+/* Same outcomes as start_cue: 0 started, LE_CUE_THROTTLED, -1 error. */
+static int start_earcon(struct audio_hw *audio, int earcon)
+{
+    long long now_ms;
+    int fd;
+    pid_t pid;
+
+    if (access(audio->system_audio_bus, F_OK) < 0)
+        return -1;
+    now_ms = monotonic_millis();
+    if (!cue_may_start(audio, now_ms)) {
+        ++audio->cue_throttled;
+        return LE_CUE_THROTTLED;
+    }
+    fd = open(audio->system_audio_bus, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    pid = fork();
+    if (pid < 0) {
+        close(fd);
+        return -1;
+    }
+    if (pid == 0) {
+        int result = write_earcon_fd(fd, earcon);
+        close(fd);
+        _exit(result == 0 ? 0 : 1);
+    }
+    audio->cue_pid = pid;
+    audio->cue_started_ms = now_ms;
+    audio->cue_throttled = 0;
+    close(fd);
+    return 0;
+}
+
 static int start_test_tone(const struct audio_hw *audio)
 {
     int fd;
@@ -3009,6 +3090,44 @@ static int handle_request(struct audio_hw *audio, char *message,
         cue = start_cue(audio, LE_CHIRP_LOW_HZ, LE_CHIRP_HIGH_HZ,
                         LE_CHIRP_MS);
 
+        if (cue < 0)
+            return response_error(response, response_size, id,
+                                  "audio output unavailable");
+        if (cue == LE_CUE_THROTTLED)
+            return response_ok(response, response_size, id,
+                               "{\"playing\":false,\"throttled\":true}");
+        return response_ok(response, response_size, id, "{}");
+    }
+    /*
+     * Voice earcons for the Home Assistant satellite: listen, followup, end,
+     * error. An owner-uploaded wake or end chime replaces listen or end, as
+     * it already replaces the wake chirp; followup and error are always the
+     * built-in sounds, so a follow-up never sounds like a new wake.
+     */
+    if (!strcmp(command, "earcon")) {
+        char name[16] = "";
+        int earcon, slot = -1, owner, cue;
+
+        (void)json_string(message, "name", name, sizeof(name));
+        earcon = le_earcon_index(name);
+        if (earcon < 0)
+            return response_error(response, response_size, id,
+                                  "earcon must be listen, followup, end or error");
+        if (dnd_suppresses(audio, 0))
+            return response_ok(response, response_size, id, DND_SUPPRESSED_JSON);
+        if (earcon == LE_EARCON_LISTEN)
+            slot = le_event_sound_index("wake");
+        else if (earcon == LE_EARCON_END)
+            slot = le_event_sound_index("end");
+        if (slot >= 0) {
+            owner = play_event_sound(audio, slot, 0);
+            if (owner == LE_EVENT_SOUND_PLAYING)
+                return response_ok(response, response_size, id, "{\"custom\":true}");
+            if (owner == LE_EVENT_SOUND_BUSY)
+                return response_ok(response, response_size, id,
+                                   "{\"custom\":true,\"playing\":false}");
+        }
+        cue = start_earcon(audio, earcon);
         if (cue < 0)
             return response_error(response, response_size, id,
                                   "audio output unavailable");

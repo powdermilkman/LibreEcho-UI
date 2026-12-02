@@ -126,6 +126,7 @@ $(BUILD)/libreecho-networkd: $(NETWORKD_OBJECTS)
 $(BUILD)/libreecho-timed: $(TIMED_OBJECTS)
 	$(CROSS_COMPILE)$(CC) $(CFLAGS) $(TIMED_OBJECTS) $(LDFLAGS) -o $@
 
+$(BUILD)/adapter/audiod.o: src/adapter/earcon.h
 $(BUILD)/libreecho-audiod: $(AUDIOD_OBJECTS)
 	$(CROSS_COMPILE)$(CC) $(CFLAGS) $(AUDIOD_OBJECTS) $(LDFLAGS) -lm -o $@
 
@@ -438,6 +439,14 @@ $(BUILD)/test-event-sound: tests/test_event_sound.c \
 		-lm -o $@
 
 $(BUILD)/test-dnd-audio: tests/test_dnd_audio.c \
+	src/adapter/audiod.c src/adapter/adapter_client.c \
+	src/adapter/adapter_server.c src/log.c
+	@mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< \
+		src/adapter/adapter_client.c src/adapter/adapter_server.c src/log.c \
+		-lm -o $@
+
+$(BUILD)/test-earcon: tests/test_earcon.c src/adapter/earcon.h \
 	src/adapter/audiod.c src/adapter/adapter_client.c \
 	src/adapter/adapter_server.c src/log.c
 	@mkdir -p $(BUILD)
