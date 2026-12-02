@@ -167,7 +167,6 @@ make build/libreecho-waked
 WAKED_REQUIRED=1 python3 tests/test_waked_subscriber_slots.py
 WAKED_REQUIRED=1 python3 tests/test_waked_listen.py
 WAKED_REQUIRED=1 python3 tests/test_waked_stop.py
-WAKED_REQUIRED=1 python3 tests/test_waked_clap.py
 WAKED_REQUIRED=1 python3 tests/test_waked_knock.py
 WAKED_REQUIRED=1 python3 tests/test_waked_smoke_alarm.py
 WAKED_REQUIRED=1 python3 tests/test_waked_nearest_answers.py
@@ -198,8 +197,6 @@ sh tests/test_bluetooth_startup_readiness_contract.sh
 sh tests/test_bluetooth_startup_optionality_contract.sh
 sh tests/test_bluetooth_decoder_state_contract.sh
 make build/test-wake-led
-make build/test-clap-detector
-./build/test-clap-detector
 make build/test-sound-activity
 ./build/test-sound-activity
 make build/test-knock-detector

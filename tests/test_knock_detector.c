@@ -175,7 +175,7 @@ int main(void)
     detector = fresh();
     require_condition(run(&detector, events) == 0, "slow knocks ignored");
 
-    /* Two claps are the clap detector's, not knocks. */
+    /* Two claps are not knocks. */
     room(20.0f);
     clap_at(1.0, 12000.0f);
     clap_at(1.3, 12000.0f);

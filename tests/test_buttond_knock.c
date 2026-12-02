@@ -269,6 +269,8 @@ int main(void)
     truncate_logs();
     REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
     REQUIRE(fcntl(pair[0], F_SETFL, O_NONBLOCK) == 0);
+    ctx.knock_enabled = 1;
+    ctx.smoke_enabled = 0;
     ctx.knock_fd = pair[0];
     ctx.knock_ready = 0;
     ctx.knock_rx_n = 0;
@@ -277,7 +279,7 @@ int main(void)
             "{\"v\":1,\"id\":1,\"ok\":true,\"data\":{}}\n{\"event\":\"wake_det",
             "ected\",\"data\":{\"detection_sample\":1}}\n{\"event\":\"knock_detected\",",
             "\"data\":{\"detection_sample\":5,\"knocks\":2}}\n",
-            "{\"event\":\"clap_detected\",\"data\":{\"claps\":2}}\nnot json\n"
+            "{\"event\":\"smoke_alarm_detected\",\"data\":{\"pulses\":3}}\nnot json\n"
             "{\"event\":\"knock_detected\",\"data\":{\"knocks\":1}}\n"
         };
         size_t w;
@@ -290,7 +292,23 @@ int main(void)
     CHECK(ctx.knock_fd == pair[0]);
     CHECK(count_in(MOCK_RADIO, "\"cmd\":\"pause\"") == 1);
     drain_events(event_fd, events, sizeof(events));
-    CHECK(!strcmp(events, "knock double_knock"));
+    CHECK(!strcmp(events, "knock double_knock"));   /* smoke ignored: sound events off */
+
+    /* With sound events on, waked's smoke alarm pattern goes to the sound
+       event entity; knocks are ignored while knock commands are off. */
+    ctx.knock_enabled = 0;
+    ctx.smoke_enabled = 1;
+    {
+        const char *line = "{\"event\":\"knock_detected\",\"data\":{\"knocks\":2}}\n"
+                           "{\"event\":\"smoke_alarm_detected\",\"data\":{\"pulses\":3}}\n";
+        REQUIRE(write(pair[1], line, strlen(line)) == (ssize_t)strlen(line));
+        knock_read(&ctx);
+    }
+    drain_events(event_fd, events, sizeof(events));
+    CHECK(!strcmp(events, "sound smoke_alarm"));
+    CHECK(count_in(MOCK_RADIO, "\"cmd\":\"pause\"") == 1);
+    ctx.knock_enabled = 1;
+    ctx.smoke_enabled = 0;
     /* waked going away closes the subscription for a retry. */
     close(pair[1]);
     knock_read(&ctx);
@@ -334,6 +352,32 @@ int main(void)
     knock_maintain(&ctx, 1002);
     CHECK(ctx.knock_fd == -1);
     CHECK(eventually(MOCK_WAKE, "\"enabled\":false", 1));
+
+    /* sound_events alone holds the subscription for the smoke alarm detector. */
+    truncate_logs();
+    {
+        FILE *f = fopen(test_config_path, "w");
+        REQUIRE(f != NULL);
+        fputs("{\"knock_commands\":false,\"sound_events\":true}", f);
+        REQUIRE(fclose(f) == 0);
+    }
+    refresh_tone_setting(&ctx);
+    CHECK(ctx.smoke_enabled == 1 && ctx.knock_enabled == 0);
+    ctx.knock_retry_ms = 0;
+    knock_maintain(&ctx, 2000);
+    CHECK(ctx.knock_fd >= 0);
+    CHECK(count_in(MOCK_WAKE, "\"cmd\":\"set_smoke_alarm\",\"args\":{\"enabled\":true}") == 1);
+    CHECK(count_in(MOCK_WAKE, "\"cmd\":\"set_knock\"") == 0);
+    {
+        FILE *f = fopen(test_config_path, "w");
+        REQUIRE(f != NULL);
+        fputs("{\"sound_events\":false}", f);
+        REQUIRE(fclose(f) == 0);
+    }
+    refresh_tone_setting(&ctx);
+    knock_maintain(&ctx, 2001);
+    CHECK(ctx.knock_fd == -1);
+    CHECK(count_in(MOCK_WAKE, "\"cmd\":\"set_smoke_alarm\",\"args\":{\"enabled\":false}") == 1);
 
     close(event_fd);
     if (failures) {

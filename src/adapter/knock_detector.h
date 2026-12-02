@@ -18,7 +18,7 @@
  *   - low: most of its energy sits under ~600 Hz, measured as the power in
  *     four low Goertzel bands over four high ones. A clap is broadband and
  *     speech and music carry far more above 1 kHz, so this is what tells a
- *     knock from the clap detector's events,
+ *     knock from a clap,
  *   - and short: the energy falls back by a clear margin within a few frames.
  *
  * Knocks are counted in a sequence. Each knock must follow the previous one by

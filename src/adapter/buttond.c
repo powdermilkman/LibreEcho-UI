@@ -205,6 +205,11 @@ struct context {
      */
     const char *timer_sock;      /* timerd: dismiss_all for a knock */
     int knock_enabled;           /* from the web config */
+    /* "sound_events" in the web config: waked's smoke alarm detector is
+       switched on and its T3 events go to Home Assistant's sound event
+       entity, beside soundd's classifier. */
+    int smoke_enabled;
+    int knock_sent, smoke_sent;  /* what waked was last told */
     int knock_fd;                /* waked subscription; -1 when closed */
     int knock_ready;             /* the subscribe reply has been read */
     char knock_rx[1024];
@@ -546,6 +551,9 @@ static void refresh_tone_setting(struct context *ctx)
     }
     if (json_get_bool(buffer, "knock_commands", &value) > 0)
         ctx->knock_enabled = value ? 1 : 0;
+    value = 0;
+    (void)json_get_bool(buffer, "sound_events", &value);
+    ctx->smoke_enabled = value ? 1 : 0;
     (void)json_get_string(buffer, "button_action", ctx->action,
                           sizeof(ctx->action));
     (void)json_get_string(buffer, "button_action_long", ctx->action_long,
@@ -981,10 +989,10 @@ static void run_action(struct context *ctx, const char *action,
 
 #define KNOCK_RETRY_MS 2000
 
-/* Reports a knock to esphomed's button event socket as "knock <type>". */
-static void publish_knock(struct context *ctx, unsigned int knocks)
+/* Sends one "<kind> <type>" datagram to esphomed's button event socket. */
+static void publish_event(struct context *ctx, const char *kind, const char *type)
 {
-    char message[32];
+    char message[48];
     struct sockaddr_un address;
     size_t path_len;
     int n;
@@ -992,8 +1000,7 @@ static void publish_knock(struct context *ctx, unsigned int knocks)
 
     if (!ctx->event_sock || !ctx->event_sock[0])
         return;
-    n = snprintf(message, sizeof(message), "knock %s",
-                 knocks >= 3U ? "triple_knock" : "double_knock");
+    n = snprintf(message, sizeof(message), "%s %s", kind, type);
     path_len = strlen(ctx->event_sock);
     if (n < 0 || (size_t)n >= sizeof(message) ||
         path_len >= sizeof(address.sun_path))
@@ -1008,6 +1015,12 @@ static void publish_knock(struct context *ctx, unsigned int knocks)
                  (struct sockaddr *)&address,
                  (socklen_t)(offsetof(struct sockaddr_un, sun_path) + path_len + 1));
     close(fd);
+}
+
+/* Reports a knock to esphomed as "knock <type>". */
+static void publish_knock(struct context *ctx, unsigned int knocks)
+{
+    publish_event(ctx, "knock", knocks >= 3U ? "triple_knock" : "double_knock");
 }
 
 /* Silences every ringing timer and alarm, local or Home Assistant's. */
@@ -1065,6 +1078,32 @@ static void knock_close(struct context *ctx)
  * forgets it -- is followed within KNOCK_RETRY_MS. Turning the setting off
  * closes the subscription and switches the detector off.
  */
+/* Tells waked which of its detectors buttond wants; 0 when both calls landed. */
+static int detectors_sync(struct context *ctx)
+{
+    int ok = 1;
+
+    if (ctx->knock_sent != ctx->knock_enabled) {
+        if (adapter_call_at(ctx->wake_sock, "set_knock",
+                            ctx->knock_enabled ? "{\"enabled\":true}"
+                                               : "{\"enabled\":false}",
+                            NULL, 0) == LE_ADAPTER_OK)
+            ctx->knock_sent = ctx->knock_enabled;
+        else
+            ok = 0;
+    }
+    if (ctx->smoke_sent != ctx->smoke_enabled) {
+        if (adapter_call_at(ctx->wake_sock, "set_smoke_alarm",
+                            ctx->smoke_enabled ? "{\"enabled\":true}"
+                                               : "{\"enabled\":false}",
+                            NULL, 0) == LE_ADAPTER_OK)
+            ctx->smoke_sent = ctx->smoke_enabled;
+        else
+            ok = 0;
+    }
+    return ok ? 0 : -1;
+}
+
 static void knock_maintain(struct context *ctx, long long now_ms)
 {
     struct sockaddr_un address;
@@ -1073,23 +1112,34 @@ static void knock_maintain(struct context *ctx, long long now_ms)
     size_t length;
     int fd;
 
-    if (!ctx->knock_enabled) {
+    if (!ctx->knock_enabled && !ctx->smoke_enabled) {
         if (ctx->knock_fd >= 0) {
             knock_close(ctx);
-            (void)adapter_call_at(ctx->wake_sock, "set_knock",
-                                  "{\"enabled\":false}", NULL, 0);
-            le_log_info("buttond: knock commands off");
+            (void)detectors_sync(ctx);
+            le_log_info("buttond: waked detectors off");
         }
         return;
     }
-    if (ctx->knock_fd >= 0 || now_ms < ctx->knock_retry_ms)
+    if (ctx->knock_fd >= 0) {
+        /* A setting changed while subscribed: tell waked at once. */
+        if ((ctx->knock_sent != ctx->knock_enabled ||
+             ctx->smoke_sent != ctx->smoke_enabled) &&
+            now_ms >= ctx->knock_retry_ms) {
+            ctx->knock_retry_ms = now_ms + KNOCK_RETRY_MS;
+            (void)detectors_sync(ctx);
+        }
+        return;
+    }
+    if (now_ms < ctx->knock_retry_ms)
         return;
     ctx->knock_retry_ms = now_ms + KNOCK_RETRY_MS;
     length = ctx->wake_sock ? strlen(ctx->wake_sock) : 0;
     if (!length || length >= sizeof(address.sun_path))
         return;
-    if (adapter_call_at(ctx->wake_sock, "set_knock", "{\"enabled\":true}",
-                        NULL, 0) != LE_ADAPTER_OK)
+    /* A (re)subscribe follows a waked start or restart, which has both
+       detectors off; switch on only what the settings ask for. */
+    ctx->knock_sent = ctx->smoke_sent = 0;
+    if (detectors_sync(ctx))
         return;
     fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0)
@@ -1107,7 +1157,9 @@ static void knock_maintain(struct context *ctx, long long now_ms)
     ctx->knock_fd = fd;
     ctx->knock_ready = 0;
     ctx->knock_rx_n = 0;
-    le_log_info("buttond: knock commands on");
+    le_log_info("buttond: waked detectors on (knock %s, smoke alarm %s)",
+                ctx->knock_enabled ? "on" : "off",
+                ctx->smoke_enabled ? "on" : "off");
 }
 
 /* One line from waked: the subscribe reply, then events. */
@@ -1126,8 +1178,18 @@ static void knock_line(struct context *ctx, const char *line)
         ctx->knock_ready = 1;
         return;
     }
-    if (json_get_string(line, "event", event, sizeof(event)) < 1 ||
-        strcmp(event, "knock_detected") ||
+    if (json_get_string(line, "event", event, sizeof(event)) < 1)
+        return;
+    if (!strcmp(event, "smoke_alarm_detected")) {
+        /* The DSP T3 detector feeds the same sound event entity as soundd's
+           classifier; esphomed reports one smoke_alarm per cooldown. */
+        if (ctx->smoke_enabled) {
+            le_log_info("buttond: smoke alarm pattern heard");
+            publish_event(ctx, "sound", "smoke_alarm");
+        }
+        return;
+    }
+    if (!ctx->knock_enabled || strcmp(event, "knock_detected") ||
         json_get_uint(line, "knocks", &knocks) < 1 || knocks < 2U)
         return;
     knock_event(ctx, knocks);
@@ -1822,7 +1884,7 @@ int main(int argc, char **argv)
             timeout = PRIVACY_POLL_MS;
         /* Bounded so a knock subscription is retried while nothing else
            happens. */
-        if (ctx.knock_enabled && ctx.knock_fd < 0 &&
+        if ((ctx.knock_enabled || ctx.smoke_enabled) && ctx.knock_fd < 0 &&
             (timeout < 0 || timeout > KNOCK_RETRY_MS))
             timeout = KNOCK_RETRY_MS;
         ready = poll(fds, (nfds_t)ctx.device_count + 1U, timeout);
@@ -1899,8 +1961,8 @@ int main(int argc, char **argv)
         close(ctx.devices[i].fd);
     if (ctx.knock_fd >= 0) {
         knock_close(&ctx);
-        (void)adapter_call_at(ctx.wake_sock, "set_knock",
-                              "{\"enabled\":false}", NULL, 0);
+        ctx.knock_enabled = ctx.smoke_enabled = 0;
+        (void)detectors_sync(&ctx);
     }
     le_log_info("buttond: stopped");
     return 0;

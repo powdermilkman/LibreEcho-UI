@@ -23,10 +23,10 @@ import pathlib
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
-import test_waked_clap as clap  # noqa: E402
+import waked_wire as wire  # noqa: E402
 
-RATE = clap.RATE
-room_noise = clap.room_noise
+RATE = wire.RATE
+room_noise = wire.room_noise
 
 
 def knock(amplitude=9000.0):
@@ -76,13 +76,7 @@ def knock_events(subscriber, timeout):
     return found
 
 
-class KnockWire(clap.ClapWire):
-    # The inherited clap cases are not re-run here.
-    test_off_by_default_reports_no_claps = None
-    test_single_then_double_clap_when_enabled = None
-    test_malformed_enabled_is_rejected = None
-    test_disabling_stops_reports = None
-
+class KnockWire(wire.WakedWire):
     def test_off_by_default(self):
         self.start(knock_signal([1.5, 1.8], 3.5, seed=11))
         subscriber = self.subscribe()

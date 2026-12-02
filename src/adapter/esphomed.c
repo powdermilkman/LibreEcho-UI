@@ -228,7 +228,7 @@ struct state {
  uint64_t cancel_guard,control_retry,sendspin_poll,output_mute_at,volume_want_until;int control_fd;
  /* Stop word: what waked was last told (-1 unknown) and when to renew the hold. */
  int stop_armed;uint64_t stop_refresh;
- uint64_t now,server_retry,turn_deadline,turn_limit,last_audio_status,last_status_poll,wake_retry,mdns_retry,ring_first,ring_end,capture_next,timer_retry;
+ uint64_t sound_sent_at[6];uint64_t now,server_retry,turn_deadline,turn_limit,last_audio_status,last_status_poll,wake_retry,mdns_retry,ring_first,ring_end,capture_next,timer_retry;
  int16_t ring[RING_SAMPLES];unsigned char mic_rx[24+2560];size_t mic_n;int mic_ack;
  /* Optional noise suppression on the speech sent to Home Assistant (#401), off unless web-config says voice_noise_suppression. It runs on every frame so the noise estimate is settled when a turn starts. */
  int noise_suppression;struct le_voice_ns ns;
@@ -579,11 +579,16 @@ static const struct {unsigned key;const char *id,*label;const char *const *types
  {ACTIVITY_PLAYBACK_KEY,"playback","Playback",playback_events,NELEM(playback_events)},
  {ACTIVITY_TIMER_KEY,"timer","Timer",timer_events,NELEM(timer_events)}};
 /* Datagrams are "<button> <gesture>" exactly; anything else is dropped unseen. */
+#define SOUND_EVENT_HOLD_MS 30000U
 static const char *const sound_events[]={"smoke_alarm","doorbell","dog_bark","baby_crying","glass_breaking","siren"};
 static const char *const knock_events[]={"double_knock","triple_knock"};
 static void button_tick(void){char msg[BUTTON_MSG_MAX+1];
  for(unsigned n=0;n<BUTTON_BATCH;n++){ssize_t got=recv(S.button_fd,msg,sizeof msg-1,MSG_DONTWAIT);if(got<0)break;msg[got]=0;char *sp=strchr(msg,' ');if(!sp)continue;*sp++=0;
-  if(!strcmp(msg,"sound")){if(S.sound_events)for(unsigned k=0;k<NELEM(sound_events);k++)if(!strcmp(sp,sound_events[k]))event_send(SOUND_KEY,sound_events[k]);continue;}
+  /* Two sources report sounds: soundd's classifier and waked's smoke alarm
+   * pattern (via buttond). One sound is one event: the same type again within
+   * SOUND_EVENT_HOLD_MS is the other source, or the same alarm still going. */
+  if(!strcmp(msg,"sound")){if(S.sound_events)for(unsigned k=0;k<NELEM(sound_events);k++)if(!strcmp(sp,sound_events[k])){
+    if(S.sound_sent_at[k]&&S.now<S.sound_sent_at[k]+SOUND_EVENT_HOLD_MS)break;S.sound_sent_at[k]=S.now?S.now:1;event_send(SOUND_KEY,sound_events[k]);}continue;}
   if(!strcmp(msg,"knock")){if(S.knock_commands)for(unsigned k=0;k<NELEM(knock_events);k++)if(!strcmp(sp,knock_events[k]))event_send(KNOCK_KEY,knock_events[k]);continue;}
   int button=-1,gesture=-1;for(unsigned i=0;i<BUTTON_COUNT;i++)if(!strcmp(msg,button_ids[i]))button=(int)i;for(unsigned g=0;g<GESTURE_COUNT;g++)if(!strcmp(sp,gesture_ids[g]))gesture=(int)g;
   if(button>=0&&gesture>=0)button_event((unsigned)button,(unsigned)gesture);}

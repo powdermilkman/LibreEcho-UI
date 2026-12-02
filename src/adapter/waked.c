@@ -2,7 +2,6 @@
 
 #include "../json.h"
 #include "adapter.h"
-#include "clap_detector.h"
 #include "knock_detector.h"
 #include "smoke_alarm_detector.h"
 #include "voice_aec.h"
@@ -87,7 +86,6 @@ struct waked_ipc {
   int subscribers[MAX_WAKE_SUBSCRIBERS];
   int audio_subscribers[MAX_AUDIO_SUBSCRIBERS];
   unsigned int detected_count;
-  unsigned int clap_count;
   unsigned int knock_count;
   unsigned int smoke_alarm_count;
   /* The stop word is armed while any owner holds it: esphomed while a reply
@@ -104,7 +102,6 @@ struct waked_ipc {
   char wake_phrase[LE_WAKE_MODEL_NAME_MAX];
   char wake_model[LE_WAKE_MODEL_NAME_MAX];
   struct le_wake_led led;
-  struct le_clap_detector clap;
   struct le_knock_detector knock;
   struct le_smoke_alarm_detector smoke_alarm;
   struct le_wake_arbiter arbiter;
@@ -277,33 +274,12 @@ static void send_to_wake_subscribers(struct waked_ipc *ipc, const char *message,
   }
 }
 
-/*
- * Clap events travel on the wake subscriber stream as their own event type.
- * Existing consumers select on wake_detected and ignore anything else, so a
- * clap never starts a voice turn.
- */
-static void publish_clap_event(struct waked_ipc *ipc,
-                               const struct le_clap_event *event) {
-  char data[128];
-  char message[LE_ADAPTER_MSG_MAX];
-  int length;
-
-  ++ipc->clap_count;
-  if (snprintf(data, sizeof(data), "{\"detection_sample\":%llu,\"claps\":%u}",
-               (unsigned long long)event->detection_sample,
-               event->claps) >= (int)sizeof(data))
-    return;
-  length =
-      le_adapter_format_event(message, sizeof(message), "clap_detected", data);
-  if (length < 0)
-    return;
-  send_to_wake_subscribers(ipc, message, length);
-}
 
 /*
  * Knock sequences (two or more knocks on the table or the top of the device)
- * go out on the same subscriber stream as claps, as knock_detected. Like a
- * clap, a knock never starts a voice turn; buttond acts on it.
+ * go out on the wake subscriber stream as their own event, knock_detected.
+ * Consumers select on wake_detected and ignore anything else, so a knock never
+ * starts a voice turn; buttond acts on it.
  */
 static void publish_knock_event(struct waked_ipc *ipc,
                                 const struct le_knock_event *event) {
@@ -391,8 +367,9 @@ static int knock_request(struct le_knock_detector *knock, const char *args,
 }
 
 /*
- * Smoke alarm T3 events use the same subscriber stream as claps. They are
- * reported as smoke_alarm_detected and never start a voice turn.
+ * Smoke alarm T3 events use the same subscriber stream as knocks. They are
+ * reported as smoke_alarm_detected and never start a voice turn; buttond
+ * passes them on to Home Assistant's sound event entity.
  */
 static void
 publish_smoke_alarm_event(struct waked_ipc *ipc,
@@ -771,7 +748,6 @@ static void handle_control_client(struct waked_ipc *ipc,
              "\"capture_active\":%s,\"capture_age_ms\":%d,"
              "\"inference_active\":%s,\"inference_age_ms\":%d,"
              "\"dropped_blocks\":%llu,\"max_inference_us\":%u,"
-             "\"clap_enabled\":%s,\"clap_count\":%u,"
              "\"knock_enabled\":%s,\"knock_count\":%u,"
              "\"smoke_alarm_enabled\":%s,\"smoke_alarm_count\":%u,"
              "\"nearest_answers\":%s,"
@@ -795,8 +771,7 @@ static void handle_control_client(struct waked_ipc *ipc,
                  ? "true"
                  : "false",
              inference_age_ms, (unsigned long long)dropped_blocks,
-             max_inference_us, ipc->clap.enabled ? "true" : "false",
-             ipc->clap_count, ipc->knock.enabled ? "true" : "false",
+             max_inference_us, ipc->knock.enabled ? "true" : "false",
              ipc->knock_count, ipc->smoke_alarm.enabled ? "true" : "false",
              ipc->smoke_alarm_count, arbitration,
              stop_loaded ? "available" : "missing",
@@ -901,21 +876,6 @@ static void handle_control_client(struct waked_ipc *ipc,
     else
       (void)respond(client_fd, id, 0, "wake model runtime unavailable");
 #endif
-  } else if (!strcmp(command, "set_clap")) {
-    size_t length = args ? strnlen(args, LE_ADAPTER_MSG_MAX) : 0;
-    int enabled = 0;
-
-    if (!args || length == LE_ADAPTER_MSG_MAX ||
-        !json_valid_object(args, length) ||
-        json_duplicate_key(args, length, "enabled") ||
-        json_get_top_level_bool(args, length, "enabled", &enabled) != 1)
-      (void)respond(client_fd, id, 0,
-                    "enabled must be a single top-level boolean");
-    else {
-      le_clap_detector_set_enabled(&ipc->clap, enabled);
-      (void)respond(client_fd, id, 1,
-                    enabled ? "{\"enabled\":true}" : "{\"enabled\":false}");
-    }
   } else if (!strcmp(command, "set_knock")) {
     char reply[320];
 
@@ -1043,12 +1003,6 @@ process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
       LE_VOICE_AEC_FRAME_SAMPLES,
       (playback_active ? LE_VOICE_STREAM_FLAG_PLAYBACK : 0U) |
           (vad_result.active ? LE_VOICE_STREAM_FLAG_VOICE : 0U));
-  if (ipc->clap.enabled) {
-    struct le_clap_event clap;
-
-    if (le_clap_detector_process(&ipc->clap, clean, &clap))
-      publish_clap_event(ipc, &clap);
-  }
   if (ipc->knock.enabled) {
     struct le_knock_event knock;
 
@@ -1124,7 +1078,6 @@ static int run_waked(const struct waked_config *config) {
   memset(&metrics, 0, sizeof(metrics));
   metrics.vad_floor_rms = config->vad_floor_rms;
   memset(&ipc, 0, sizeof(ipc));
-  le_clap_detector_init(&ipc.clap);
   le_knock_detector_init(&ipc.knock);
   le_smoke_alarm_detector_init(&ipc.smoke_alarm);
   ipc.listen_fd = -1;

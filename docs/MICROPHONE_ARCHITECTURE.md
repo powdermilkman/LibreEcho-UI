@@ -162,30 +162,6 @@ while the selected beam follows talkers. The two can therefore differ.
 - The UI/API authentication and privacy policy remain in front of browser
   streaming and the beam view.
 
-## Clap detection (experimental, off by default)
-
-`libreecho-waked` can screen its cleaned mono frames for claps. The detector
-(`src/adapter/clap_detector.c`) is off at start-up and is switched on only by
-the adapter control socket:
-
-```text
-{"v":1,"id":1,"cmd":"set_clap","args":{"enabled":true}}
-```
-
-`status` reports `clap_enabled` and `clap_count`. While enabled, a clap is a
-10 ms frame whose energy jumps well above a slowly tracked noise floor, whose
-peak is impulsive, whose spectrum is broadband (spectral flatness over eight
-Goertzel bands) and whose energy falls back by about 6 dB within 40 ms. Frames
-that fail the energy test never reach the spectral check, so silence and steady
-sound cost almost nothing.
-
-Results go to the wake subscriber stream as `clap_detected` with
-`{"detection_sample":N,"claps":1}` for a single clap or `"claps":2` for two
-claps 150-800 ms apart. A single is reported once the double window has passed
-without a second clap. Existing subscribers select on `wake_detected`, so a
-clap does not start a voice turn. The setting is not persisted, not exposed in
-the HTTP API and not forwarded to Home Assistant yet.
-
 ## Knock detection (off by default)
 
 `libreecho-waked` can screen its cleaned mono frames for knocks: a knuckle on
@@ -218,7 +194,7 @@ is reported on the wake subscriber stream as `knock_detected` with
 is never reported: a dropped object, a door or a footstep is one thump. A clap
 is broadband, so it fails the low-band test; speech and music are sustained, so
 they fail the decay test, and a sound that stays loud raises the noise floor to
-its own level. Like claps, a knock never starts a voice turn. The defaults are
+its own level. A knock never starts a voice turn. The defaults are
 bench guesses from synthetic signals and need a real device.
 
 ## Smoke alarm detection (experimental, off by default)
@@ -244,7 +220,10 @@ The detector costs three 160-sample Goertzel passes per frame that passes the
 energy gate.
 
 Results go to the wake subscriber stream as `smoke_alarm_detected` with
-`{"detection_sample":N,"pulses":3}`. Like claps, it never starts a voice turn.
+`{"detection_sample":N,"pulses":3}`. Like a knock, it never starts a voice turn.
+`libreecho-buttond` switches it on while the Sound events setting is on and
+relays each detection to Home Assistant through the Sound event entity as
+`smoke_alarm`.
 The timing windows, the tonal threshold and the energy gate are tuned
 constants, not a measured standard: they must be checked against the alarm
 standard and a real alarm before any conformance claim. Only the T3 pattern is
