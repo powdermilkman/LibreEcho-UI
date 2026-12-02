@@ -103,6 +103,13 @@ no next or previous command, so skipping tracks from Home Assistant uses Music
 Assistant's own player entity. Mute is volume 0: when the volume is raised
 again from the buttons, the control centre or Music Assistant, the player
 stops showing as muted.
+**Room** is a text entity (configuration category, up to 48 bytes) holding the
+room set in the web UI's Device settings. Home Assistant can change it too: a
+value the web API would refuse (quotes, backslashes, control characters or more
+than 48 bytes) is not saved and the current room is sent back. A room set in the
+web UI reaches HA within about two seconds. The
+[ha-libreecho](https://github.com/powdermilkman/ha-libreecho) companion
+integration keeps this entity and the device's HA area in step.
 
 **Room level** is a dBFS sensor (one decimal, not calibrated to dB SPL) of the
 room's sound level, averaged over one-second windows. It is off by default and

@@ -5,7 +5,7 @@ stands in for the updater here (--update-helper, --update-root)."""
 import os,pathlib,socket,struct,tempfile,time,unittest
 from test_esphomed import Daemon,frame,receive
 from test_esphomed_light import fields
-LIST=[63,17,61,49,17,49,49,49,107,107,107,107,107,107,107,15,18,61,116,41,41,41,19]
+LIST=[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,116,97,41,41,41,19]
 RELEASES='https://github.com/powdermilkman/LibreEcho/releases'
 HELPER='''#!/bin/sh
 root=%s
@@ -79,6 +79,6 @@ class Update(Daemon):
 class NoUpdater(Daemon):
  def test_no_helper_no_entity(self):
   # The shared fixture points --update-helper at a missing file, as on builds without the A/B updater.
-  self.hello();self.s.sendall(frame(11));types=[receive(self.s)[0] for _ in range(22)]
+  self.hello();self.s.sendall(frame(11));types=[receive(self.s)[0] for _ in range(len(LIST)-1)]
   self.assertNotIn(116,types);self.assertEqual(types[-1],19)
 if __name__=='__main__':unittest.main()
