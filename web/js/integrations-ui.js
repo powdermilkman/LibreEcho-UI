@@ -57,11 +57,10 @@ function bindHomeAssistantOptions() {
  * merely idle. Quiet for ten minutes so a normal reboot or HA restart does not
  * trip it.
  */
-const HOME_ASSISTANT_LOST_AFTER_S=600;
+const HOME_ASSISTANT_LOST_NOTICE=true; /* the rule is haLost() in app.js, shared with the overview */
 function homeAssistantLostNotice(enabled,pipeline,nowSeconds) {
   const ha=pipeline?.home_assistant,last=Number(ha?.last_connected||0);
-  const now=nowSeconds??Date.now()/1000;
-  if(!enabled||pipeline?.mode!=='home-assistant'||ha?.ready!==true||ha?.connected!==false||!(last>0)||now-last<HOME_ASSISTANT_LOST_AFTER_S)return '';
+  if(!enabled||pipeline?.mode!=='home-assistant'||!haLost(ha,nowSeconds))return '';
   const when=new Date(last*1000).toLocaleString([], {dateStyle:'medium',timeStyle:'short'});
   return `<p class="notice" role="status" id="ha-lost">Home Assistant was connected until ${esc(when)} but has not reconnected. If the device was updated or reinstalled, or Home Assistant was replaced, set it up again with the steps below. In Home Assistant you may need to remove the old LibreEcho device first, then add it again with the encryption key.</p>`;
 }

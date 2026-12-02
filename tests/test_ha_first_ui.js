@@ -9,7 +9,7 @@ const setupHtml=fs.readFileSync('web/setup.html','utf8'),setupJs=fs.readFileSync
 
 const context={esc:v=>String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))};
 vm.createContext(context);
-for(const name of ['haConnected','haStatusLabel','haAddHint']){
+for(const name of ['haConnected','haLost','haStatusLabel','haAddHint']){
   const fn=app.match(new RegExp('function '+name+'\\([^)]*\\)\\{[^\\n]*\\}'));
   assert(fn,name+' is defined on one line');
   vm.runInContext(fn[0],context);
@@ -20,6 +20,11 @@ assert.equal(context.haStatusLabel(ha(false,true)),'Not added yet');
 assert.equal(context.haStatusLabel(ha(false,false)),'Starting');
 assert.equal(context.haStatusLabel(ha(false,true,'off')),'Voice off');
 assert.equal(context.haStatusLabel(null),'Unknown');
+// One state with the Voice assistant page's reconnect notice: Lost once HA has stayed away ten minutes.
+const lost=(age)=>({mode:'home-assistant',home_assistant:{connected:false,ready:true,last_connected:1800000000-age}});
+assert.equal(context.haStatusLabel(lost(3600),1800000000),'Lost');
+assert.equal(context.haStatusLabel(lost(120),1800000000),'Not added yet');
+assert.equal(context.haStatusLabel({mode:'home-assistant',home_assistant:{connected:false,ready:true,last_connected:0}},1800000000),'Not added yet');
 assert.equal(context.haConnected(ha(true,true)),true);
 assert.equal(context.haConnected(null),false);
 
