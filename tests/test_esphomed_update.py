@@ -45,7 +45,7 @@ class Update(Daemon):
   self.s.settimeout(3);return got
  def test_lists_firmware_update_entity(self):
   msgs=self.subscribed();self.assertEqual([t for t,_ in msgs],LIST)
-  f=fields(msgs[18][1]);self.assertEqual((f[1],key_of(msgs[18][1]),f[3],f.get(7),f[8]),(b'firmware',80,b'Firmware',1,b'firmware'))
+  f=fields(msgs[LIST.index(116)][1]);self.assertEqual((f[1],key_of(msgs[LIST.index(116)][1]),f[3],f.get(7),f[8]),(b'firmware',80,b'Firmware',1,b'firmware'))
  def test_state_reports_installed_version_until_a_check_finds_one(self):
   self.subscribed();first=self.updates(2,until=lambda u:True)[0]
   self.assertEqual((first['key'],first[6],first[7],first[8],first[10],first['in_progress']),(80,'0.15.0','0.15.0','LibreEcho',RELEASES,0))
