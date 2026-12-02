@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Room tuning · LibreEcho</title>
+  <meta name="theme-color" content="#081622">
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/auth.css?rev=3">
+  <link rel="stylesheet" href="/css/room-eq.css?rev=1">
+</head>
+<body>
+  <main class="room-shell">
+    <header class="room-head">
+      <a class="auth-brand" href="/"><img src="/assets/mark.svg" alt=""><span><em>Libre</em>Echo</span></a>
+      <p class="auth-kicker">ROOM TUNING</p>
+      <h1>Tune the bass to your room</h1>
+      <p class="auth-lede">Your phone listens while the Echo plays a sweep. LibreEcho finds the bass notes your room makes boom and turns just those down.</p>
+    </header>
+
+    <section id="room-insecure" class="room-card room-warn" hidden>
+      <h2>Open this page over HTTPS</h2>
+      <p>Browsers only let a page use the microphone over HTTPS. Turn on <strong>HTTPS</strong> in the control centre (Settings, Security), then open:</p>
+      <p><a id="room-https-link" class="room-link" href="#">https://…</a></p>
+      <p class="room-note">The Echo uses its own certificate, so your phone will warn once that the connection is not private. Choose to continue (on iPhone: Show Details, then visit this website).</p>
+    </section>
+
+    <section id="room-signin" class="room-card room-warn" hidden>
+      <h2>Sign in first</h2>
+      <p>Sign in to the control centre in this tab, then open Audio and tap <strong>Room tuning</strong>.</p>
+      <p><a class="room-link" href="/login">Sign in</a></p>
+    </section>
+
+    <section id="room-main" class="room-card" hidden>
+      <div class="room-status">
+        <span id="room-state-dot" class="room-dot"></span>
+        <span id="room-state">Checking…</span>
+      </div>
+
+      <ol class="room-steps">
+        <li>Set the Echo's volume to about half, where you normally listen. Keep the room quiet.</li>
+        <li>Stand where you usually sit, holding the phone at ear height with the bottom (the microphone) pointing up, not covered by your hand.</li>
+        <li>Tap <strong>Measure</strong>. While the sweeps play (about 40 seconds), walk slowly around the places people sit, moving the phone up and down a little.</li>
+      </ol>
+
+      <div class="button-row">
+        <button id="room-measure" class="auth-submit room-primary" type="button">Measure</button>
+        <button id="room-cancel" class="room-secondary" type="button" hidden>Stop</button>
+      </div>
+      <div class="room-meter" aria-hidden="true"><i id="room-meter-bar"></i></div>
+      <p id="room-progress" class="room-note" role="status" aria-live="polite"></p>
+
+      <div id="room-result" hidden>
+        <canvas id="room-plot" class="room-plot" width="720" height="360" role="img" aria-label="Measured bass response, the target and the corrected result"></canvas>
+        <p class="room-legend"><span class="key measured">Measured</span><span class="key target">Room average</span><span class="key corrected">After tuning</span></p>
+        <p id="room-summary" class="room-note"></p>
+        <table class="room-filters" id="room-filter-table" hidden>
+          <thead><tr><th scope="col">Frequency</th><th scope="col">Cut</th><th scope="col">Width (Q)</th></tr></thead>
+          <tbody id="room-filter-rows"></tbody>
+        </table>
+        <label class="room-check"><input id="room-allow-boost" type="checkbox"> Also lift wide gaps a little (up to +3 dB)</label>
+        <div class="button-row">
+          <button id="room-apply" class="auth-submit room-primary" type="button">Apply to this Echo</button>
+          <button id="room-again" class="room-secondary" type="button">Measure more spots</button>
+          <button id="room-reset" class="room-secondary" type="button">Start over</button>
+        </div>
+      </div>
+
+      <div class="room-current">
+        <h2>On this Echo now</h2>
+        <p id="room-current-text" class="room-note">No room tuning yet.</p>
+        <label class="room-check"><input id="room-enabled" type="checkbox" disabled> Room tuning on</label>
+        <p class="room-note">Flip this while music plays to hear the difference.</p>
+      </div>
+    </section>
+
+    <section class="room-card room-about">
+      <h2>How it works</h2>
+      <p>Below about 300 Hz every room has a few notes that pile up and boom, and they change a lot from one spot to the next. Measuring while you move averages them, the way Sonos Trueplay does, so the result suits the whole seating area rather than one chair.</p>
+      <p>LibreEcho only turns peaks down, between 35 and 500 Hz, with up to eight narrow filters. It never fills dips (they move as you move and boosting them wastes the speaker's power), and it leaves the treble alone, where phone microphones differ most.</p>
+      <p>The recording stays on your phone. Only the filter settings are sent to the Echo.</p>
+    </section>
+  </main>
+  <script src="/js/room-eq-dsp.js?rev=1"></script>
+  <script src="/js/room-eq.js?rev=1"></script>
+</body>
+</html>

@@ -19,6 +19,7 @@
 #include "event_sound.h"
 #include "log.h"
 #include "owner_eq.h"
+#include "room_eq.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -281,6 +282,10 @@ struct audio_hw {
     char eq_preset[LE_EQ_PRESET_MAX];
     int boost_db;
     long long last_owner_eq_check_ms;
+    /* Room equaliser (measured peaking filters), persisted, and the child
+     * writing a calibration sweep to the system bus (0 when none). */
+    struct le_room_eq room;
+    pid_t sweep_pid;
 };
 
 struct client {
@@ -314,6 +319,8 @@ static void reap_children(struct audio_hw *audio)
                 audio->sample_pid = 0;
             if (done == audio->cue_pid)
                 audio->cue_pid = 0;
+            if (done == audio->sweep_pid)
+                audio->sweep_pid = 0;
             continue;
         }
         if (done < 0 && errno == EINTR)
@@ -997,11 +1004,23 @@ static int owner_file_remove(const char *path);
 #define LE_BOOST_RUNTIME_PATH "/run/libreecho-audio/boost.conf"
 #endif
 #define OWNER_FILE_MAX 256
+/* Room equaliser: persisted as "enabled=<0|1>\nfilters=<compact list>\n"
+ * (absent while off with no filters) and published as room.conf only while
+ * enabled with at least one filter. */
+#ifndef LE_ROOM_PATH
+#define LE_ROOM_PATH "/data/libreecho/config/room-eq"
+#endif
+#ifndef LE_ROOM_RUNTIME_PATH
+#define LE_ROOM_RUNTIME_PATH "/run/libreecho-audio/room.conf"
+#endif
+#define ROOM_FILE_MAX 512
 static void owner_tone_load(int halves[LE_EQ_BANDS], char preset[LE_EQ_PRESET_MAX]);
 static int owner_boost_load(void);
 static int owner_tone_publish(const int halves[LE_EQ_BANDS]);
 static int owner_boost_publish(int db);
 static void owner_tone_log(const int halves[LE_EQ_BANDS], const char *preset);
+static void room_load(struct le_room_eq *room);
+static int room_publish(const struct le_room_eq *room);
 /* How often the guard re-reads the mixer while idle, in milliseconds. */
 #define VOLUME_GUARD_POLL_MS 250
 
@@ -1374,6 +1393,11 @@ static void audio_init(struct audio_hw *audio, int card)
         owner_tone_log(audio->eq_halves, audio->eq_preset);
     if (audio->boost_db)
         le_log_info("audiod: speaker boost %d dB", audio->boost_db);
+    room_load(&audio->room);
+    if (room_publish(&audio->room) < 0)
+        le_log_warn("audiod: room equaliser could not be published");
+    if (le_room_active(&audio->room))
+        le_log_info("audiod: room equaliser on, %d filter(s)", audio->room.count);
     audio->do_not_disturb = flag_file_load(LE_DND_PATH);
     (void)snprintf(audio->system_audio_bus, sizeof(audio->system_audio_bus),
                    "%s", LE_SYSTEM_AUDIO_BUS);
@@ -1771,6 +1795,85 @@ static int owner_boost_publish(int db)
     if (ensure_volume_directory() < 0 || le_boost_conf(text, sizeof(text), db) < 0)
         return -1;
     return owner_file_write(LE_BOOST_RUNTIME_PATH, text, 0640, 0);
+}
+
+/* Strict parse of the persisted room file: enabled and filters lines, each
+ * exactly once, nothing else.  0 or -1. */
+static int room_parse(char *text, struct le_room_eq *room)
+{
+    struct le_room_eq r;
+    int seen_enabled = 0, seen_filters = 0;
+    char *line = text;
+
+    memset(&r, 0, sizeof(r));
+    while (*line) {
+        char *end = strchr(line, '\n'), *value;
+
+        if (!end)
+            return -1;
+        *end = '\0';
+        value = strchr(line, '=');
+        if (!value)
+            return -1;
+        *value++ = '\0';
+        if (!strcmp(line, "enabled")) {
+            if (seen_enabled++ || (strcmp(value, "0") && strcmp(value, "1")))
+                return -1;
+            r.enabled = value[0] == '1';
+        } else if (!strcmp(line, "filters")) {
+            if (seen_filters++ || le_room_parse_list(value, strlen(value), &r) < 0)
+                return -1;
+        } else {
+            return -1;
+        }
+        line = end + 1;
+    }
+    if (!seen_enabled || !seen_filters)
+        return -1;
+    /* le_room_parse_list keeps r.enabled, so the two lines may come in any order. */
+    *room = r;
+    return 0;
+}
+
+/* The persisted room equaliser; off with no filters when absent or invalid. */
+static void room_load(struct le_room_eq *room)
+{
+    char text[ROOM_FILE_MAX];
+
+    memset(room, 0, sizeof(*room));
+    if (owner_file_read(LE_ROOM_PATH, text, sizeof(text)) <= 0)
+        return;
+    if (room_parse(text, room) < 0) {
+        memset(room, 0, sizeof(*room));
+        le_log_warn("audiod: room equaliser file rejected; using none");
+    }
+}
+
+static int room_save(const struct le_room_eq *room)
+{
+    char list[LE_ROOM_LIST_MAX], text[ROOM_FILE_MAX];
+    int n;
+
+    if (!room->enabled && !room->count)
+        return owner_file_remove(LE_ROOM_PATH);
+    if (le_room_list(list, sizeof(list), room) < 0)
+        return -1;
+    n = snprintf(text, sizeof(text), "enabled=%d\nfilters=%s\n", room->enabled, list);
+    if (n < 0 || (size_t)n >= sizeof(text))
+        return -1;
+    return owner_file_write(LE_ROOM_PATH, text, 0600, 1);
+}
+
+/* Drive the engine's room.conf: absent unless enabled with filters. */
+static int room_publish(const struct le_room_eq *room)
+{
+    char text[ROOM_FILE_MAX];
+
+    if (!le_room_active(room))
+        return owner_file_remove(LE_ROOM_RUNTIME_PATH);
+    if (ensure_volume_directory() < 0 || le_room_conf(text, sizeof(text), room) < 0)
+        return -1;
+    return owner_file_write(LE_ROOM_RUNTIME_PATH, text, 0640, 0);
 }
 
 static void owner_tone_log(const int halves[LE_EQ_BANDS], const char *preset)
@@ -2292,6 +2395,125 @@ static int start_cue(struct audio_hw *audio, double first_hz,
 }
 
 /*
+ * Room calibration sweep (room_eq.h): LE_ROOM_SWEEP_LEAD_MS of silence, then
+ * `repeats` exponential sine sweeps of LE_ROOM_SWEEP_MS from
+ * LE_ROOM_SWEEP_START_HZ to LE_ROOM_SWEEP_END_HZ, each followed by
+ * LE_ROOM_SWEEP_GAP_MS of silence for the room to decay.  Both channels carry
+ * the same signal.  web/js/room-eq.js regenerates exactly this sweep (same
+ * phase law and raised-cosine fades) to deconvolve the phone's recording.
+ */
+static double room_sweep_sample(size_t index)
+{
+    const double total = (double)LE_PCM_RATE * LE_ROOM_SWEEP_MS / 1000.0;
+    const double fade = (double)LE_PCM_RATE * LE_ROOM_SWEEP_FADE_MS / 1000.0;
+    const double seconds = LE_ROOM_SWEEP_MS / 1000.0;
+    const double rate = log((double)LE_ROOM_SWEEP_END_HZ / LE_ROOM_SWEEP_START_HZ);
+    const double pi = 3.14159265358979323846;
+    double t = (double)index / LE_PCM_RATE, gain = pow(10.0, LE_ROOM_SWEEP_LEVEL_DBFS / 20.0);
+    double phase = 2.0 * pi * LE_ROOM_SWEEP_START_HZ * seconds / rate * (exp(t * rate / seconds) - 1.0);
+
+    if ((double)index < fade)
+        gain *= 0.5 - 0.5 * cos(pi * (double)index / fade);
+    else if ((double)index > total - fade)
+        gain *= 0.5 - 0.5 * cos(pi * (total - (double)index) / fade);
+    return sin(phase) * gain * 32767.0;
+}
+
+static int write_room_sweep_fd(int fd, int repeats)
+{
+    int16_t buffer[LE_TONE_CHUNK_FRAMES * LE_TONE_CHANNELS];
+    const size_t lead = (size_t)LE_PCM_RATE * LE_ROOM_SWEEP_LEAD_MS / 1000U;
+    const size_t sweep = (size_t)LE_PCM_RATE * LE_ROOM_SWEEP_MS / 1000U;
+    const size_t period = sweep + (size_t)LE_PCM_RATE * LE_ROOM_SWEEP_GAP_MS / 1000U;
+    const size_t total = lead + period * (size_t)repeats;
+    size_t done = 0;
+
+    while (done < total) {
+        size_t frames = total - done < LE_TONE_CHUNK_FRAMES ? total - done : LE_TONE_CHUNK_FRAMES;
+        size_t bytes = frames * LE_TONE_CHANNELS * sizeof(int16_t), sent = 0, i;
+
+        for (i = 0; i < frames; ++i) {
+            size_t at = done + i, in;
+            int16_t value = 0;
+
+            if (at >= lead && (in = (at - lead) % period) < sweep)
+                value = (int16_t)lrint(room_sweep_sample(in));
+            buffer[i * 2] = value;
+            buffer[i * 2 + 1] = value;
+        }
+        while (sent < bytes) {
+            ssize_t n = write(fd, (unsigned char *)buffer + sent, bytes - sent);
+
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                struct pollfd pfd = { fd, POLLOUT, 0 };
+                int rc;
+
+                do {
+                    rc = poll(&pfd, 1, 1000);
+                } while (rc < 0 && errno == EINTR);
+                if (rc > 0)
+                    continue;
+                if (rc == 0) {
+                    errno = ETIMEDOUT;
+                    return -1;
+                }
+            }
+            if (n <= 0)
+                return -1;
+            sent += (size_t)n;
+        }
+        done += frames;
+    }
+    return 0;
+}
+
+/* Start the calibration sweep in a child.  -1 without output, -2 while a
+ * sweep is already playing. */
+static int start_room_sweep(struct audio_hw *audio, int repeats)
+{
+    int fd;
+    pid_t pid;
+
+    if (audio->sweep_pid > 0) {
+        pid_t done = waitpid(audio->sweep_pid, NULL, WNOHANG);
+
+        if (done == audio->sweep_pid || (done < 0 && errno == ECHILD))
+            audio->sweep_pid = 0;
+        else
+            return -2;
+    }
+    if (!audio->output_available || access(LE_SYSTEM_AUDIO_BUS, F_OK) < 0)
+        return -1;
+    fd = open(LE_SYSTEM_AUDIO_BUS, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    pid = fork();
+    if (pid < 0) {
+        close(fd);
+        return -1;
+    }
+    if (pid == 0) {
+        int result = write_room_sweep_fd(fd, repeats);
+        close(fd);
+        _exit(result == 0 ? 0 : 1);
+    }
+    close(fd);
+    audio->sweep_pid = pid;
+    return 0;
+}
+
+static void stop_room_sweep(struct audio_hw *audio)
+{
+    if (audio->sweep_pid > 0) {
+        (void)kill(audio->sweep_pid, SIGTERM);
+        (void)waitpid(audio->sweep_pid, NULL, 0);
+        audio->sweep_pid = 0;
+    }
+}
+
+/*
  * Voice earcons (earcon.h): rendered once in the child, then written to the
  * system bus as stereo. Same bus, same rate gate and same in-flight guard as
  * the cue, so a voice sound can never pile up on a button cue or itself.
@@ -2660,7 +2882,7 @@ static int handle_request(struct audio_hw *audio, char *message,
     unsigned long id;
     long value;
     int boolean;
-    char data[1024], eq[160];
+    char data[1536], eq[160], room[LE_ROOM_LIST_MAX];
 
     if (parse_request(message, &id, command, sizeof(command)) < 0)
         return response_error(response, response_size, 0, "malformed request");
@@ -2670,8 +2892,15 @@ static int handle_request(struct audio_hw *audio, char *message,
         refresh_state(audio);
         audio->amplifier_on = amplifier_active(audio);
         if (le_eq_json(eq, sizeof(eq), audio->eq_preset[0] ? audio->eq_preset : "flat",
-                       audio->eq_halves) < 0)
+                       audio->eq_halves) < 0 ||
+            le_room_list(room, sizeof(room), &audio->room) < 0)
             return response_error(response, response_size, id, "status unavailable");
+        if (audio->sweep_pid > 0) {
+            pid_t done = waitpid(audio->sweep_pid, NULL, WNOHANG);
+
+            if (done == audio->sweep_pid || (done < 0 && errno == ECHILD))
+                audio->sweep_pid = 0;
+        }
         (void)snprintf(data, sizeof(data),
                        "{\"volume\":%d,\"microphone_gain\":%d,"
                        "\"notification_volume\":%d,\"muted\":%s,"
@@ -2681,7 +2910,9 @@ static int handle_request(struct audio_hw *audio, char *message,
                        "\"duck_percent\":%d,\"duck_percent_custom\":%s,"
                        "\"output_available\":%s,"
                        "\"do_not_disturb\":%s,"
-                       "\"eq\":%s,\"boost_db\":%d}",
+                       "\"eq\":%s,\"boost_db\":%d,"
+                       "\"room_eq_enabled\":%s,\"room_eq\":\"%s\","
+                       "\"room_sweep_playing\":%s}",
                        audio->volume, audio->gain,
                        audio->reply_volume_custom ? audio->reply_volume
                                                   : audio->notification_volume,
@@ -2697,7 +2928,9 @@ static int handle_request(struct audio_hw *audio, char *message,
                        audio->duck_percent_custom ? "true" : "false",
                        audio->output_available ? "true" : "false",
                        audio->do_not_disturb ? "true" : "false",
-                       eq, audio->boost_db);
+                       eq, audio->boost_db,
+                       audio->room.enabled ? "true" : "false", room,
+                       audio->sweep_pid > 0 ? "true" : "false");
         return response_ok(response, response_size, id, data);
     }
     if (!strcmp(command, "airplay_volume") || !strcmp(command, "airplay_end")) {
@@ -2945,6 +3178,54 @@ static int handle_request(struct audio_hw *audio, char *message,
         snprintf(audio->eq_preset, sizeof(audio->eq_preset), "%s", canonical);
         owner_tone_log(halves, canonical);
         return response_ok(response, response_size, id, "{}");
+    }
+    if (!strcmp(command, "set_room_eq")) {
+        /* {"enabled":true|false,"filters":"<compact list>"}: both required;
+         * the list is room_eq.h's ("" for none). */
+        struct le_room_eq next, previous = audio->room;
+        char list[LE_ROOM_LIST_MAX];
+
+        memset(&next, 0, sizeof(next));
+        if (json_bool(message, "enabled", &boolean) < 0)
+            return response_error(response, response_size, id, "enabled must be boolean");
+        next.enabled = boolean;
+        if (json_string(message, "filters", list, sizeof(list)) < 0 ||
+            le_room_parse_list(list, strlen(list), &next) < 0)
+            return response_error(response, response_size, id, "filters must be up to 8 fc,q,gain triples");
+        if (room_save(&next) < 0)
+            return response_error(response, response_size, id, "room equaliser could not be saved");
+        if (room_publish(&next) < 0) {
+            (void)room_save(&previous);
+            (void)room_publish(&previous);
+            return response_error(response, response_size, id, "room equaliser could not be applied");
+        }
+        audio->room = next;
+        le_log_info("audiod: room equaliser %s, %d filter(s) [%s]",
+                    next.enabled ? "on" : "off", next.count, list);
+        return response_ok(response, response_size, id, "{}");
+    }
+    if (!strcmp(command, "room_sweep")) {
+        /* {"repeats":1..16} (optional): play the calibration sweep. */
+        int repeats = LE_ROOM_SWEEP_REPEATS_DEFAULT, rc;
+
+        if (json_value(message, "repeats")) {
+            if (json_long(message, "repeats", &value) < 0 || value < 1 ||
+                value > LE_ROOM_SWEEP_REPEATS_MAX)
+                return response_error(response, response_size, id, "repeats must be 1 to 16");
+            repeats = (int)value;
+        }
+        rc = start_room_sweep(audio, repeats);
+        if (rc == -2)
+            return response_error(response, response_size, id, "a calibration sweep is already playing");
+        if (rc < 0)
+            return response_error(response, response_size, id, "audio output unavailable");
+        le_log_info("audiod: room calibration sweep x%d", repeats);
+        (void)snprintf(data, sizeof(data), "{\"playing\":true,\"repeats\":%d}", repeats);
+        return response_ok(response, response_size, id, data);
+    }
+    if (!strcmp(command, "room_sweep_stop")) {
+        stop_room_sweep(audio);
+        return response_ok(response, response_size, id, "{\"playing\":false}");
     }
     if (!strcmp(command, "set_boost")) {
         /* {"boost_db":0|3|6}: makeup gain ahead of the speaker protection. */
@@ -3428,6 +3709,17 @@ static void owner_eq_reconcile(struct audio_hw *audio, long long now_ms)
            strcmp(current, expected) != 0)) {
         if (owner_boost_publish(audio->boost_db) == 0)
             le_log_info("audiod: speaker boost re-published");
+    }
+    {
+        char room_current[ROOM_FILE_MAX], room_expected[ROOM_FILE_MAX];
+
+        n = owner_file_read(LE_ROOM_RUNTIME_PATH, room_current, sizeof(room_current));
+        if (!le_room_active(&audio->room) ? n >= 0 || access(LE_ROOM_RUNTIME_PATH, F_OK) == 0
+            : (le_room_conf(room_expected, sizeof(room_expected), &audio->room) < 0 || n < 0 ||
+               strcmp(room_current, room_expected) != 0)) {
+            if (room_publish(&audio->room) == 0)
+                le_log_info("audiod: room equaliser re-published");
+        }
     }
 }
 

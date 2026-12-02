@@ -61,5 +61,7 @@ window.LeI18n.register('de', 'Deutsch', {
  'audio.eq.help': 'Equalizer für Musik und andere Klänge aus dem Lautsprecher. Die Presets bewegen die Regler; das Bewegen eines Reglers wählt „Benutzerdefiniert“. Änderungen wirken sofort.',
  'audio.boost.title': 'Lautsprecher-Verstärkung',
  'audio.boost.off': 'Aus',
- 'audio.boost.note': 'Macht den Lautsprecher lauter. Laute Passagen werden zum Schutz des Lautsprechers begrenzt.'
+ 'audio.boost.note': 'Macht den Lautsprecher lauter. Laute Passagen werden zum Schutz des Lautsprechers begrenzt.',
+ 'audio.room.link': 'Raumanpassung',
+ 'audio.room.help': 'misst mit dem Mikrofon deines Handys, welche Basstöne dein Raum dröhnen lässt, und senkt genau diese ab.'
 });

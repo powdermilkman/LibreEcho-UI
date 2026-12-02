@@ -756,7 +756,7 @@ $(BUILD)/test-update-identity: tests/test_update_identity.c src/update_identity.
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc \
 		-Wl,--wrap=fopen $^ -o $@
 
-$(BUILD)/test-audiod-review: tests/test_audiod_review.c src/owner_eq.h \
+$(BUILD)/test-audiod-review: tests/test_audiod_review.c src/owner_eq.h src/room_eq.h \
 		src/adapter/audiod.c src/adapter/adapter_client.c \
 		src/adapter/adapter_server.c src/log.c
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< \

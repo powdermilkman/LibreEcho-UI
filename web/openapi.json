@@ -240,6 +240,169 @@
     }
    }
   },
+  "/audio/room": {
+   "get": {
+    "tags": [
+     "Audio"
+    ],
+    "summary": "Room equaliser state and the calibration sweep contract",
+    "description": "data: enabled (owner switch), active (enabled with at least one filter, so the audio engine runs room.conf), filters (up to max_filters peaking filters), max_filters (8) and sweep: playing plus the exact sweep parameters (start_hz, end_hz, sweep_ms, gap_ms, lead_ms, fade_ms, level_dbfs, sample_rate, repeats_default, repeats_max) a calibration page needs to regenerate the sweep and deconvolve its recording.",
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "501": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "Audio"
+    ],
+    "summary": "Set the room equaliser",
+    "description": "Any of enabled and filters; nothing else is accepted. filters replaces the whole list ([] clears it); enabled alone keeps the measured filters. Persisted by audiod and published for the audio engine as room.conf only while enabled with filters. Any invalid value is rejected with 400 before anything changes.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/Csrf"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         },
+         "filters": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {
+           "type": "object",
+           "required": [
+            "frequency",
+            "q",
+            "gain_db"
+           ],
+           "additionalProperties": false,
+           "properties": {
+            "frequency": {
+             "type": "number",
+             "minimum": 20,
+             "maximum": 20000,
+             "description": "Centre frequency in Hz, rounded to 0.1 Hz."
+            },
+            "q": {
+             "type": "number",
+             "minimum": 0.3,
+             "maximum": 16,
+             "description": "Width, rounded to 0.01."
+            },
+            "gain_db": {
+             "type": "number",
+             "minimum": -15,
+             "maximum": 6,
+             "description": "Gain in dB, rounded to 0.1 dB."
+            }
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "501": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/audio/room/sweep": {
+   "post": {
+    "tags": [
+     "Audio"
+    ],
+    "summary": "Play the room calibration sweep",
+    "description": "Plays lead_ms of silence, then repeats exponential sine sweeps with silent gaps (see GET /audio/room). 503 when the output is unavailable or a sweep is already playing.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/Csrf"
+     }
+    ],
+    "requestBody": {
+     "required": false,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "properties": {
+         "repeats": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "default": 10
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "501": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Audio"
+    ],
+    "summary": "Stop the room calibration sweep",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/Csrf"
+     }
+    ],
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "501": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
   "/audio/sample": {
    "post": {
     "tags": [
