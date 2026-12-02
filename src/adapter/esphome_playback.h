@@ -15,6 +15,10 @@
 #define ESP_PLAY_BODY_MAX (32U*1024U*1024U)
 #define ESP_PLAY_WIRE (16U*1024U)
 #define ESP_PLAY_PAYLOAD (2U*1024U*1024U)
+/* Speech level tap for the ring: 20 ms windows; the queue covers the pacing
+ * lead plus one decoded block, and drops its oldest entry when full. */
+#define ESP_PLAY_LEVEL_FRAMES 960U
+#define ESP_PLAY_LEVELS 64U
 /* Single streaming playback slot. tick does bounded nonblocking work. */
 struct esp_playback {
  int state,fd,bus_fd,fifo,warm_off,tls,header_done,result,dns_fd,chunked,net_eof,net_done,format,clock;
@@ -36,6 +40,10 @@ struct esp_playback {
  /* Stall recovery: the resolved address, body bytes already handed to the
   * decoder, bytes of a replayed body still to skip, and its first bytes to compare. */
  struct in_addr addr;int have_addr;unsigned reconnects;size_t delivered,resume_skip,head_n;uint64_t progress_at;unsigned char head[64];
+ /* Loudness of the audio queued for the bus, one entry per ESP_PLAY_LEVEL_FRAMES
+  * window, keyed by its frame position so esp_playback_level can release it when
+  * that audio reaches the speaker. lv_ref is the slow peak the level is relative to. */
+ struct{uint64_t frame;unsigned char level;} lv[ESP_PLAY_LEVELS];unsigned lv_head,lv_n;double lv_ref;
  mp3dec_t decoder;struct le_radio_resampler resampler;
  mbedtls_ssl_context ssl;mbedtls_ssl_config config;mbedtls_entropy_context entropy;mbedtls_ctr_drbg_context rng;
 };
@@ -47,4 +55,7 @@ int esp_playback_tick(struct esp_playback *,uint64_t);
 /* While a turn waits for its reply and no slot is active: feed a FIFO bus
  * paced silence; esp_playback_start then continues on the same descriptor. */
 void esp_playback_warm(struct esp_playback *,const char *,uint64_t);
+/* 1 and *level (0..255, relative to the voice's own recent peak) when audio
+ * written earlier is reaching the speaker now; 0 when nothing new is due. */
+int esp_playback_level(struct esp_playback *,uint64_t,unsigned *);
 #endif

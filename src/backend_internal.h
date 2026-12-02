@@ -29,6 +29,8 @@ struct le_backend_ops {
     reports the feature unsupported. */
  int (*led_idle_mode)(struct le_backend*,const char*,int);
  int (*led_sleep)(struct le_backend*,const struct le_led_sleep_request*);
+ int (*led_speech_reactive)(struct le_backend*,int);
+ int (*led_speech_style)(struct le_backend*,const char*);
  int (*recovery_configure)(struct le_backend*,int,int,int);
  int (*recovery_prepare)(struct le_backend*,char*,size_t);
  int (*recovery_stop)(struct le_backend*);

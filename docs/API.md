@@ -1243,6 +1243,8 @@ requests retain their normal unavailable-adapter error behavior.
     "visualizer_active": false,
     "visualizer_owner": "",
     "visualizer_mood": "idle",
+    "speech_reactive": true,
+    "speech_style": "glow",
     "visualizer_levels": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     "pixels": [
       { "r": 50, "g": 151, "b": 83 }
@@ -1265,6 +1267,15 @@ pattern, animation or steady state. `pixels` contains 12 entries on the
 physical IS31FL3236 ring. During an enabled audio-reactive frame these are the
 brightness-scaled colours currently sent to the hardware.
 
+`speech_reactive` is the persistent preference for the ring following the
+assistant's voice. When true (the default), the ring glows in the Listening
+theme's colour and brightens with the loudness of a Home Assistant reply or
+announcement while it plays. When false, the Thinking pulse carries on until
+the reply ends. `speech_style` is the look while it follows the voice:
+`glow` (the default) brightens the whole ring, `bloom` widens an arc at the
+front of the device, and `drift` circles a soft highlight round a dim ring.
+`ledd` stores both in its own state file.
+
 #### PUT /api/v1/led
 
 Update LED settings.
@@ -1276,9 +1287,15 @@ Update LED settings.
   "g": 0,
   "b": 0,
   "brightness": 80,
-  "visualizer_enabled": true
+  "visualizer_enabled": true,
+  "speech_reactive": true,
+  "speech_style": "glow"
 }
 ```
+
+Every field is optional. `visualizer_enabled` and `speech_reactive` must be
+booleans and `speech_style` one of `glow`, `bloom` or `drift`; anything else
+is `400` and nothing is applied.
 
 #### PUT /api/v1/led/profile
 
