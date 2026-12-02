@@ -6,7 +6,7 @@ import os,pathlib,socket,struct,tempfile,time,unittest
 from test_esphomed import Daemon,frame,receive
 from test_esphomed_light import fields
 WIRELESS='Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\n  wlan0: 0000   54.  %s.  -256        0      0      0      0      0        0\n'
-LIST=[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,16,17,18,97,17,17,103,103,52,49,41,41,41,41,41,41,41,41,19]
+LIST=[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,16,17,18,97,17,17,103,103,52,49,18,41,41,41,41,41,41,41,41,41,41,19]
 def key_of(b):return struct.unpack('<I',fields(b)[2])[0]
 def state_key(b):return struct.unpack('<I',fields(b)[1])[0]
 class Extras(Daemon):
