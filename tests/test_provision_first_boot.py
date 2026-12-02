@@ -297,7 +297,9 @@ def case_valid(directory):
         assert config["wake_sensitivity"] == 61
         assert config["privacy_local_only"] is True
         assert config["privacy_telemetry"] is False
-        assert config["integrations"] & 16, "the AirPlay bit was not set"
+        assert not config["integrations"] & 16, "the removed AirPlay bit was set"
+        assert config["voice_pipeline_mode"] == "off" and not config["integrations"] & 1, \
+            "local processing only must turn the Home Assistant voice mode off"
 
         # Completion waits for an association with an address, and is then
         # recorded by the same marker the wizard writes.

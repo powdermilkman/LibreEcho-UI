@@ -1,8 +1,6 @@
 /* Signed device-to-device messages (#450): HMAC vectors, the pairing code,
- * the key file, seal/open with every forged or replayed variant refused, and
- * the device-list proof. */
+ * the key file, and seal/open with every forged or replayed variant refused. */
 #include "peer_auth.h"
-#include "peer_link.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -49,6 +47,22 @@ static void test_code_and_key_id(void)
     CHECK(!le_peer_key_generate(&c) && c.set && strcmp(c.id, a.id));
     /* The id never reveals the key. */
     CHECK(!strstr(CODE, a.id));
+}
+
+static void test_phrase(void)
+{
+    struct le_peer_key a, b, c;
+    char longest[66];
+    CHECK(!le_peer_key_from_phrase(&a, "LibreEcho wake arbitration open v1") && a.set);
+    CHECK(!le_peer_key_from_phrase(&b, "LibreEcho wake arbitration open v1") && !memcmp(a.secret, b.secret, LE_PEER_KEY_BYTES) && !strcmp(a.id, b.id));
+    CHECK(!le_peer_key_from_phrase(&c, "LibreEcho wake arbitration open v2") && memcmp(a.secret, c.secret, LE_PEER_KEY_BYTES));
+    CHECK(le_peer_key_from_phrase(&c, "short") < 0);
+    CHECK(le_peer_key_from_phrase(&c, " leading space") < 0 && le_peer_key_from_phrase(&c, "trailing space ") < 0);
+    CHECK(le_peer_key_from_phrase(&c, "new\nline in it") < 0 && le_peer_key_from_phrase(&c, NULL) < 0);
+    memset(longest, 'x', 65); longest[65] = 0;
+    CHECK(le_peer_key_from_phrase(&c, longest) < 0);
+    longest[64] = 0;
+    CHECK(!le_peer_key_from_phrase(&c, longest));
 }
 
 static void test_key_file(void)
@@ -177,52 +191,14 @@ static void test_replay_cache_fails_closed(void)
     CHECK(replay.floor == 0);
 }
 
-static void test_proof(void)
-{
-    struct le_peer_key key, other, none;
-    struct le_peer_proof p, got;
-    char data[1024], body[1200], nonce[LE_PEER_NONCE_HEX + 1], nonce2[LE_PEER_NONCE_HEX + 1], *at;
-    memset(&none, 0, sizeof(none));
-    CHECK(!le_peer_key_from_code(&key, CODE));
-    CHECK(!le_peer_key_generate(&other));
-    CHECK(!le_peer_nonce(nonce) && !le_peer_nonce(nonce2));
-    memset(&p, 0, sizeof(p));
-    snprintf(p.name, sizeof(p.name), "kitchen-echo"); snprintf(p.room, sizeof(p.room), "Kitchen \"Main\"");
-    snprintf(p.version, sizeof(p.version), "0.14.6"); snprintf(p.host, sizeof(p.host), "192.0.2.10:8080");
-    CHECK(le_peer_proof_json(&key, &p, nonce, 1800000000LL, data, sizeof(data)) > 0);
-    snprintf(body, sizeof(body), "{\"ok\":true,\"data\":%s,\"error\":null}", data);
-    CHECK(le_peer_proof_verify(&key, 200, body, nonce, "192.0.2.10:8080", &got) == LE_PEER_TRUST_PAIRED);
-    CHECK(!strcmp(got.room, p.room) && !strcmp(got.name, p.name));
-    /* Another nonce (replayed proof) or another address (relayed proof). */
-    CHECK(le_peer_proof_verify(&key, 200, body, nonce2, "192.0.2.10:8080", NULL) == LE_PEER_TRUST_FAILED);
-    CHECK(le_peer_proof_verify(&key, 200, body, nonce, "192.0.2.99:8080", NULL) == LE_PEER_TRUST_FAILED);
-    /* Forged field. */
-    at = strstr(body, "kitchen-echo"); CHECK(at != NULL); if (at) at[0] = 'K';
-    CHECK(le_peer_proof_verify(&key, 200, body, nonce, "192.0.2.10:8080", NULL) == LE_PEER_TRUST_FAILED);
-    /* Another house: signed with another key. */
-    CHECK(le_peer_proof_json(&other, &p, nonce, 1800000000LL, data, sizeof(data)) > 0);
-    snprintf(body, sizeof(body), "{\"ok\":true,\"data\":%s,\"error\":null}", data);
-    CHECK(le_peer_proof_verify(&key, 200, body, nonce, "192.0.2.10:8080", NULL) == LE_PEER_TRUST_UNPAIRED);
-    CHECK(le_peer_proof_verify(&key, 409, "{\"ok\":false,\"data\":null,\"error\":{\"code\":\"not_paired\",\"message\":\"x\"}}", nonce, "h", NULL) == LE_PEER_TRUST_UNPAIRED);
-    CHECK(le_peer_proof_verify(&key, 404, "{}", nonce, "h", NULL) == LE_PEER_TRUST_UNPAIRED);
-    CHECK(le_peer_proof_verify(&key, 401, "{}", nonce, "h", NULL) == LE_PEER_TRUST_UNPAIRED);
-    CHECK(le_peer_proof_verify(&key, 500, "{}", nonce, "h", NULL) == LE_PEER_TRUST_FAILED);
-    CHECK(le_peer_proof_verify(&key, 200, "not json", nonce, "h", NULL) == LE_PEER_TRUST_FAILED);
-    CHECK(le_peer_proof_verify(&none, 200, body, nonce, "h", NULL) == LE_PEER_TRUST_OFF);
-    /* Control characters cannot be signed (they would make the join ambiguous). */
-    snprintf(p.room, sizeof(p.room), "a\nb");
-    CHECK(le_peer_proof_json(&key, &p, nonce, 1, data, sizeof(data)) < 0);
-    CHECK(!strcmp(le_peer_trust_name(LE_PEER_TRUST_PAIRED), "paired"));
-}
-
 int main(void)
 {
     test_hmac_vectors();
     test_code_and_key_id();
+    test_phrase();
     test_key_file();
     test_seal_open();
     test_replay_cache_fails_closed();
-    test_proof();
     if (failures) { fprintf(stderr, "test-peer-auth: %d failure(s)\n", failures); return 1; }
     puts("test-peer-auth: ok");
     return 0;

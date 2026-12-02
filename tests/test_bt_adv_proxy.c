@@ -37,11 +37,13 @@ int main(void)
     const uint8_t addr_public[6] = { 0x66, 0x55, 0x44, 0x33, 0x22, 0x11 };
     const uint8_t addr_random[6] = { 0xff, 0xee, 0xdd, 0xcc, 0xbb, 0xaa };
     const uint8_t eir_a[3] = { 0x02, 0x01, 0x06 };
-    uint8_t eir_long[32];
+    uint8_t eir_long[63];
+    uint8_t eir_merged[62];
     char out[2048];
     unsigned i;
 
     memset(eir_long, 0x5a, sizeof(eir_long));
+    memset(eir_merged, 0xa5, sizeof(eir_merged));
 
     /* Lease window: live until the deadline, clamped, ended by ttl 0. */
     bt_adv_ring_init(&ring);
@@ -75,7 +77,8 @@ int main(void)
           "LE random stored");
     check(ring.records[1].addr_type == 1, "LE random maps to ESPHome type 1");
 
-    /* Oversized legacy payload is refused and counted, never truncated. */
+    /* Longer than advertisement + scan response: refused and counted,
+     * never truncated. */
     check(bt_adv_push(&ring, addr_public, 1, -50, eir_long,
                       sizeof(eir_long)) == -1, "oversized advertisement refused");
     check(ring.dropped == 1 && ring.last_seq == 2,
@@ -95,27 +98,52 @@ int main(void)
                  "{\"last\":2,\"gap\":0,\"dropped\":1,\"records\":\"\"}") == 0,
           "caught-up cursor returns an empty batch");
 
-    /* Wrap the ring: 40 stored records, 32 retained, 16 per batch. */
+    /* Wrap the ring: 140 stored records, 128 retained, 32 per batch. */
     bt_adv_ring_init(&ring);
-    for (i = 0; i < 40; i++)
+    for (i = 0; i < 140; i++)
         check(bt_adv_push(&ring, addr_public, 1, -70, eir_a, sizeof(eir_a)) == 1,
               "record stored while filling");
     query(&ring, 0, out, sizeof(out));
-    check(strstr(out, "{\"last\":24,\"gap\":1,") == out,
-          "overwritten records reported as a gap; batch capped at 16");
+    check(strstr(out, "{\"last\":44,\"gap\":1,") == out,
+          "overwritten records reported as a gap; batch capped at 32");
     check(strstr(out, "\"records\":\"") != NULL, "batch carries records");
-    query(&ring, 30, out, sizeof(out));
-    check(strstr(out, "{\"last\":40,\"gap\":0,") == out,
+    query(&ring, 130, out, sizeof(out));
+    check(strstr(out, "{\"last\":140,\"gap\":0,") == out,
           "cursor inside the ring replays without a gap");
 
     /* A cursor from a previous daemon life is ahead of this ring. */
     query(&ring, 1000, out, sizeof(out));
-    check(strstr(out, "{\"last\":40,\"gap\":1,") == out,
+    check(strstr(out, "{\"last\":140,\"gap\":1,") == out,
           "future cursor reports a gap and resyncs");
 
     /* Small output buffer fails closed instead of truncating JSON. */
-    check(bt_adv_query(&ring, 30, out, 40) == -1,
+    check(bt_adv_query(&ring, 130, out, 40) == -1,
           "undersized output buffer rejected");
+
+    /* Active scanning merges the scan response into the advertisement:
+     * a full 62-byte block is stored whole. */
+    bt_adv_ring_init(&ring);
+    check(bt_adv_push(&ring, addr_public, 1, -55, eir_merged,
+                      sizeof(eir_merged)) == 1,
+          "merged advertisement + scan response stored");
+    check(ring.records[0].length == 62 &&
+          memcmp(ring.records[0].data, eir_merged, 62) == 0,
+          "merged payload kept intact");
+    check(ring.dropped == 0, "merged payload is not counted as dropped");
+
+    /* A batch of maximum-size records stops at what fits in the reply and
+     * the cursor resumes from there, losing nothing. */
+    for (i = 1; i < 16; i++)
+        check(bt_adv_push(&ring, addr_public, 1, -55, eir_merged,
+                          sizeof(eir_merged)) == 1, "merged record stored");
+    query(&ring, 0, out, sizeof(out));
+    check(strstr(out, "{\"last\":13,\"gap\":0,") == out,
+          "full-size batch trimmed to the records that fit");
+    query(&ring, 13, out, sizeof(out));
+    check(strstr(out, "{\"last\":16,\"gap\":0,") == out,
+          "next batch continues after the trimmed one");
+    check(bt_adv_query(&ring, 0, out, 200) == -1,
+          "buffer too small for one record rejected");
 
     if (failures) {
         fprintf(stderr, "bt adv proxy: %d failure(s)\n", failures);

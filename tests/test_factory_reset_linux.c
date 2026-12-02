@@ -43,7 +43,6 @@
 #define LEDD "/etc/init.d/libreecho-ledd.init"
 #define NETWORKD "/etc/init.d/libreecho-networkd.init"
 #define TIMERD "/etc/init.d/libreecho-timerd.init"
-#define AGENTD "/etc/init.d/libreecho-agentd.init"
 #define WAKED "/etc/init.d/libreecho-waked.init"
 #define MICD "/etc/init.d/libreecho-micd.init"
 
@@ -103,7 +102,6 @@ static struct fake_service services[] = {
     {LEDD, 1},
     {NETWORKD, 1},
     {TIMERD, 1},
-    {AGENTD, 1},
     {WAKED, 1},
     {MICD, 1}
 };
@@ -589,14 +587,14 @@ static void test_late_stop_refusal_leaves_earlier_writers_done(void)
     reset_simulation();
     build_tree(root);
     use_root(root);
-    stop_refusal = AGENTD;
+    stop_refusal = WAKED;
     assert(factory_reset(NULL) == LE_IO);
     assert(reboot_calls == 0);
     assert(events_for(LEDD, "start") == 1);
     assert(events_for(NETWORKD, "start") == 1);
     assert(events_for(TIMERD, "start") == 1);
-    assert(events_for(AGENTD, "start") == 0);
-    assert(events_for(AGENTD, "stop") == 1);
+    assert(events_for(WAKED, "start") == 0);
+    assert(events_for(WAKED, "stop") == 1);
     assert(!fixture_cleared(root));
 }
 

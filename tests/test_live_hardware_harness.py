@@ -5,7 +5,6 @@ import unittest
 from unittest.mock import Mock, patch
 
 from tools.live_hardware_harness import (
-    CAPTURE_QUERY,
     Harness,
     HttpResponse,
     classify_operation,
@@ -16,17 +15,6 @@ from tools.live_hardware_harness import (
 
 
 class LiveHardwareHarnessContracts(unittest.TestCase):
-    def test_capture_route_get_includes_required_query_parameters(self):
-        harness = Harness("http://example.test", capture=True)
-        harness.openapi = {"paths": {"/baby-monitor/stream": {"get": {}}}}
-        harness.client = Mock()
-        harness.client.request.return_value = HttpResponse(503, {}, b"", {})
-
-        harness.api_route_checks()
-
-        paths = [call.args[1] for call in harness.client.request.call_args_list]
-        self.assertIn("/api/v1/baby-monitor/stream" + CAPTURE_QUERY, paths)
-
     def test_safety_checks_retry_429_and_space_probes(self):
         harness = Harness("http://example.test")
         responses = [HttpResponse(429, {}, b"", {}), HttpResponse(403, {}, b"", {})]

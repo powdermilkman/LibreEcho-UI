@@ -3,6 +3,10 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "room_eq.h"
+/* Do not disturb settings, src/dnd.h. */
+struct le_dnd; struct le_backend;
+int le_get_dnd(struct le_backend*,struct le_dnd*,int*); int le_set_dnd(struct le_backend*,const struct le_dnd*);
 
 #define LE_TEXT 64
 #define LE_MAX_WIFI 12
@@ -21,18 +25,15 @@ struct le_system_status { double uptime; int cpu, memory, storage, temperature; 
    field differently can be identified from the API rather than guessed at. */
 struct le_device_info { char name[LE_TEXT], hostname[LE_TEXT], model[LE_TEXT], serial[LE_TEXT], os_version[32], kernel[64], hardware_revision[32], backend[16], factory_mac[24], mac_source[32]; };
 struct le_audio_state { int volume, microphone_gain, notification_volume, muted, startup_sound, amplifier_on, output_available; char tts_voice[32];
- /* Sleep-noise generator. noise_remaining_seconds is -1 when it is
-    running untimed, otherwise the seconds left on the sleep timer. */
- int noise_active, noise_level; long noise_remaining_seconds; char noise_colour[8];
- /* Additive sleep-source fields. noise_source is the selected generator
-    (white/pink/brown/heartbeat); noise_colour remains its legacy alias. These
-    are display state only and never touch the master volume. */
- char noise_source[16], noise_bed[8]; int noise_tempo, noise_fade_seconds;
  /* Music volume leveling (audio engine AVL); 1 = on, the stock default. */
  int volume_leveling;
  /* Separate assistant-reply volume (#409). reply_volume_custom 0: replies
     follow the master and reply_volume equals volume; 1: their own level. */
  int reply_volume, reply_volume_custom;
+ /* Residual media level while ducked under higher-priority audio (voice
+    turns, announcements), percent 0-100. duck_percent_custom 0: the audio
+    engine's compiled default applies; 1: the owner's level. */
+ int duck_percent, duck_percent_custom;
  /* Mic array mixing mode for the voice stream: beamformer (default), average or single. */
  char microphone_mix[16];
  /* Array lane (0-6) used by the single mode; -1 is automatic (lowest selected lane). */
@@ -40,14 +41,10 @@ struct le_audio_state { int volume, microphone_gain, notification_volume, muted,
  /* Owner four-band equaliser (owner_eq.h): band gains in half-decibels
     (bass, low_mid, high_mid, treble; -12..12 = -6..+6 dB) and the display
     preset name ("" means flat). boost_db is the speaker boost: 0, 3 or 6. */
- int eq_halves[4]; char eq_preset[16]; int boost_db; };
-/*
- * Spotify Connect. installed is 0 when the librespot-based daemon is not in
- * the image, which is different from being switched off: the UI must be able
- * to say "not installed" rather than offering a toggle that silently does
- * nothing. device_name is what appears in the Spotify app's device list.
- */
-struct le_spotify_state { int installed, enabled, playing; char device_name[64], status[32]; };
+ int eq_halves[4]; char eq_preset[16]; int boost_db;
+ /* Room equaliser (room_eq.h): measured peaking filters and whether they
+    apply; room_sweep_playing while the calibration sweep plays. */
+ struct le_room_eq room; int room_sweep_playing; };
 struct le_light_state { int available, lux, calibrated_lux, ch0, ch1, gain, integration_us, auto_gain, powered; char bus[32]; };
 struct le_led_profile { uint8_t r,g,b; int brightness, animation_speed; };
 struct le_led_pixel { uint8_t r,g,b; };
@@ -66,13 +63,6 @@ struct le_led_music {
     int active;
     unsigned session;
 };
-/* A sleep/nursery noise request. An empty source/bed and a negative numeric
-   field are omitted from the adapter call, so the daemon keeps its current
-   value rather than being forced to a default. */
-struct le_noise_request {
-    char source[16], bed[8];
-    int level, minutes, tempo, fade_seconds;
-};
 /* A sleep-light update. `mode` is mandatory; a negative numeric field means
    "not supplied", which is distinct from a supplied-but-invalid value. */
 struct le_led_sleep_request {
@@ -87,6 +77,12 @@ struct le_led_state {
     int night_enabled, night_active, night_start_minute, night_end_minute;
     int animation_active, animation_profile, pattern_active;
     int visualizer_enabled, visualizer_active;
+    /* The ring follows the assistant's voice while a reply plays; on by default. */
+    int speech_reactive;
+    /* Its look: "glow" (default), "bloom" or "drift". */
+    char speech_style[8];
+    /* Listening and speaking light leans towards the talker (micd beam direction); on by default. */
+    int ring_aim;
     char pattern[16], visualizer_owner[32], visualizer_mood[16];
     uint8_t visualizer_levels[LE_LED_PIXELS];
     struct le_led_pixel pixels[LE_LED_PIXELS];
@@ -129,7 +125,7 @@ struct le_network_state {
     char mode[24];
     struct le_recovery_status recovery;
 };
-struct le_wake_word_state { char wake_word[LE_TEXT], model_status[24]; int enabled, sensitivity, cooldown_ms, detected_count, cpu_cost, memory_cost_mb; int health_available, model_loaded, capture_active, capture_age_ms, inference_active, inference_age_ms; unsigned long long processed_frames; };
+struct le_wake_word_state { char wake_word[LE_TEXT], model_status[24]; int enabled, sensitivity, cooldown_ms, detected_count, cpu_cost, memory_cost_mb; int health_available, model_loaded, capture_active, capture_age_ms, inference_active, inference_age_ms; unsigned long long processed_frames; int stop_sensitivity; };
 struct le_bluetooth_device { char address[18], name[LE_TEXT]; int type, rssi, rssi_valid, paired, connected; };
 struct le_bluetooth_pairing { char address[18], method[24]; int type; unsigned int value; };
 struct le_bluetooth_state {
@@ -207,15 +203,23 @@ void le_backend_destroy(struct le_backend *b);
 const char *le_backend_mode(struct le_backend *b);
 const char *le_result_code(int rc);
 int le_get_system_status(struct le_backend*,struct le_system_status*); int le_get_device_info(struct le_backend*,struct le_device_info*);
-int le_get_audio_state(struct le_backend*,struct le_audio_state*); int le_set_volume(struct le_backend*,int); int le_set_microphone_gain(struct le_backend*,int); int le_set_microphone_muted(struct le_backend*,int); int le_play_test_tone(struct le_backend*); int le_set_tts_voice(struct le_backend*,const char*); int le_set_volume_leveling(struct le_backend*,int); int le_set_reply_volume(struct le_backend*,int,int); int le_set_microphone_mix(struct le_backend*,const char*); int le_set_microphone_lane(struct le_backend*,int); int le_announce(struct le_backend*,const char*); int le_stop_speech(struct le_backend*); int le_start_noise(struct le_backend*,const char*,int,int); int le_stop_noise(struct le_backend*); int le_simulate_audio(struct le_backend*,const char*); int le_radio_play(struct le_backend*,const char*); int le_radio_stop(struct le_backend*); int le_radio_playing(struct le_backend*,struct le_radio_status*); int le_set_do_not_disturb(struct le_backend*,int);
-int le_start_noise_ex(struct le_backend*,const struct le_noise_request*);
+int le_get_audio_state(struct le_backend*,struct le_audio_state*); int le_set_volume(struct le_backend*,int); int le_set_microphone_gain(struct le_backend*,int); int le_set_microphone_muted(struct le_backend*,int); int le_play_test_tone(struct le_backend*); int le_set_tts_voice(struct le_backend*,const char*); int le_set_volume_leveling(struct le_backend*,int); int le_set_reply_volume(struct le_backend*,int,int); int le_set_duck_percent(struct le_backend*,int,int); int le_set_microphone_mix(struct le_backend*,const char*); int le_set_microphone_lane(struct le_backend*,int); int le_announce(struct le_backend*,const char*); int le_stop_speech(struct le_backend*); int le_simulate_audio(struct le_backend*,const char*); int le_radio_play(struct le_backend*,const char*); int le_radio_stop(struct le_backend*); int le_radio_playing(struct le_backend*,struct le_radio_status*); int le_set_do_not_disturb(struct le_backend*,int);
 /* Owner equaliser: preset is a canonical name from owner_eq.h ("custom"
    included), halves the four band gains; LE_INVALID outside the rules. */
 int le_set_owner_eq(struct le_backend*,const char*preset,const int halves[4]); int le_set_speaker_boost(struct le_backend*,int db);
-int le_get_led_state(struct le_backend*,struct le_led_state*); int le_set_led_colour(struct le_backend*,uint8_t,uint8_t,uint8_t); int le_set_led_brightness(struct le_backend*,int); int le_set_led_visualizer_enabled(struct le_backend*,int); int le_set_boot_led(struct le_backend*,const struct le_led_profile*); int le_set_led_profile(struct le_backend*,const char*,const struct le_led_profile*); int le_set_led_night(struct le_backend*,int,int,int); int le_run_led_test(struct le_backend*); int le_get_spotify_state(struct le_backend*,struct le_spotify_state*); int le_set_spotify_enabled(struct le_backend*,int); int le_get_light_state(struct le_backend*,struct le_light_state*);
+/* Room equaliser: LE_INVALID outside room_eq.h's limits. le_room_sweep plays
+   the calibration sweep `repeats` (1-16) times; repeats 0 stops it. */
+int le_set_room_eq(struct le_backend*,const struct le_room_eq*); int le_room_sweep(struct le_backend*,int repeats);
+/* Identifying chord for slot of slots (room_eq.h LE_ROOM_IDENT_*). */
+int le_room_ident(struct le_backend*,int slot,int slots);
+int le_get_led_state(struct le_backend*,struct le_led_state*); int le_set_led_colour(struct le_backend*,uint8_t,uint8_t,uint8_t); int le_set_led_brightness(struct le_backend*,int); int le_set_led_visualizer_enabled(struct le_backend*,int); int le_set_boot_led(struct le_backend*,const struct le_led_profile*); int le_set_led_profile(struct le_backend*,const char*,const struct le_led_profile*); int le_set_led_night(struct le_backend*,int,int,int); int le_run_led_test(struct le_backend*); int le_get_light_state(struct le_backend*,struct le_light_state*);
 /* auto_off_minutes: 0, 5, 10, 30 or 60; -1 leaves the stored value unchanged. */
 int le_set_led_idle_mode(struct le_backend*,const char*,int auto_off_minutes);
 int le_set_led_sleep(struct le_backend*,const struct le_led_sleep_request*);
+int le_set_led_speech_reactive(struct le_backend*,int enabled);
+/* style: "glow", "bloom" or "drift". */
+int le_set_led_speech_style(struct le_backend*,const char*style);
+int le_set_led_ring_aim(struct le_backend*,int enabled);
  int le_play_sound_sample(struct le_backend*,const char*);int le_get_network_state(struct le_backend*,struct le_network_state*); int le_scan_wifi(struct le_backend*,struct le_wifi_scan*); int le_connect_wifi(struct le_backend*,const struct le_wifi_credentials*); int le_disconnect_wifi(struct le_backend*); int le_set_hostname(struct le_backend*,const char*);
 /* Portal probe with a bounded adapter I/O timeout (falls back to the normal
    network op on a backend that does not implement it). */
@@ -223,7 +227,7 @@ int le_network_portal(struct le_backend*,struct le_network_state*);
 int le_recovery_configure(struct le_backend*,int,int,int);
 int le_recovery_prepare(struct le_backend*,char*,size_t);
 int le_recovery_stop(struct le_backend*);
-int le_get_wake_word_state(struct le_backend*,struct le_wake_word_state*); int le_set_wake_word(struct le_backend*,const char*); int le_set_wake_word_sensitivity(struct le_backend*,int); int le_test_wake_word(struct le_backend*);
+int le_get_wake_word_state(struct le_backend*,struct le_wake_word_state*); int le_set_wake_word(struct le_backend*,const char*); int le_set_wake_word_sensitivity(struct le_backend*,int); /* Threshold tuner commands for waked: tuner_watch, tuner_forget, set_stop_sensitivity ({"sensitivity":N}). */ int le_tuner_command(struct le_backend*,const char*,const char*); int le_test_wake_word(struct le_backend*);
 int le_get_bluetooth_state(struct le_backend*,struct le_bluetooth_state*); int le_set_bluetooth_enabled(struct le_backend*,int);
 int le_bluetooth_scan(struct le_backend*,int); int le_bluetooth_pair(struct le_backend*,const char*,int,int); int le_bluetooth_unpair(struct le_backend*,const char*,int); int le_bluetooth_disconnect(struct le_backend*,const char*,int); int le_bluetooth_pairing_response(struct le_backend*,const char*,int,const char*,unsigned int,const char*); int le_bluetooth_set_discoverable(struct le_backend*,int); int le_bluetooth_set_connectable(struct le_backend*,int); int le_bluetooth_set_pairing_mode(struct le_backend*,int);
 int le_get_airplay_state(struct le_backend*,struct le_airplay_state*); int le_set_airplay_enabled(struct le_backend*,int);

@@ -66,9 +66,13 @@ inline constexpr uint32_t kSessionMaxOpTimeoutMs = 50;
 
 // Re-arm budget after the engine drops the live generation (see rearm_stream()).
 // Each attempt that fails for a reason other than an OPEN still in progress
-// counts; a dead engine therefore costs at most this many attempts before the
-// companion waits for the next stream start instead of retrying forever.
+// counts; a dead engine therefore costs at most this many attempts in quick
+// succession. The main loop calls every few milliseconds, so the budget can be
+// spent well inside a second. After that the companion does not give up until
+// the next stream start, which left a track silent to its end while the server
+// kept playing: it tries once more every rearm_slow_retry_ms.
 inline constexpr uint32_t kRearmMaxFailures = 5;
+inline constexpr uint32_t kRearmSlowRetryMs = 5000;
 
 struct EngineSinkSessionConfig {
     std::string socket_path;
@@ -80,6 +84,9 @@ struct EngineSinkSessionConfig {
     // First generation this session will open. Kept for explicit, printable
     // configuration; the session never allocates a generation below it.
     uint32_t first_generation = 1;
+    // Interval of the single re-arm attempts made after the quick budget is
+    // spent, for as long as the SDK stream stays open. 0 disables them.
+    uint32_t rearm_slow_retry_ms = kRearmSlowRetryMs;
 };
 
 // What the last stream-start attempt did, for truthful startup readiness.
@@ -135,14 +142,15 @@ public:
     // higher generation so the still-open SDK stream resumes without the server
     // restarting it. Main loop only. Each call is bounded like the other control
     // ops. Returns Ok once re-armed, Timeout while the engine is still opening
-    // its PCM (call again), NotOpen when nothing needs re-arming or the budget
-    // (kRearmMaxFailures, and a wall-clock deadline) is spent, otherwise the
-    // failure of this attempt.
+    // its PCM (call again), NotOpen when nothing needs re-arming or the quick
+    // budget (kRearmMaxFailures, and a wall-clock deadline) is spent and the
+    // next slow retry is not due yet, otherwise the failure of this attempt.
     SinkResult rearm_stream();
     // A stream the SDK still holds open has no live generation (a failed
     // start/cancel): mark it Lost with a fresh budget so rearm_stream() retries.
     void request_rearm(const char* cause);
-    // True while the stream is Lost and the re-arm budget is not yet spent.
+    // True while the stream is Lost and an attempt is due: the quick budget is
+    // not yet spent, or a slow retry's time has come.
     bool rearm_pending() const;
     // Engine-path re-arm attempts since the most recent loss (test/observability).
     uint32_t rearm_attempts() const {
@@ -184,6 +192,7 @@ private:
     void note_loss_locked(const char* cause);
     void begin_loss_locked();
     bool rearm_budget_left_locked() const;
+    bool rearm_slow_due_locked() const;
 
     EngineSinkSessionConfig config_{};
     EngineSink sink_{};
@@ -197,6 +206,10 @@ private:
     uint32_t rearm_attempts_ = 0;
     uint32_t rearm_failures_ = 0;
     int64_t lost_since_us_ = 0;
+    // When the next slow retry may run: one interval after the quick budget is
+    // spent, and after each slow attempt.
+    int64_t slow_retry_at_us_ = 0;
+    bool budget_spent_logged_ = false;
 };
 
 }  // namespace sendspin

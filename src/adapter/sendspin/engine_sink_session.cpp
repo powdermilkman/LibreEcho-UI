@@ -184,6 +184,8 @@ void EngineSinkSession::begin_loss_locked() {
     rearm_attempts_ = 0;
     rearm_failures_ = 0;
     lost_since_us_ = session_now_us();
+    slow_retry_at_us_ = 0;
+    budget_spent_logged_ = false;
 }
 
 void EngineSinkSession::note_loss_locked(const char* cause) {
@@ -231,27 +233,39 @@ bool EngineSinkSession::rearm_budget_left_locked() const {
            session_now_us() - lost_since_us_ <= kRearmDeadlineUs;
 }
 
+bool EngineSinkSession::rearm_slow_due_locked() const {
+    return config_.rearm_slow_retry_ms != 0 && session_now_us() >= slow_retry_at_us_;
+}
+
 bool EngineSinkSession::rearm_pending() const {
     std::lock_guard<std::mutex> guard(mu_);
-    return state_ == SessionState::Lost && rearm_budget_left_locked();
+    if (state_ != SessionState::Lost) return false;
+    return rearm_budget_left_locked() || rearm_slow_due_locked();
 }
 
 SinkResult EngineSinkSession::rearm_stream() {
     std::lock_guard<std::mutex> guard(mu_);
     if (state_ != SessionState::Lost) return SinkResult::NotOpen;
-    if (!rearm_budget_left_locked()) {
-        if (rearm_failures_ < kRearmMaxFailures) {
-            rearm_failures_ = kRearmMaxFailures;
+    const bool slow = !rearm_budget_left_locked();
+    if (slow) {
+        if (rearm_failures_ < kRearmMaxFailures) rearm_failures_ = kRearmMaxFailures;
+        if (!budget_spent_logged_) {
+            budget_spent_logged_ = true;
             std::fprintf(stderr,
-                         "sendspind: engine re-arm timed out after %u attempt(s); waiting for the next stream start\n",
-                         static_cast<unsigned>(rearm_attempts_));
+                         "sendspind: engine re-arm not possible after %u attempt(s); %s\n",
+                         static_cast<unsigned>(rearm_attempts_),
+                         config_.rearm_slow_retry_ms != 0
+                             ? "retrying slowly while the stream stays open"
+                             : "waiting for the next stream start");
         }
-        return SinkResult::NotOpen;
+        if (!rearm_slow_due_locked()) return SinkResult::NotOpen;
+        slow_retry_at_us_ = session_now_us() + int64_t{config_.rearm_slow_retry_ms} * 1000;
     }
     ++rearm_attempts_;
     const SinkResult r = start_stream_locked();
     if (r == SinkResult::Ok) {
         rearm_failures_ = 0;
+        slow_retry_at_us_ = 0;
         std::fprintf(stderr,
                      "sendspind: re-armed engine generation %u after %u attempt(s)\n",
                      static_cast<unsigned>(sink_.generation()),
@@ -263,11 +277,19 @@ SinkResult EngineSinkSession::rearm_stream() {
     state_ = SessionState::Lost;
     // A timed-out OPEN is still in flight on the engine and resumes next call;
     // only a refusal or a dead socket spends the budget.
+    if (slow) {
+        // An OPEN still in progress resumes on the next call instead of
+        // waiting out another interval.
+        if (r == SinkResult::Timeout) slow_retry_at_us_ = session_now_us();
+        return r;
+    }
     if (r != SinkResult::Timeout) {
         ++rearm_failures_;
         if (rearm_failures_ >= kRearmMaxFailures) {
+            // The quick budget is spent: the first slow retry is one interval away.
+            slow_retry_at_us_ = session_now_us() + int64_t{config_.rearm_slow_retry_ms} * 1000;
             std::fprintf(stderr,
-                         "sendspind: engine re-arm failed %u time(s) (last=%d, err=%u); waiting for the next stream start\n",
+                         "sendspind: engine re-arm failed %u time(s) (last=%d, err=%u)\n",
                          static_cast<unsigned>(rearm_failures_), static_cast<int>(r),
                          static_cast<unsigned>(sink_.last_error()));
         }

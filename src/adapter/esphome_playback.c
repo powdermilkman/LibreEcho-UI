@@ -14,6 +14,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <mbedtls/platform_util.h>
+#include <mbedtls/x509_crt.h>
 /* Streaming reply player. The response body is unframed into a fixed window
  * and decoded while it arrives: Home Assistant opens its TTS stream once the
  * LLM has written about 60 characters, so the reply starts while the rest is
@@ -44,12 +45,18 @@
 #define MP3_WINDOW 4612U      /* two largest free-format frames and the next header: minimp3 syncs on whole frames */
 enum{FORMAT_NONE,FORMAT_WAV,FORMAT_MP3};
 enum{WAV_RIFF,WAV_CHUNK,WAV_DATA,WAV_TRAIL};
-enum{CHUNK_SIZE,CHUNK_SIZE_LF,CHUNK_DATA,CHUNK_DATA_CR,CHUNK_DATA_LF,CHUNK_TRAILER,CHUNK_DONE};
+enum{CHUNK_SIZE,CHUNK_SIZE_EXT,CHUNK_SIZE_LF,CHUNK_DATA,CHUNK_DATA_CR,CHUNK_DATA_LF,CHUNK_TRAILER,CHUNK_DONE};
 static unsigned u16(const unsigned char *p){return p[0]|((unsigned)p[1]<<8);}
 static uint32_t u32(const unsigned char *p){return u16(p)|((uint32_t)u16(p+2)<<16);}
 static unsigned be16(const unsigned char *p){return ((unsigned)p[0]<<8)|p[1];}
-void esp_playback_init(struct esp_playback *p){memset(p,0,sizeof *p);p->fd=p->bus_fd=p->dns_fd=-1;mbedtls_ssl_init(&p->ssl);mbedtls_ssl_config_init(&p->config);mbedtls_x509_crt_init(&p->ca);mbedtls_entropy_init(&p->entropy);mbedtls_ctr_drbg_init(&p->rng);}
-void esp_playback_close(struct esp_playback *p){if(p->fd>=0)close(p->fd);if(p->bus_fd>=0)close(p->bus_fd);if(p->dns_fd>=0)close(p->dns_fd);mbedtls_ssl_free(&p->ssl);mbedtls_ssl_config_free(&p->config);mbedtls_x509_crt_free(&p->ca);mbedtls_ctr_drbg_free(&p->rng);mbedtls_entropy_free(&p->entropy);p->fd=p->bus_fd=p->dns_fd=-1;p->state=0;}
+/* The bundle is a few hundred kilobytes of PEM; parsing it per reply is a
+ * visible slice of a turn on a 1 GHz A35. esphomed is single threaded and
+ * keeps the parsed chain for the whole process, so one chain is enough. */
+static mbedtls_x509_crt playback_ca;
+static int playback_ca_state;
+static int ca_load(const char *path){if(playback_ca_state==1)return 0;mbedtls_x509_crt_init(&playback_ca);if(mbedtls_x509_crt_parse_file(&playback_ca,path)){mbedtls_x509_crt_free(&playback_ca);return -1;}playback_ca_state=1;return 0;}
+void esp_playback_init(struct esp_playback *p){memset(p,0,sizeof *p);p->fd=p->bus_fd=p->dns_fd=-1;mbedtls_ssl_init(&p->ssl);mbedtls_ssl_config_init(&p->config);mbedtls_entropy_init(&p->entropy);mbedtls_ctr_drbg_init(&p->rng);}
+void esp_playback_close(struct esp_playback *p){if(p->fd>=0)close(p->fd);if(p->bus_fd>=0)close(p->bus_fd);if(p->dns_fd>=0)close(p->dns_fd);mbedtls_ssl_free(&p->ssl);mbedtls_ssl_config_free(&p->config);mbedtls_ctr_drbg_free(&p->rng);mbedtls_entropy_free(&p->entropy);p->fd=p->bus_fd=p->dns_fd=-1;p->state=0;}
 static int tls_send(void *ctx,const unsigned char *buf,size_t n){int fd=*(int*)ctx;ssize_t w=send(fd,buf,n,MSG_DONTWAIT|MSG_NOSIGNAL);if(w<0&&(errno==EAGAIN||errno==EWOULDBLOCK))return MBEDTLS_ERR_SSL_WANT_WRITE;return w<0?MBEDTLS_ERR_SSL_INTERNAL_ERROR:(int)w;}
 static int tls_recv(void *ctx,unsigned char *buf,size_t n){int fd=*(int*)ctx;ssize_t w=recv(fd,buf,n,MSG_DONTWAIT);if(w<0&&(errno==EAGAIN||errno==EWOULDBLOCK))return MBEDTLS_ERR_SSL_WANT_READ;return w<0?MBEDTLS_ERR_SSL_INTERNAL_ERROR:(int)w;}
 static int connect_ip(struct esp_playback *p,struct in_addr ip){struct sockaddr_in a;p->addr=ip;p->have_addr=1;memset(&a,0,sizeof a);a.sin_family=AF_INET;a.sin_port=htons((uint16_t)p->port);a.sin_addr=ip;p->fd=socket(AF_INET,SOCK_STREAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);if(p->fd<0)return -1;if(connect(p->fd,(struct sockaddr*)&a,sizeof a)<0&&errno!=EINPROGRESS)return -1;p->state=2;return 0;}
@@ -66,6 +73,7 @@ static int dns_tick(struct esp_playback *p){unsigned char b[1024];ssize_t n=recv
  if(dns_name(b,(size_t)n,&z)||z+4>(size_t)n)return -1;z+=4;for(unsigned i=0;i<be16(b+6);i++){if(dns_name(b,(size_t)n,&z)||z+10>(size_t)n)return -1;unsigned t=be16(b+z),cl=be16(b+z+2),len=be16(b+z+8);z+=10;if(z+len>(size_t)n)return -1;if(t==1&&cl==1&&len==4){memcpy(&ip,b+z,4);close(p->dns_fd);p->dns_fd=-1;return connect_ip(p,ip);}z+=len;}return -1;
 }
 static void preroll(struct esp_playback *,uint64_t);
+static void levels_note(struct esp_playback *,unsigned);
 static int bus_open(struct esp_playback *p){struct stat st;if(p->bus_fd>=0)return 0;p->bus_fd=open(p->bus,O_WRONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);if(p->bus_fd<0)return -1;p->fifo=!fstat(p->bus_fd,&st)&&S_ISFIFO(st.st_mode);return 0;}
 int esp_playback_start(struct esp_playback *p,const char *url,const char *bus,const char *ca,uint64_t now){const char *s,*slash,*colon;size_t host_n;struct in_addr ip;char hostport[280];int warm=-1,clock;uint64_t origin,frames;
  if(p->state)return -1;
@@ -82,7 +90,7 @@ int esp_playback_start(struct esp_playback *p,const char *url,const char *bus,co
  /* Best effort now, so the output can warm up during the fetch; audio retries and fails without it. */
  (void)bus_open(p);
  int n=snprintf(p->request,sizeof p->request,"GET %s HTTP/1.1\r\nHost: %s:%u\r\nConnection: close\r\nAccept: audio/wav, audio/mpeg\r\n\r\n",p->path,p->host,p->port);if(n<0||(size_t)n>=sizeof p->request)return -1;p->request_len=(size_t)n;p->expected=SIZE_MAX;p->deadline=now+TOTAL_MS;p->progress_at=now;p->idle_deadline=now+IDLE_MS;p->buffering=1;
- if(p->tls){preroll(p,now);if(!ca)ca="/etc/ssl/certs/ca-certificates.crt";if(mbedtls_x509_crt_parse_file(&p->ca,ca)||mbedtls_ctr_drbg_seed(&p->rng,mbedtls_entropy_func,&p->entropy,(const unsigned char*)"libreecho-https",14)||mbedtls_ssl_config_defaults(&p->config,MBEDTLS_SSL_IS_CLIENT,MBEDTLS_SSL_TRANSPORT_STREAM,MBEDTLS_SSL_PRESET_DEFAULT))return -1;mbedtls_ssl_conf_authmode(&p->config,MBEDTLS_SSL_VERIFY_REQUIRED);mbedtls_ssl_conf_ca_chain(&p->config,&p->ca,NULL);mbedtls_ssl_conf_rng(&p->config,mbedtls_ctr_drbg_random,&p->rng);if(mbedtls_ssl_setup(&p->ssl,&p->config)||mbedtls_ssl_set_hostname(&p->ssl,p->host))return -1;mbedtls_ssl_set_bio(&p->ssl,&p->fd,tls_send,tls_recv,NULL);}
+ if(p->tls){preroll(p,now);if(!ca)ca="/etc/ssl/certs/ca-certificates.crt";if(ca_load(ca)||mbedtls_ctr_drbg_seed(&p->rng,mbedtls_entropy_func,&p->entropy,(const unsigned char*)"libreecho-https",14)||mbedtls_ssl_config_defaults(&p->config,MBEDTLS_SSL_IS_CLIENT,MBEDTLS_SSL_TRANSPORT_STREAM,MBEDTLS_SSL_PRESET_DEFAULT))return -1;mbedtls_ssl_conf_authmode(&p->config,MBEDTLS_SSL_VERIFY_REQUIRED);mbedtls_ssl_conf_ca_chain(&p->config,&playback_ca,NULL);mbedtls_ssl_conf_rng(&p->config,mbedtls_ctr_drbg_random,&p->rng);if(mbedtls_ssl_setup(&p->ssl,&p->config)||mbedtls_ssl_set_hostname(&p->ssl,p->host))return -1;mbedtls_ssl_set_bio(&p->ssl,&p->fd,tls_send,tls_recv,NULL);}
  if(inet_pton(AF_INET,p->host,&ip)==1)return connect_ip(p,ip);return dns_start(p);
 }
 static int headers(struct esp_playback *p){size_t i;for(i=0;i+3<p->wire_n&&i<8192;i++)if(!memcmp(p->wire+i,"\r\n\r\n",4))break;if(i+3>=p->wire_n)return p->wire_n>=8192?-1:0;
@@ -108,8 +116,13 @@ static int unframe(struct esp_playback *p){
   p->wire_pos++;
   switch(p->chunk_stage){
   case CHUNK_SIZE:if(c=='\r'){if(!p->chunk_digits)return -1;p->chunk_stage=CHUNK_SIZE_LF;break;}
+   /* RFC 9112: ignore chunk extensions the peer sends. HA adds none today,
+    * but a proxy in front of it may, and rejecting them broke the reply. */
+   if(c==';'){if(!p->chunk_digits)return -1;p->chunk_ext=0;p->chunk_stage=CHUNK_SIZE_EXT;break;}
    if(c>='0'&&c<='9')v=c-'0';else if(c>='a'&&c<='f')v=c-'a'+10;else if(c>='A'&&c<='F')v=c-'A'+10;else return -1;
    if(p->chunk_left>(ESP_PLAY_BODY_MAX-v)/16||++p->chunk_digits>16)return -1;p->chunk_left=p->chunk_left*16+v;break;
+  case CHUNK_SIZE_EXT:if(c=='\r'){p->chunk_stage=CHUNK_SIZE_LF;break;}
+   if(!c||c=='\n'||++p->chunk_ext>1024)return -1;break;
   case CHUNK_SIZE_LF:if(c!='\n'||p->chunk_left>ESP_PLAY_BODY_MAX-p->body_total)return -1;p->chunk_digits=0;p->chunk_stage=p->chunk_left?CHUNK_DATA:CHUNK_TRAILER;break;
   case CHUNK_DATA_CR:if(c!='\r')return -1;p->chunk_stage=CHUNK_DATA_LF;break;
   case CHUNK_DATA_LF:if(c!='\n')return -1;p->chunk_stage=CHUNK_SIZE;break;
@@ -158,7 +171,10 @@ static int wav_chunks(struct esp_playback *p){
   if(p->wav_stage==WAV_RIFF){if(n<12)return 0;if(memcmp(b,"RIFF",4)||memcmp(b+8,"WAVE",4))return -1;p->riff=u32(b+4);if(wav_take(p,12))return -1;p->wav_stage=WAV_CHUNK;continue;}
   if(n<8)return 0;
   uint32_t l=u32(b+4);
-  if(p->wav_stage==WAV_CHUNK&&!memcmp(b,"data",4)){if(!p->rate||(l!=UINT32_MAX&&l%(2U*(unsigned)p->channels)))return -1;if(wav_take(p,8))return -1;p->data_unbounded=l==UINT32_MAX;p->data_left=l;p->wav_stage=WAV_DATA;continue;}
+  if(p->wav_stage==WAV_CHUNK&&!memcmp(b,"data",4)){if(!p->rate||(l!=UINT32_MAX&&l%(2U*(unsigned)p->channels)))return -1;if(wav_take(p,8))return -1;
+   /* ffmpeg's non-seekable writer leaves 0xFFFFFFFF, or 0x0 for a size it
+    * could not patch back; both mean the samples run to the end of the body. */
+   p->data_unbounded=l==UINT32_MAX||!l;p->data_left=l;p->wav_stage=WAV_DATA;continue;}
   if(l==UINT32_MAX)return -1;
   if(p->wav_stage==WAV_CHUNK&&!memcmp(b,"fmt ",4)){const unsigned char *f=b+8;unsigned channels;uint32_t rate;if(p->rate||l<16||l>64)return -1;if(n<8+(size_t)l)return 0;channels=u16(f+2);rate=u32(f+4);
    if(u16(f)!=1||u16(f+14)!=16||channels<1||channels>2||rate<8000||rate>48000||u16(f+12)!=channels*2)return -1;p->channels=(int)channels;p->rate=(int)rate;if(wav_take(p,8+(size_t)l))return -1;p->skip=l&1;continue;}
@@ -190,7 +206,33 @@ static int decode(struct esp_playback *p){short pcm[MINIMP3_MAX_SAMPLES_PER_FRAM
   channels=info.channels;rate=info.hz;if(rate<8000||rate>48000||channels<1||channels>2)return -1;}
  if(p->source_rate&&p->source_rate!=rate)return -1;p->source_rate=rate;p->input_frames+=(unsigned)frames;
  /* A tiny streamed block may not yet complete an output frame. */
- rc=le_radio_resample(&p->resampler,pcm,frames,channels,rate,p->output,8192);if(rc<0)return -1;p->output_len=(size_t)rc*4;p->output_sent=0;p->buffering=0;return 1;
+ rc=le_radio_resample(&p->resampler,pcm,frames,channels,rate,p->output,8192);if(rc<0)return -1;p->output_len=(size_t)rc*4;if(p->gain_permille&&p->gain_permille<1000)for(int i=0;i<rc*2;i++)p->output[i]=(int16_t)((int32_t)p->output[i]*(int32_t)p->gain_permille/1000);p->output_sent=0;p->buffering=0;levels_note(p,(unsigned)rc);return 1;
+}
+/* Speech level tap. The bus engine holds what it reads for about 100 ms before
+ * the speaker (see AUDIO_LEAD_MS above); the ring's own rise time is taken off
+ * that. Not measured on hardware yet: tune ESP_PLAY_LEVEL_DELAY_MS on a device. */
+#ifndef ESP_PLAY_LEVEL_DELAY_MS
+#define ESP_PLAY_LEVEL_DELAY_MS 60U
+#endif
+#define LEVEL_REF_FLOOR 0.02   /* about -34 dBFS: quieter than this is not stretched to full scale */
+#define LEVEL_REF_DECAY 0.998  /* per window: the reference halves in about 7 s */
+/* Newton square root for 0..1: keeps libm out of the units that include this file. */
+static double level_root(double x){double g=1.0;if(x<=0.0)return 0.0;for(unsigned i=0;i<24;i++)g=0.5*(g+x/g);return g;}
+/* One level per window of the block just decoded into p->output, which starts at
+ * frame p->frames. The fourth root of the power ratio is close to a 24 dB
+ * window in decibels: -24 dB maps to 0 and the voice's recent peak to 255. */
+static void levels_note(struct esp_playback *p,unsigned frames){
+ for(unsigned i=0;i<frames;i+=ESP_PLAY_LEVEL_FRAMES){unsigned n=frames-i<ESP_PLAY_LEVEL_FRAMES?frames-i:ESP_PLAY_LEVEL_FRAMES,slot;double sum=0.0,rms,x;
+  for(unsigned j=0;j<n;j++){double v=((double)p->output[2*(i+j)]+(double)p->output[2*(i+j)+1])*(0.5/32768.0);sum+=v*v;}
+  rms=level_root(sum/(double)n);p->lv_ref*=LEVEL_REF_DECAY;if(p->lv_ref<LEVEL_REF_FLOOR)p->lv_ref=LEVEL_REF_FLOOR;if(rms>p->lv_ref)p->lv_ref=rms;
+  x=(level_root(rms/p->lv_ref)-0.25)/0.75;if(x<0.0)x=0.0;if(x>1.0)x=1.0;
+  if(p->lv_n==ESP_PLAY_LEVELS){p->lv_head=(p->lv_head+1U)%ESP_PLAY_LEVELS;p->lv_n--;}
+  slot=(p->lv_head+p->lv_n++)%ESP_PLAY_LEVELS;p->lv[slot].frame=p->frames+i;p->lv[slot].level=(unsigned char)(x*255.0+0.5);}
+}
+int esp_playback_level(struct esp_playback *p,uint64_t now,unsigned *level){unsigned best=0;int due=0;
+ if(!p->clock)return 0;
+ while(p->lv_n&&p->origin+p->lv[p->lv_head].frame*1000/48000+ESP_PLAY_LEVEL_DELAY_MS<=now){if(p->lv[p->lv_head].level>best)best=p->lv[p->lv_head].level;p->lv_head=(p->lv_head+1U)%ESP_PLAY_LEVELS;p->lv_n--;due=1;}
+ if(due)*level=best;return due;
 }
 /* Never catch up a deficit: after a late tick or a stalled engine, real time
  * restarts from what was written, so the queue (and the reply) is not delayed. */

@@ -130,7 +130,7 @@ class NativeLifecycle(unittest.TestCase):
         self.owner()
         self.start_voice()
         self.adapters["wake"].set_word_delay = .8
-        self.s.sendall(fixture.frame(123, fixture.text(1, "alexa_v0.1")))
+        self.s.sendall(fixture.frame(123, fixture.text(1, "alexa")))
         self.assertTrue(any(kind == 122 for kind, _ in self.barrier()))
         time.sleep(1.0)
         status = json.loads((self.p / "status.json").read_text())

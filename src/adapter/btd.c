@@ -41,6 +41,8 @@
 #define BT_DEVICE "/dev/stpbt"
 #define HCI_DEVICE "/sys/class/bluetooth/hci0"
 #define BT_READY_PATH "/run/libreecho/bluetooth-ready"
+/* Controller BD_ADDR for esphomed's DeviceInfo.bluetooth_mac_address. */
+#define BT_ADDRESS_PATH "/run/libreecho/bluetooth-address"
 #define CONFIGURE_HELPER "/sbin/wmt_configure"
 #define BT_ON_HELPER "/sbin/wmt_bt_on"
 #define FIRMWARE_DIR "/lib/firmware"
@@ -116,6 +118,7 @@
 #define MGMT_EV_DISCOVERING 0x0013
 #define MGMT_EV_DEVICE_UNPAIRED 0x0016
 #define MGMT_EV_PASSKEY_NOTIFY 0x0017
+#define MGMT_EV_MESH_DEVICE_FOUND 0x0031
 
 #define MGMT_OP_READ_INFO 0x0004
 #define MGMT_OP_SET_POWERED 0x0005
@@ -142,6 +145,12 @@
 #define MGMT_OP_SET_DEV_CLASS 0x000e
 #define MGMT_OP_SET_LOCAL_NAME 0x000f
 #define MGMT_OP_ADD_UUID 0x0010
+#define MGMT_OP_SET_EXP_FEATURE 0x004a
+#define MGMT_OP_SET_MESH_RECEIVER 0x0057
+/* Passive relay scan duty cycle in 0.625 ms units: 30 ms every 320 ms,
+ * the ESPHome bluetooth_proxy default, leaving air time for A2DP. */
+#define BT_PROXY_SCAN_WINDOW 0x0030
+#define BT_PROXY_SCAN_PERIOD 0x0200
 
 #define MGMT_SETTING_POWERED 0x00000001U
 #define MGMT_SETTING_CONNECTABLE 0x00000002U
@@ -293,7 +302,11 @@ struct bt_context {
     /* Passive LE advertisement relay for esphomed (bt_adv_proxy.c). */
     struct bt_adv_ring adv;
     int proxy_started;
-    int proxy_le_enabled;
+    /* The relay runs on the kernel mesh receiver: a continuous passive scan
+     * without duplicate filtering, reported as MESH_DEVICE_FOUND. */
+    int proxy_passive;
+    /* LE host support enabled by btd for a scan; cleared when it ends. */
+    int le_host_temporary;
 };
 
 static volatile sig_atomic_t stopping;
@@ -1189,7 +1202,10 @@ static void process_event(struct bt_context *context, uint16_t event,
             if (eir_size > size - 14)
                 eir_size = size - 14;
             eir_name(payload + 14, eir_size, name, sizeof(name));
-            if (bt_adv_leased(&context->adv, bt_monotonic_ms()))
+            /* With the mesh receiver running, MESH_DEVICE_FOUND already
+             * carries every advertisement; a UI scan must not double them. */
+            if (!context->proxy_passive &&
+                bt_adv_leased(&context->adv, bt_monotonic_ms()))
                 (void)bt_adv_push(&context->adv, payload, payload[6], rssi,
                                   payload + 14, eir_size);
             /* A proxy-owned scan stays out of the device table: rotating LE
@@ -1208,6 +1224,18 @@ static void process_event(struct bt_context *context, uint16_t event,
             }
             if (device->paired)
                 (void)save_devices(context);
+        }
+        return;
+    case MGMT_EV_MESH_DEVICE_FOUND:
+        /* addr[6] type rssi instant[8] flags[4] eir_len[2] eir[] */
+        if (size >= 22 && context->proxy_passive &&
+            bt_adv_leased(&context->adv, bt_monotonic_ms())) {
+            size_t eir_size = read_le16(payload + 20);
+
+            if (eir_size > size - 22)
+                eir_size = size - 22;
+            (void)bt_adv_push(&context->adv, payload, payload[6],
+                              (int8_t)payload[7], payload + 22, eir_size);
         }
         return;
     case MGMT_EV_DEVICE_CONNECTED:
@@ -1560,6 +1588,29 @@ static int load_keys_into_controller(struct bt_context *context)
     return 0;
 }
 
+/* READ_INFO carries the BD_ADDR least significant byte first.  An all-zero
+ * address means the controller has not been initialised yet. */
+static void publish_controller_address(const uint8_t *address)
+{
+    static const uint8_t zero[6];
+    char text[24];
+    int fd, length;
+
+    if (!memcmp(address, zero, sizeof(zero)))
+        return;
+    length = snprintf(text, sizeof(text), "%02X:%02X:%02X:%02X:%02X:%02X\n",
+                      address[5], address[4], address[3], address[2],
+                      address[1], address[0]);
+    if (length != 18)
+        return;
+    fd = open(BT_ADDRESS_PATH, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0)
+        return;
+    if (write(fd, text, (size_t)length) != length)
+        le_log_warn("btd: could not publish controller address");
+    close(fd);
+}
+
 static int refresh_info(struct bt_context *context)
 {
     uint8_t reply[512];
@@ -1571,6 +1622,7 @@ static int refresh_info(struct bt_context *context)
         return -1;
     }
     if (reply_size >= 20) {
+        publish_controller_address(reply);
         context->supported_settings = read_le32(reply + 9);
         context->current_settings = read_le32(reply + 13);
         if (reply_size > 20) {
@@ -1616,10 +1668,18 @@ static int controller_command(struct bt_context *context, uint16_t opcode,
     return result;
 }
 
+static void stop_proxy_scan(struct bt_context *context);
+
 static int set_powered(struct bt_context *context, int enabled)
 {
     uint8_t value = enabled ? 1 : 0;
-    int result = controller_command(context, MGMT_OP_SET_POWERED, &value, 1);
+    int result;
+
+    /* The kernel drops the mesh receiver with the controller; forget the
+     * relay scan so the next lease starts it again. */
+    if (!enabled && context->proxy_started)
+        stop_proxy_scan(context);
+    result = controller_command(context, MGMT_OP_SET_POWERED, &value, 1);
 
     if (!result)
         context->enabled = enabled;
@@ -1830,6 +1890,27 @@ static int remove_keys(struct bt_context *context, const uint8_t *address,
     return save_keys(context);
 }
 
+/*
+ * The bring-up leaves LE host support off, and the kernel then rejects LE and
+ * interleaved discovery (status 0x0b) although the controller supports LE.
+ * Enable it for one scan only: proxy_scan_expire() turns it off again once no
+ * scan is running and no relay lease is held.  Returns -1 when LE cannot be
+ * enabled, so callers keep their classic fallback.
+ */
+static int enable_le_host_for_scan(struct bt_context *context)
+{
+    uint8_t le = 1;
+
+    if (!(context->supported_settings & MGMT_SETTING_LE) ||
+        (context->current_settings & MGMT_SETTING_LE))
+        return -1;
+    if (controller_command(context, MGMT_OP_SET_LE, &le, 1) != 0)
+        return -1;
+    context->current_settings |= MGMT_SETTING_LE;
+    context->le_host_temporary = 1;
+    return 0;
+}
+
 static int set_discovery(struct bt_context *context, int start)
 {
     uint8_t type = MGMT_DISCOVERY_INTERLEAVED;
@@ -1856,6 +1937,12 @@ static int set_discovery(struct bt_context *context, int start)
         }
         context->device_count = kept;
         result = controller_command(context, MGMT_OP_START_DISCOVERY, &type, 1);
+        /* Interleaved discovery needs LE host support; enable it and retry
+         * before giving up on LE peers. */
+        if (result == -(int)MGMT_STATUS_REJECTED &&
+            enable_le_host_for_scan(context) == 0)
+            result = controller_command(context, MGMT_OP_START_DISCOVERY,
+                                        &type, 1);
         /*
          * This 3.18 port can report LE capability while the MT8163 HCI
          * initialization leaves LE disabled.  Interleaved discovery is
@@ -1892,21 +1979,14 @@ static int set_discovery(struct bt_context *context, int start)
 static int start_proxy_discovery(struct bt_context *context)
 {
     uint8_t type = MGMT_DISCOVERY_LE;
-    uint8_t le = 1;
     int result;
 
     if (!context->enabled)
         return -1;
     result = controller_command(context, MGMT_OP_START_DISCOVERY, &type, 1);
-    if (result == -(int)MGMT_STATUS_REJECTED &&
-        (context->supported_settings & MGMT_SETTING_LE) &&
-        !(context->current_settings & MGMT_SETTING_LE)) {
-        /* The bring-up leaves LE host support off, and the kernel then
-         * rejects LE discovery.  Enable it for the relay only;
-         * proxy_scan_expire() turns it off again when the lease ends. */
-        if (controller_command(context, MGMT_OP_SET_LE, &le, 1) != 0)
+    if (result == -(int)MGMT_STATUS_REJECTED) {
+        if (enable_le_host_for_scan(context) != 0)
             return -1;
-        context->proxy_le_enabled = 1;
         result = controller_command(context, MGMT_OP_START_DISCOVERY, &type, 1);
     }
     if (result != 0)
@@ -1914,6 +1994,76 @@ static int start_proxy_discovery(struct bt_context *context)
     context->discovery_type = type;
     context->scanning = 1;
     return 0;
+}
+
+/* Kernel experimental feature 2ce463d7-7a03-4d8d-bf05-5f24e8f36e76
+ * (mgmt mesh), in the little-endian byte order MGMT expects. */
+static const uint8_t mgmt_mesh_feature_uuid[16] = {
+    0x76, 0x6e, 0xf3, 0xe8, 0x24, 0x5f, 0x05, 0xbf,
+    0x8d, 0x4d, 0x03, 0x7a, 0xd7, 0x63, 0xe4, 0x2c,
+};
+
+static int set_mesh_receiver(struct bt_context *context, int enable)
+{
+    uint8_t cp[6];
+
+    cp[0] = enable ? 1 : 0;
+    cp[1] = BT_PROXY_SCAN_WINDOW & 0xff;
+    cp[2] = BT_PROXY_SCAN_WINDOW >> 8;
+    cp[3] = BT_PROXY_SCAN_PERIOD & 0xff;
+    cp[4] = BT_PROXY_SCAN_PERIOD >> 8;
+    cp[5] = 0;  /* no AD type filter: forward every advertisement */
+    return controller_command(context, MGMT_OP_SET_MESH_RECEIVER, cp,
+                              sizeof(cp));
+}
+
+static int set_mesh_feature(struct bt_context *context, int enable)
+{
+    uint8_t cp[17];
+
+    memcpy(cp, mgmt_mesh_feature_uuid, 16);
+    cp[16] = enable ? 1 : 0;
+    return controller_command(context, MGMT_OP_SET_EXP_FEATURE, cp,
+                              sizeof(cp));
+}
+
+/*
+ * Continuous passive relay scan.  Discovery scans actively with the
+ * controller's duplicate filter and stops after 10.24 s, so each device is
+ * reported about once per burst -- too sparse for presence tracking.  The
+ * mesh receiver keeps a passive scan running with duplicates disabled and
+ * reports every advertisement.  Returns -1 when the kernel lacks it; the
+ * caller then falls back to discovery.
+ */
+static int start_proxy_passive(struct bt_context *context)
+{
+    if (!context->enabled || !(context->supported_settings & MGMT_SETTING_LE))
+        return -1;
+    if (!(context->current_settings & MGMT_SETTING_LE) &&
+        enable_le_host_for_scan(context) != 0)
+        return -1;
+    if (set_mesh_feature(context, 1) != 0)
+        return -1;
+    if (set_mesh_receiver(context, 1) != 0) {
+        (void)set_mesh_feature(context, 0);
+        return -1;
+    }
+    context->proxy_passive = 1;
+    return 0;
+}
+
+/* Stops whichever relay scan is running.  A UI discovery scan that took
+ * over the radio is left alone. */
+static void stop_proxy_scan(struct bt_context *context)
+{
+    if (context->proxy_passive) {
+        context->proxy_passive = 0;
+        (void)set_mesh_receiver(context, 0);
+        (void)set_mesh_feature(context, 0);
+    } else if (context->proxy_started && context->scanning) {
+        (void)set_discovery(context, 0);
+    }
+    context->proxy_started = 0;
 }
 
 /* Ends a proxy-owned scan once its lease lapses.  A UI scan clears
@@ -1924,14 +2074,12 @@ static void proxy_scan_expire(struct bt_context *context)
 
     if (bt_adv_leased(&context->adv, bt_monotonic_ms()))
         return;
-    if (context->proxy_started) {
-        context->proxy_started = 0;
-        if (context->scanning)
-            (void)set_discovery(context, 0);
-    }
-    if (context->proxy_le_enabled && !context->scanning) {
-        context->proxy_le_enabled = 0;
-        (void)controller_command(context, MGMT_OP_SET_LE, &le, 1);
+    if (context->proxy_started)
+        stop_proxy_scan(context);
+    if (context->le_host_temporary && !context->scanning) {
+        context->le_host_temporary = 0;
+        if (controller_command(context, MGMT_OP_SET_LE, &le, 1) == 0)
+            context->current_settings &= ~MGMT_SETTING_LE;
     }
 }
 
@@ -2036,7 +2184,7 @@ static int set_pairing_mode(struct bt_context *context, int enabled)
             (context->current_settings & MGMT_SETTING_DISCOVERABLE) != 0;
         context->pairing_saved_bondable =
             (context->current_settings & MGMT_SETTING_BONDABLE) != 0;
-        context->proxy_started = 0;
+        stop_proxy_scan(context);
         if (context->scanning)
             (void)set_discovery(context, 0);
         if (set_pairing_identity(context) != 0) {
@@ -2287,8 +2435,9 @@ static int handle_request(struct bt_context *context, char *message,
             return le_adapter_respond_err(response, response_size, id,
                                            "Bluetooth pairing mode is active");
         bt_adv_lease(&context->adv, bt_monotonic_ms(), (unsigned)ttl_ms);
-        if (!context->scanning) {
-            if (start_proxy_discovery(context) != 0)
+        if (!context->proxy_passive && !context->scanning) {
+            if (start_proxy_passive(context) != 0 &&
+                start_proxy_discovery(context) != 0)
                 return le_adapter_respond_err(response, response_size, id,
                                                "Bluetooth proxy scan could not start");
             context->proxy_started = 1;
@@ -2314,7 +2463,10 @@ static int handle_request(struct bt_context *context, char *message,
         return le_adapter_respond_ok(response, response_size, id, batch);
     }
     if (!strcmp(command, "scan") || !strcmp(command, "scan_stop")) {
-        if (!strcmp(command, "scan") && context->proxy_started) {
+        /* The passive relay coexists with a UI scan: the kernel pauses it
+         * for discovery and resumes it after. */
+        if (!strcmp(command, "scan") && context->proxy_started &&
+            !context->proxy_passive) {
             /* Hand the radio from the relay to the UI scan. */
             context->proxy_started = 0;
             if (context->scanning)

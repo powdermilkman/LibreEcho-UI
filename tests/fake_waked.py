@@ -59,8 +59,8 @@ def main():
     event = json.dumps({
         "v": 1, "event": "wake_detected",
         "data": {"detection_sample": sample, "score": 0.99,
-                 "vad_score": 1.0, "playback_active": False,
-                 "model": "alexa_v0.1"}}) + "\n"
+                 "cutoff": 0.0, "vad_score": 1.0, "playback_active": False,
+                 "model": "alexa"}}) + "\n"
     wake_conn.sendall(event.encode())
     print("WAKED_EVENT sample=%d" % sample, flush=True)
 

@@ -103,30 +103,19 @@ libreecho-web --backend linux \
 
 **Backend selection:** `--backend mock` (simulated) or `--backend linux` (real hardware).
 
-### Streaming voice-assistant pipeline
+### Voice pipeline
 
-The assistant is split at provider-neutral boundaries:
+Home Assistant is the only voice pipeline. There is no on-device speech
+recognition or assistant:
 
 ```text
-waked post-AEC PCM
-  -> sttd local streaming recognition
-  -> agentd provider interface
-  -> ChatGPT subscription response stream
-  -> voice-safe text segmentation
-  -> warm ttsd
+waked wake word on post-AEC PCM
+  -> esphomed streams the microphone to Home Assistant (ESPHome native API)
+  -> Home Assistant: speech recognition, intents, reply audio
   -> audiod announcement bus
 ```
 
-`agentd` consumes indexed 16 kHz PCM continuously after wake detection, so STT
-does not wait for a second recording process to start. It sends only the final
-transcript to the configured response provider. Response deltas are spoken at
-the first natural break after 32 characters, or the next word boundary after
-48 characters, which bounds text buffering for the three-second first-audio
-target.
-
-The first provider is `openai-codex`, authenticated by ChatGPT device OAuth
-against the user's subscription. Provider code supplies auth, refresh, request,
-and streaming-event callbacks; no metered API-key fallback exists.
+`ttsd` stays on the device for timers, alarms and the announce action.
 
 ### 2. Adapter Protocol
 
@@ -219,6 +208,12 @@ Each daemon owns one hardware domain and exposes it via the adapter protocol.
 | `test` | — | Cycle RGB test pattern |
 | `animate` | `{profile}` | Start breathing animation |
 | `visualizer` | `{action:"frame", levels:"24 hex chars", brightness:0-100, owner}` or `{action:"stop", owner}` | Ephemeral 12-band music overlay |
+| `pattern` | `{name:"speech", r, g, b, brightness, repeats, owner}` (plus the usual `profile` fields) | Voice-following glow for a spoken reply; replaces the same owner's pattern and ends with `{name:"stop", owner}`. Changes nothing while `speech_reactive` is off |
+| `speech_level` | `{level: 0-255, owner}` | Loudness of the reply for a running speech pattern; ignored for any other pattern or owner |
+| `set_speech_reactive` | `{enabled}` | Persistent preference, on by default |
+| `set_speech_style` | `{style: "glow"\|"bloom"\|"drift"}` | Persistent look of the speech pattern, `glow` by default |
+| `ring_direction` | `{deg: 0-359, owner}` or `{owner, clear:true}` | Where the talker is (clockwise from the front, viewed from above). Aims the owner's running pulse or speech pattern at that side, gliding and fading in; ends with the owner's pattern or `clear`. Answers `aimed:false` while `ring_aim` is off. esphomed sends it from micd's `beams` snapshot while listening only, so the device's own reply never moves it |
+| `set_ring_aim` | `{enabled}` | Persistent preference, on by default |
 
 **Hardware detection:**
 1. Try `/sys/class/leds/` (sysfs LED class)
@@ -520,14 +515,13 @@ libreecho-audiod    (needs logd for logging)
     ↑
 libreecho-ledd      (needs logd for logging)
     ↑
-libreecho-waked → libreecho-sttd → libreecho-ttsd → libreecho-agentd
-        └──────────────────────────────→ libreecho-lived (disarmed until selected)
+libreecho-waked → libreecho-ttsd → libreecho-esphomed
     ↑
 libreecho-web       (needs all above for full functionality)
 ```
 
-**Startup order:** logd → networkd → audiod → micd → waked → sttd → ledd →
-btd → airplayd → ttsd → agentd → lived → web
+**Startup order:** logd → networkd → audiod → micd → waked → ledd →
+btd → airplayd → ttsd → web
 
 **Shutdown order:** reverse startup order.
 
@@ -536,17 +530,16 @@ btd → airplayd → ttsd → agentd → lived → web
 Home Assistant mode uses only `libreecho-esphomed`, the C99 ESPHome native API
 satellite on TCP 6053. Integration bit 1 selects that mode. There is no Wyoming
 satellite service or protocol selector. Missing or old `ha_protocol` settings
-normalize to `esphome`; Wyoming Whisper/Piper **client** engines remain available
-for Custom mode.
+normalize to `esphome`. The saved voice mode is `home-assistant` or `off`; a
+device with no saved mode, or with the `local`/`custom` mode of an older build,
+runs in `home-assistant`.
 
-A bounded, tracked HTTP child stops the local STT/TTS/assistant owner before
-starting ESPHome. The accepted response is 202/pending; ordinary APIs continue
+A bounded, tracked HTTP child restarts `ttsd` and starts or stops ESPHome. The accepted response is 202/pending; ordinary APIs continue
 to work. Only the voice-owned fields are snapshotted. If activation fails, the
 HTTP parent restores those fields and persisted intent before starting a tracked
 rollback worker for the previous service graph. Concurrent unrelated settings
-are not reverted. A failed HA stop never starts a competing local owner.
-Disabling HA restores the previously selected Local or Custom pipeline and its
-saved endpoints, model and voice; custom assistant settings are not rewritten.
+are not reverted. Disabling HA persists the `off` mode and stops the satellite,
+which leaves the device without a voice assistant.
 
 `GET /api/v1/voice-pipeline` separates daemon `ready` from authenticated HA
 `connected`, read from `/run/libreecho/esphome-status.json` and gated by the live
@@ -591,7 +584,7 @@ Each of those callers carries its own generic `ARGS`, `DAEMON`, `PIDFILE` and
 `LOGFILE`, and every init script resolves its settings with
 `VAR=${VAR:-default}`. An inherited value therefore wins inside the child
 script, which is how a voice-pipeline change used to start
-`libreecho-sttd`/`libreecho-ttsd`/`libreecho-agentd` and `libreecho-esphomed`
+`libreecho-ttsd` and `libreecho-esphomed`
 with the Web daemon's own command line — usage on stderr, exit, and an API
 that reported "Voice assistant service is unavailable".
 

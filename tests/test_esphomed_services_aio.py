@@ -21,7 +21,7 @@ class PinnedServices(Services):
    try:
     await client.connect(login=True);_,services=await client.list_entities_services()
     listed={s.name:s for s in services}
-    self.assertEqual(sorted(listed),['announce','play_sound','set_ring'])
+    self.assertEqual(sorted(listed),['announce','clear_ambient','play_sound','room_eq_sweep','room_ident','set_ambient','set_ring','set_room_eq'])
     self.assertEqual([(a.name,a.type) for a in listed['announce'].args],[('text',UserServiceArgType.STRING)])
     self.assertEqual([(a.name,a.type) for a in listed['play_sound'].args],[('name',UserServiceArgType.STRING)])
     self.assertEqual([(a.name,a.type) for a in listed['set_ring'].args],[('colour',UserServiceArgType.STRING),('effect',UserServiceArgType.STRING),('duration',UserServiceArgType.INT)])

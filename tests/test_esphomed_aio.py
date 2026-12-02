@@ -66,7 +66,7 @@ class PinnedFixture(Fixture):
    await asyncio.sleep(.01)
   self.assertTrue((await announce).success);self.assertEqual(self.sound(),struct.pack('<h',1900)*2000);await self.wait_for(lambda:len(starts)==4,'remote START_CONVERSATION with wake disabled');self.assertEqual((starts[-1][0],starts[-1][1],starts[-1][3]),('',1,None));self.assertEqual(starts[-1][2].volume_multiplier,1.0)
   unsubscribe();await self.wait_for(lambda:sum(r['cmd']=='remote_clear' for r in self.adapters['timer'].calls)==clears+1,'unsubscribe ownership cleanup');self.assertFalse(json.loads((self.p/'status.json').read_text())['in_progress'])
-  await client.set_voice_assistant_configuration(['alexa_v0.1']);cfg=await client.get_voice_assistant_configuration(3);self.assertEqual(cfg.active_wake_words,['alexa_v0.1']);self.assertEqual(self.wait_call('wake','set_word')['args'],{'word':'Alexa'})
+  await client.set_voice_assistant_configuration(['alexa']);cfg=await client.get_voice_assistant_configuration(3);self.assertEqual(cfg.active_wake_words,['alexa']);self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'alexa');self.assertFalse(any(r['cmd']=='set_word' for r in self.adapters['wake'].calls),'selection writes the selection file and restarts, it does not reload set_word')
   client.subscribe_voice_assistant(handle_start=start,handle_stop=stop,handle_audio=capture);await asyncio.sleep(.05);await client.disconnect();await self.wait_for(lambda:sum(r['cmd']=='remote_clear' for r in self.adapters['timer'].calls)==clears+2,'disconnect ownership cleanup');self.assertFalse(json.loads((self.p/'status.json').read_text())['in_progress']);await client.connect(login=True)
  def test_pinned_plain_real_login_entities_ping_disconnect(self):
   self.s.close();time.sleep(.05)
@@ -74,7 +74,7 @@ class PinnedFixture(Fixture):
    client=APIClient('127.0.0.1',self.port,client_info='LibreEcho isolated acceptance',provide_time=False)
    try:
     await client.connect(login=True);info=await client.device_info();self.assertEqual(info.name,'fixture-satellite');self.assertEqual(info.mac_address,'02:00:00:00:00:01');self.assertEqual(info.voice_assistant_feature_flags,61);self.assertEqual(info.bluetooth_proxy_feature_flags,0,'BLE proxy is opt-in (esphome_bluetooth_proxy), off by default')
-    self.assertEqual((client.api_version.major,client.api_version.minor),(1,14));entities,services=await client.list_entities_services();self.assertEqual({e.key for e in entities},{1,2,50,404,10,11,12,13,20,21,22,30,40,41,42,43,70});self.assertEqual(sorted(x.name for x in services),['announce','play_sound','set_ring'])
+    self.assertEqual((client.api_version.major,client.api_version.minor),(1,14));entities,services=await client.list_entities_services();self.assertEqual({e.key for e in entities},{1,2,50,404,405,10,11,12,13,20,21,22,30,40,41,42,43,44,46,47,48,49,70,180,83,84,85,81,82});from aioesphomeapi.model import SwitchInfo,SelectInfo,TimeInfo,NumberInfo,EntityCategory;dnd={e.key:e for e in entities if e.key in (46,47,48,49,81,82)};self.assertEqual({k:type(e).__name__ for k,e in dnd.items()},{81:'SwitchInfo',82:'SwitchInfo',46:'SelectInfo',47:'NumberInfo',48:'TimeInfo',49:'TimeInfo'});self.assertEqual(dnd[46].options,['Dim','Off','Night light']);self.assertEqual((dnd[47].min_value,dnd[47].max_value,dnd[47].step),(0.0,100.0,1.0));self.assertEqual(dnd[81].entity_category,EntityCategory.NONE);self.assertTrue(all(dnd[k].entity_category==EntityCategory.CONFIG for k in (82,46,47,48,49)));self.assertEqual(sorted(x.name for x in services),['announce','clear_ambient','play_sound','room_eq_sweep','room_ident','set_ambient','set_ring','set_room_eq'])
     from aioesphomeapi.model import ButtonInfo
     cancel=next(e for e in entities if isinstance(e,ButtonInfo));self.assertEqual((cancel.key,cancel.object_id,cancel.name),(404,'cancel_request','Cancel request'))
     from aioesphomeapi.model import MediaPlayerEntityFeature,MediaPlayerInfo
@@ -117,7 +117,7 @@ class PinnedFixture(Fixture):
    await asyncio.sleep(.05)
    good=APIClient('127.0.0.1',self.port,noise_psk=encoded,provide_time=False)
    try:
-    await good.connect(login=True);info=await good.device_info();self.assertFalse(info.api_encryption_provisionable);entities,_=await good.list_entities_services();self.assertEqual({e.key for e in entities},{1,2,50,404,10,11,12,13,20,21,22,30,40,41,42,43,70})
+    await good.connect(login=True);info=await good.device_info();self.assertFalse(info.api_encryption_provisionable);entities,_=await good.list_entities_services();self.assertEqual({e.key for e in entities},{1,2,50,404,405,10,11,12,13,20,21,22,30,40,41,42,43,44,46,47,48,49,70,180,83,84,85,81,82})
     await self.exercise_controls_and_voice(good)
     await good._get_connection().send_message_await_response(PingRequest(),PingResponse);await good.disconnect()
    finally:await good.disconnect(force=True)
@@ -132,7 +132,7 @@ class PinnedFixture(Fixture):
    try:
     await client.connect(login=True);entities,_=await client.list_entities_services()
     numbers={e.object_id:e for e in entities if isinstance(e,NumberInfo)}
-    self.assertEqual(set(numbers),{'reply_volume','volume','wake_word_sensitivity','led_brightness'})
+    self.assertEqual(set(numbers),{'reply_volume','volume','wake_word_sensitivity','led_brightness','do_not_disturb_brightness'})
     for n in numbers.values():
      self.assertEqual((n.min_value,n.max_value,n.step),(0,100,1),n.object_id)
      self.assertEqual((n.entity_category,n.mode),(EntityCategory.CONFIG,NumberMode.SLIDER),n.object_id)
@@ -194,12 +194,33 @@ class PinnedServerWake(PinnedFixture):
 # PASSIVE_SCAN|RAW_ADVERTISEMENTS (33) in the device info the pinned client parses.
 class PinnedBluetoothProxy(PinnedFixture):
  config_fields={'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':'','esphome_bluetooth_proxy':True}
+ # btd publishes the controller BD_ADDR; the proxy reports it as bluetooth_mac_address so HA keys this Echo's scanner by its radio.
+ @property
+ def extra_args(self):
+  address=self.p/'bluetooth-address';address.write_text('0C:47:C9:12:34:56\n');return ['--bluetooth-address',str(address)]
  def test_pinned_enabled_bluetooth_proxy_reports_flags(self):
   self.s.close();time.sleep(.05)
   async def run():
    client=APIClient('127.0.0.1',self.port,client_info='LibreEcho ble proxy acceptance',provide_time=False)
    try:
-    await client.connect(login=True);info=await client.device_info();self.assertEqual(info.bluetooth_proxy_feature_flags,33)
+    await client.connect(login=True);info=await client.device_info();self.assertEqual(info.bluetooth_proxy_feature_flags,33);self.assertEqual(info.bluetooth_mac_address,'0C:47:C9:12:34:56')
+   finally:await client.disconnect(force=True)
+  asyncio.run(asyncio.wait_for(run(),12))
+# Owner option esphome_sound_activity_sensor: the pinned client parses the binary sensor (device class sound) and the
+# restlessness sensor (%, measurement) esphomed lists, and reads both as missing before any audio.
+class PinnedSoundActivity(PinnedFixture):
+ config_fields={'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':'','esphome_sound_activity_sensor':True}
+ def test_pinned_sound_activity_entities(self):
+  self.s.close();time.sleep(.05)
+  async def run():
+   client=APIClient('127.0.0.1',self.port,client_info='LibreEcho sound activity acceptance',provide_time=False)
+   try:
+    await client.connect(login=True);entities,_=await client.list_entities_services();by={e.key:e for e in entities}
+    self.assertEqual(type(by[150]).__name__,'BinarySensorInfo');self.assertEqual((by[150].object_id,by[150].name,by[150].device_class),('sound_activity','Sound activity','sound'))
+    self.assertEqual(type(by[151]).__name__,'SensorInfo');self.assertEqual((by[151].object_id,by[151].unit_of_measurement,by[151].accuracy_decimals),('restlessness','%',0))
+    states={};client.subscribe_states(lambda st:states.__setitem__(st.key,st))
+    await self.wait_for(lambda:150 in states and 151 in states,'sound activity states')
+    self.assertTrue(states[150].missing_state);self.assertTrue(states[151].missing_state)
    finally:await client.disconnect(force=True)
   asyncio.run(asyncio.wait_for(run(),12))
 if __name__=='__main__':unittest.main(defaultTest='PinnedFixture')

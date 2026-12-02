@@ -28,7 +28,7 @@
 
 #define LE_BLE_LEASE_TTL_MS 5000U
 #define LE_BLE_LEASE_EVERY_MS 1000U
-#define LE_BLE_POLL_EVERY_MS 250U
+#define LE_BLE_POLL_EVERY_MS 100U
 #define LE_BLE_RECORDS_MAX  2048U  /* hex string budget for one batch */
 
 struct le_ble_proxy {

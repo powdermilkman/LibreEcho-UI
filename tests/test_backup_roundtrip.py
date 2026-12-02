@@ -24,7 +24,7 @@ ROOT_ALIASES = [('', 'symbolic link'), ('/', 'symbolic link'),
 EXCLUSION_NOTICE = ('Excluded by contract, never restored: transaction files '
                     '(*.tmp, *.tmp.<suffix>, *.new, *.bak) and one-shot wake '
                     'or vendor markers')
-RUNNING = ['libreecho-watchdogd', 'libreecho-web', 'libreecho-agentd',
+RUNNING = ['libreecho-watchdogd', 'libreecho-web', 'libreecho-ttsd',
            'libreecho-timerd', 'libreecho-ledd']
 STUB = '''#!/bin/sh
 name=${0##*/}
@@ -259,7 +259,6 @@ class BackupRoundTrip(unittest.TestCase):
         self.call('restore')
         starts = self.actions('start')
         self.assertLess(starts.index('libreecho-micd'), starts.index('libreecho-waked'))
-        self.assertLess(starts.index('libreecho-waked'), starts.index('libreecho-agentd'))
         self.assertEqual(starts[-1], 'libreecho-watchdogd')
         self.assertNotIn('libreecho-radiod', starts)
 

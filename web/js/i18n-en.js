@@ -16,7 +16,6 @@ window.LeI18n.register('en', 'English', {
  'nav.Users': 'Users',
  'nav.Audio': 'Audio',
  'nav.Timers': 'Timers',
- 'nav.Nursery': 'Nursery',
  'nav.Wake Word': 'Wake Word',
  'nav.Simulation': 'Simulation',
  'nav.LED & Buttons': 'LED & Buttons',
@@ -32,7 +31,6 @@ window.LeI18n.register('en', 'English', {
  'desc.Device': 'Identity, hardware and power controls',
  'desc.Users': 'Manage local accounts and access',
  'desc.Audio': 'Playback, microphone and volume controls',
- 'desc.Nursery': 'Listen in on the room and play settling sounds',
  'desc.Wake Word': 'Configure local wake-word detection',
  'desc.Simulation': 'Speak test phrases into the microphone path',
  'desc.LED & Buttons': 'Customise light-ring behaviour and controls',
@@ -63,5 +61,7 @@ window.LeI18n.register('en', 'English', {
  'audio.eq.help': 'Shapes music and other sound from the speaker. A preset moves the sliders; moving a slider makes it Custom. Changes apply as you make them.',
  'audio.boost.title': 'Speaker boost',
  'audio.boost.off': 'Off',
- 'audio.boost.note': 'Makes the speaker louder. The speaker protection still limits loud passages.'
+ 'audio.boost.note': 'Makes the speaker louder. The speaker protection still limits loud passages.',
+ 'audio.room.link': 'Room tuning',
+ 'audio.room.help': 'uses your phone\'s microphone to find the bass notes your room makes boom and turns them down.'
 });

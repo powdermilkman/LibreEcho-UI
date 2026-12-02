@@ -66,11 +66,11 @@ int main(void)
     kind = le_ble_proxy_due(&proxy, 0, args, sizeof(args));
     check(kind == LE_BLE_JOB_POLL, "poll due on subscribe");
     check(strcmp(args, "{}") == 0, "first poll only sets the cursor");
-    check(le_ble_proxy_due(&proxy, 100, args, sizeof(args)) == 0,
+    check(le_ble_proxy_due(&proxy, 50, args, sizeof(args)) == 0,
           "nothing due again inside the poll interval");
-    kind = le_ble_proxy_due(&proxy, 250, args, sizeof(args));
-    check(kind == LE_BLE_JOB_POLL, "poll due every 250 ms");
-    check(proxy.poll_due_ms == 500, "next poll is scheduled");
+    kind = le_ble_proxy_due(&proxy, 100, args, sizeof(args));
+    check(kind == LE_BLE_JOB_POLL, "poll due every 100 ms");
+    check(proxy.poll_due_ms == 200, "next poll is scheduled");
 
     /* A batch with two records: a random address with no payload, and a
      * public address with a three-byte payload and RSSI -60. Hex layout:
@@ -147,6 +147,34 @@ int main(void)
         check(le_ble_proxy_poll_result(&proxy, trunc, strlen(trunc),
                                        out, sizeof(out)) == 0,
               "record shorter than its declared length refused");
+    }
+
+    /* A merged advertisement + scan response (62 bytes) is encoded whole. */
+    {
+        char line[512];
+        char hex[125];
+        size_t i, written;
+        struct ep_reader r, inner;
+        struct ep_field f, g;
+        int found = 0;
+
+        for (i = 0; i < 62; i++)
+            snprintf(hex + 2 * i, 3, "%02x", (unsigned)(i + 1));
+        snprintf(line, sizeof(line),
+                 "{\"ok\":true,\"data\":{\"last\":5,\"gap\":0,\"dropped\":0,"
+                 "\"records\":\"112233445566" "00" "c4" "3e" "%s\"}}", hex);
+        written = le_ble_proxy_poll_result(&proxy, line, strlen(line),
+                                           out, sizeof(out));
+        check(written > 62, "62-byte merged payload encoded");
+        ep_reader_init(&r, out, written);
+        if (ep_next(&r, &f) > 0 && f.number == 1 && f.wire == 2) {
+            ep_reader_init(&inner, f.data, f.length);
+            while (ep_next(&inner, &g) > 0)
+                if (g.number == 4)
+                    found = g.length == 62 && g.data[0] == 1 && g.data[61] == 62;
+        }
+        check(found, "merged payload bytes preserved in data field");
+        check(proxy.cursor == 5, "cursor advanced past the merged record");
     }
 
     /* Withdrawal: flags 0 from the owner ends the stream with one stop lease. */

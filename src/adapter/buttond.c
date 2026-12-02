@@ -106,6 +106,8 @@
 /* The Home Assistant satellite's status and local control socket (#404). */
 #define ESPHOME_STATUS_PATH "/run/libreecho/esphome-status.json"
 #define ESPHOME_CONTROL_PATH "/run/libreecho/esphome-control.sock"
+/* The Sendspin companion (sendspind) control socket. */
+#define LE_SENDSPIN_CONTROL_SOCK "/run/libreecho/sendspin.sock"
 #ifndef STATUS_TMP_PATH
 #define STATUS_TMP_PATH "/run/libreecho/buttond-status.tmp"
 #endif
@@ -131,6 +133,7 @@ struct context {
     const char *esphome_control;
     const char *wake_sock;       /* waked: "listen" starts a voice turn (#372) */
     const char *radio_sock;      /* radiod: pause/resume for play/pause */
+    const char *sendspin_sock;   /* sendspind: Music Assistant transport */
     /* Where press/long/double gestures are reported; NULL reports nothing. */
     const char *event_sock;
     struct button_gestures gestures;
@@ -166,7 +169,7 @@ struct context {
     int indicator_warned;          /* mute state the ring is currently showing; -1 unknown */
     int audio_poll_warned;       /* so an unreachable audiod is reported once, not every tick */
     int tones;                   /* press cues; read from the web config, on by default */
-    char action[24];             /* what the action button does: "sound" and "noise" are wired */
+    char action[24];             /* what the action button does, by its saved name */
     /*
      * The sounds the action button rotates through, as a comma-separated list
      * of names in the order they play. Curated in the UI, so a press walks
@@ -186,17 +189,32 @@ struct context {
     int action_long_fired;       /* the long action ran for the press still held */
     /*
      * What play/pause last paused, so the next press can resume it. Radio is
-     * resumed through radiod; a sleep sound cannot be paused, so it is stopped
-     * and started again from the settings it had (resume_noise).
+     * resumed through radiod.
      */
-    int paused_source;           /* PAUSED_NONE, PAUSED_RADIO or PAUSED_NOISE */
-    char resume_noise[128];
+    int paused_source;           /* PAUSED_NONE, PAUSED_RADIO or PAUSED_SENDSPIN */
     unsigned int action_brightness;
     unsigned int mute_brightness;   /* the ring that accompanies mute; the lamp itself has no PWM */
     int volume_capable;
     int mute_capable;
     int action_capable;
     long long next_repeat_ms;
+    /*
+     * Knock commands: with knock_commands set in the web config, buttond
+     * holds a waked event subscription, turns waked's knock detector on and
+     * acts on knock_detected (see knock_event()).
+     */
+    const char *timer_sock;      /* timerd: dismiss_all for a knock */
+    int knock_enabled;           /* from the web config */
+    /* "sound_events" in the web config: waked's smoke alarm detector is
+       switched on and its T3 events go to Home Assistant's sound event
+       entity, beside soundd's classifier. */
+    int smoke_enabled;
+    int knock_sent, smoke_sent;  /* what waked was last told */
+    int knock_fd;                /* waked subscription; -1 when closed */
+    int knock_ready;             /* the subscribe reply has been read */
+    char knock_rx[1024];
+    size_t knock_rx_n;
+    long long knock_retry_ms;
 };
 
 static volatile sig_atomic_t stop_requested;
@@ -462,7 +480,7 @@ static int alarm_snooze_press(void)
 
 static int refresh_audio(struct context *ctx)
 {
-    char data[512];
+    char data[2048];
     int volume, muted;
 
     if (audio_call(ctx, "status", NULL, data, sizeof(data)) != LE_ADAPTER_OK ||
@@ -531,10 +549,21 @@ static void refresh_tone_setting(struct context *ctx)
         ctx->mute_brightness = (unsigned int)value;
         ctx->indicated_mute = -1; /* Reapply changed brightness at this status tick. */
     }
+    if (json_get_bool(buffer, "knock_commands", &value) > 0)
+        ctx->knock_enabled = value ? 1 : 0;
+    value = 0;
+    (void)json_get_bool(buffer, "sound_events", &value);
+    ctx->smoke_enabled = value ? 1 : 0;
     (void)json_get_string(buffer, "button_action", ctx->action,
                           sizeof(ctx->action));
     (void)json_get_string(buffer, "button_action_long", ctx->action_long,
                           sizeof(ctx->action_long));
+    /* The sleep-sound action was removed; a configuration that still names
+       it gets the defaults back rather than a button that does nothing. */
+    if (!strcmp(ctx->action, "noise"))
+        strcpy(ctx->action, "sound");
+    if (!strcmp(ctx->action_long, "noise"))
+        strcpy(ctx->action_long, "same");
     /*
      * Re-read every tick like the rest, so curating the list in the UI takes
      * effect on the next press. The rotation index is deliberately not reset
@@ -686,39 +715,6 @@ static int voice_request_cancel(const struct context *ctx)
     return n == 6;
 }
 
-/*
- * Action "noise": the button is a sleep-sound switch. A press stops whatever
- * sleep sound is playing (audiod ramps it down), or starts white noise with no
- * timer, so it plays until the next press. The state is read from audiod at
- * each press rather than remembered here, so a sound started or stopped from
- * the web page is toggled correctly too.
- */
-#define ACTION_NOISE_START_ARGS \
-    "{\"source\":\"white\",\"bed\":\"none\",\"level\":40,\"minutes\":0}"
-
-static int action_noise_toggle(struct context *ctx)
-{
-    char data[1024];
-    int active;
-
-    if (audio_call(ctx, "status", NULL, data, sizeof(data)) != LE_ADAPTER_OK ||
-        json_get_bool(data, "noise_active", &active) < 1) {
-        le_log_warn("buttond: sleep sound state unavailable; action ignored");
-        return -1;
-    }
-    if (active) {
-        if (audio_call(ctx, "noise_stop", NULL, NULL, 0) != LE_ADAPTER_OK)
-            return -1;
-        le_log_info("buttond: action button stopped the sleep sound");
-        return 0;
-    }
-    if (audio_call(ctx, "noise_start", ACTION_NOISE_START_ARGS, NULL, 0) !=
-        LE_ADAPTER_OK)
-        return -1;
-    le_log_info("buttond: action button started white noise");
-    return 1;
-}
-
 #define CUE_LOW_HZ   660U
 #define CUE_HIGH_HZ  990U
 #define CUE_MUTE_HZ  440U
@@ -744,7 +740,7 @@ static void action_flourish(struct context *ctx)
     le_adapter_close(adapter);
 }
 
-enum { PAUSED_NONE, PAUSED_RADIO, PAUSED_NOISE };
+enum { PAUSED_NONE, PAUSED_RADIO, PAUSED_SENDSPIN };
 
 static int adapter_call_at(const char *sock, const char *cmd, const char *args,
                            char *out, size_t out_size)
@@ -798,38 +794,86 @@ static int action_listen(struct context *ctx)
     return 0;
 }
 
-/* A sleep-sound name from audiod, before it goes back into a request. */
-static int noise_name_valid(const char *name)
-{
-    size_t i;
-
-    if (!name[0])
-        return 0;
-    for (i = 0; name[i]; i++)
-        if (!((name[i] >= 'a' && name[i] <= 'z') ||
-              (name[i] >= '0' && name[i] <= '9') ||
-              name[i] == '-' || name[i] == '_'))
-            return 0;
-    return 1;
-}
-
 /*
  * Action "playpause" (#372): toggle what LibreEcho itself is playing.
  *
  * Internet radio pauses and resumes through radiod (the same control Home
- * Assistant's media player uses). A sleep sound has no pause, so it is
- * stopped and its source, bed and level are kept; the next press starts it
- * again without a timer. AirPlay and Bluetooth are driven from the phone --
- * LibreEcho is the speaker and cannot send them transport commands -- so with
- * only those playing, or nothing at all, the press is refused audibly.
+ * Assistant's media player uses). Music Assistant plays over Sendspin, whose
+ * server takes transport requests: the press pauses a playing queue and starts
+ * a stopped one. Bluetooth is driven from the phone -- LibreEcho is the speaker
+ * and cannot send it transport commands -- so with only that playing, or
+ * nothing at all, the press is refused audibly.
  *
  * Returns 1 when something was paused, 2 resumed, 0 when nothing could be
  * toggled, and -1 when a daemon refused.
  */
+/*
+ * Music Assistant plays to this speaker over Sendspin, and the Sendspin
+ * companion can ask the server to play, pause or skip the queue. *playing is
+ * whether the speaker's group is playing; control names one transport request
+ * ("play", "next", ...) and *offered whether the server supports it. Returns 0
+ * when no server is connected or the companion is not running.
+ */
+static int sendspin_status(struct context *ctx, int *playing,
+                           const char *control, int *offered)
+{
+    char data[1024], playback[16], quoted[20];
+    const char *controls, *end;
+    int connected = 0;
+
+    *playing = 0;
+    *offered = 0;
+    if (adapter_call_at(ctx->sendspin_sock, "status", NULL, data,
+                        sizeof(data)) != LE_ADAPTER_OK)
+        return 0;
+    if (json_get_top_level_bool(data, strlen(data), "connected", &connected) < 1 ||
+        !connected)
+        return 0;
+    *playing = json_get_string(data, "playback", playback, sizeof(playback)) > 0 &&
+               !strcmp(playback, "playing");
+    controls = strstr(data, "\"controls\":[");
+    end = controls ? strchr(controls, ']') : NULL;
+    snprintf(quoted, sizeof(quoted), "\"%s\"", control);
+    if (end) {
+        const char *hit = strstr(controls, quoted);
+        *offered = hit && hit < end;
+    }
+    return 1;
+}
+
+static int sendspin_transport(struct context *ctx, const char *action)
+{
+    char args[48];
+
+    snprintf(args, sizeof(args), "{\"action\":\"%s\"}", action);
+    return adapter_call_at(ctx->sendspin_sock, "transport", args, NULL, 0) ==
+           LE_ADAPTER_OK ? 0 : -1;
+}
+
+/*
+ * Actions "next" and "previous": skip in the Music Assistant queue. Returns 1
+ * when the request was sent, 0 when no server offers it, -1 when it failed.
+ */
+static int action_skip(struct context *ctx, const char *direction)
+{
+    int playing, offered;
+
+    if (!sendspin_status(ctx, &playing, direction, &offered) || !offered) {
+        le_log_info("buttond: %s: no Music Assistant queue to skip in",
+                    direction);
+        return 0;
+    }
+    if (sendspin_transport(ctx, direction) < 0)
+        return -1;
+    le_log_info("buttond: action button skipped to the %s track", direction);
+    return 1;
+}
+
 static int action_play_pause(struct context *ctx)
 {
-    char data[2048], source[32], bed[32];
-    int radio_known, playing = 0, paused = 0, noise = 0, level = 40;
+    char data[2048];
+    int radio_known, playing = 0, paused = 0;
+    int sendspin, sendspin_playing = 0, sendspin_play = 0;
 
     radio_known = adapter_call_at(ctx->radio_sock, "status", NULL, data,
                                   sizeof(data)) == LE_ADAPTER_OK;
@@ -845,40 +889,18 @@ static int action_play_pause(struct context *ctx)
         le_log_info("buttond: action button paused the radio");
         return 1;
     }
-    if (audio_call(ctx, "status", NULL, data, sizeof(data)) == LE_ADAPTER_OK &&
-        json_get_bool(data, "noise_active", &noise) > 0 && noise) {
-        if (json_get_string(data, "noise_source", source, sizeof(source)) < 1 ||
-            !noise_name_valid(source))
-            strcpy(source, "white");
-        if (json_get_string(data, "noise_bed", bed, sizeof(bed)) < 1 ||
-            !noise_name_valid(bed))
-            strcpy(bed, "none");
-        if (json_get_int(data, "noise_level", &level) < 1 || level < 1 ||
-            level > 100)
-            level = 40;
-        if (audio_call(ctx, "noise_stop", NULL, NULL, 0) != LE_ADAPTER_OK)
+    /* Music Assistant over Sendspin: the server pauses the whole queue. */
+    sendspin = sendspin_status(ctx, &sendspin_playing, "play", &sendspin_play);
+    if (sendspin && sendspin_playing) {
+        if (sendspin_transport(ctx, "toggle") < 0)
             return -1;
-        snprintf(ctx->resume_noise, sizeof(ctx->resume_noise),
-                 "{\"source\":\"%s\",\"bed\":\"%s\",\"level\":%d,"
-                 "\"minutes\":0}", source, bed, level);
-        ctx->paused_source = PAUSED_NOISE;
-        le_log_info("buttond: action button paused the sleep sound");
+        ctx->paused_source = PAUSED_SENDSPIN;
+        le_log_info("buttond: action button paused Music Assistant");
         return 1;
     }
-    /*
-     * Nothing is playing: resume what this button paused last. A sleep sound
-     * it stopped comes first, since a radio left paused by something else
-     * (Home Assistant) is not this press's to pick over it.
-     */
-    if (ctx->paused_source == PAUSED_NOISE && ctx->resume_noise[0]) {
-        if (audio_call(ctx, "noise_start", ctx->resume_noise, NULL, 0) !=
-            LE_ADAPTER_OK)
-            return -1;
-        ctx->paused_source = PAUSED_NONE;
-        le_log_info("buttond: action button resumed the sleep sound");
-        return 2;
-    }
-    if (paused) {
+    /* A paused radio comes before a Music Assistant queue this button did not
+       pause; the queue it did pause comes before the radio. */
+    if (paused && !(ctx->paused_source == PAUSED_SENDSPIN && sendspin_play)) {
         if (adapter_call_at(ctx->radio_sock, "resume", NULL, NULL, 0) !=
             LE_ADAPTER_OK)
             return -1;
@@ -886,9 +908,16 @@ static int action_play_pause(struct context *ctx)
         le_log_info("buttond: action button resumed the radio");
         return 2;
     }
+    if (sendspin && sendspin_play) {
+        if (sendspin_transport(ctx, "play") < 0)
+            return -1;
+        ctx->paused_source = PAUSED_NONE;
+        le_log_info("buttond: action button started Music Assistant");
+        return 2;
+    }
     ctx->paused_source = PAUSED_NONE;
     le_log_info("buttond: play/pause: nothing LibreEcho can pause or resume "
-                "(AirPlay and Bluetooth are controlled from the phone)");
+                "(Bluetooth is controlled from the phone)");
     return 0;
 }
 
@@ -915,11 +944,6 @@ static void run_action(struct context *ctx, const char *action,
         le_log_info("buttond: action button cancelled the voice request");
         return;
     }
-    if (!strcmp(action, "noise")) {
-        (void)action_noise_toggle(ctx);
-        action_flourish(ctx);
-        return;
-    }
     if (!strcmp(action, "listen")) {
         /* On success waked draws the listening ring; a flourish over it
            would read as something else. */
@@ -928,6 +952,13 @@ static void run_action(struct context *ctx, const char *action,
     }
     if (!strcmp(action, "playpause")) {
         if (action_play_pause(ctx) > 0)
+            action_flourish(ctx);
+        else
+            action_refused(ctx);
+        return;
+    }
+    if (!strcmp(action, "next") || !strcmp(action, "previous")) {
+        if (action_skip(ctx, action) > 0)
             action_flourish(ctx);
         else
             action_refused(ctx);
@@ -952,6 +983,252 @@ static void run_action(struct context *ctx, const char *action,
     }
     play_sample(ctx, sound);
     action_flourish(ctx);
+}
+
+/* ------------------------------ knock commands ------------------------------ */
+
+#define KNOCK_RETRY_MS 2000
+
+/* Sends one "<kind> <type>" datagram to esphomed's button event socket. */
+static void publish_event(struct context *ctx, const char *kind, const char *type)
+{
+    char message[48];
+    struct sockaddr_un address;
+    size_t path_len;
+    int n;
+    int fd;
+
+    if (!ctx->event_sock || !ctx->event_sock[0])
+        return;
+    n = snprintf(message, sizeof(message), "%s %s", kind, type);
+    path_len = strlen(ctx->event_sock);
+    if (n < 0 || (size_t)n >= sizeof(message) ||
+        path_len >= sizeof(address.sun_path))
+        return;
+    fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    memcpy(address.sun_path, ctx->event_sock, path_len + 1);
+    (void)sendto(fd, message, (size_t)n, MSG_DONTWAIT,
+                 (struct sockaddr *)&address,
+                 (socklen_t)(offsetof(struct sockaddr_un, sun_path) + path_len + 1));
+    close(fd);
+}
+
+/* Reports a knock to esphomed as "knock <type>". */
+static void publish_knock(struct context *ctx, unsigned int knocks)
+{
+    publish_event(ctx, "knock", knocks >= 3U ? "triple_knock" : "double_knock");
+}
+
+/* Silences every ringing timer and alarm, local or Home Assistant's. */
+static int knock_dismiss_ringing(struct context *ctx)
+{
+    char data[128];
+    int dismissed = 0;
+
+    if (adapter_call_at(ctx->timer_sock, "dismiss_all", "{}", data,
+                        sizeof(data)) != LE_ADAPTER_OK ||
+        json_get_int(data, "dismissed", &dismissed) < 1)
+        return 0;
+    return dismissed > 0;
+}
+
+/*
+ * A double knock does the most useful thing for the moment: silence a ringing
+ * timer or alarm, else end the voice reply that is playing, else play/pause
+ * like the Action button. Nothing to do is silent -- a refused tone for what
+ * may have been a stray thump would be worse than nothing. Three or more
+ * knocks only go to Home Assistant, for automations. Every knock is reported
+ * there whatever it did locally.
+ */
+static void knock_event(struct context *ctx, unsigned int knocks)
+{
+    le_log_info("buttond: %u knocks", knocks);
+    publish_knock(ctx, knocks);
+    if (knocks != 2U)
+        return;
+    if (knock_dismiss_ringing(ctx)) {
+        le_log_info("buttond: knock silenced a ringing timer or alarm");
+        action_flourish(ctx);
+        return;
+    }
+    if (voice_request_cancel(ctx)) {
+        le_log_info("buttond: knock cancelled the voice request");
+        return;
+    }
+    if (action_play_pause(ctx) > 0)
+        action_flourish(ctx);
+}
+
+static void knock_close(struct context *ctx)
+{
+    if (ctx->knock_fd >= 0)
+        close(ctx->knock_fd);
+    ctx->knock_fd = -1;
+    ctx->knock_ready = 0;
+    ctx->knock_rx_n = 0;
+}
+
+/*
+ * Keeps waked's detector and the subscription in step with the setting.
+ * set_knock is sent on every (re)subscribe, so a waked restart -- which
+ * forgets it -- is followed within KNOCK_RETRY_MS. Turning the setting off
+ * closes the subscription and switches the detector off.
+ */
+/* Tells waked which of its detectors buttond wants; 0 when both calls landed. */
+static int detectors_sync(struct context *ctx)
+{
+    int ok = 1;
+
+    if (ctx->knock_sent != ctx->knock_enabled) {
+        if (adapter_call_at(ctx->wake_sock, "set_knock",
+                            ctx->knock_enabled ? "{\"enabled\":true}"
+                                               : "{\"enabled\":false}",
+                            NULL, 0) == LE_ADAPTER_OK)
+            ctx->knock_sent = ctx->knock_enabled;
+        else
+            ok = 0;
+    }
+    if (ctx->smoke_sent != ctx->smoke_enabled) {
+        if (adapter_call_at(ctx->wake_sock, "set_smoke_alarm",
+                            ctx->smoke_enabled ? "{\"enabled\":true}"
+                                               : "{\"enabled\":false}",
+                            NULL, 0) == LE_ADAPTER_OK)
+            ctx->smoke_sent = ctx->smoke_enabled;
+        else
+            ok = 0;
+    }
+    return ok ? 0 : -1;
+}
+
+static void knock_maintain(struct context *ctx, long long now_ms)
+{
+    struct sockaddr_un address;
+    static const char request[] =
+        "{\"v\":1,\"id\":1,\"cmd\":\"subscribe\",\"args\":{}}\n";
+    size_t length;
+    int fd;
+
+    if (!ctx->knock_enabled && !ctx->smoke_enabled) {
+        if (ctx->knock_fd >= 0) {
+            knock_close(ctx);
+            (void)detectors_sync(ctx);
+            le_log_info("buttond: waked detectors off");
+        }
+        return;
+    }
+    if (ctx->knock_fd >= 0) {
+        /* A setting changed while subscribed: tell waked at once. */
+        if ((ctx->knock_sent != ctx->knock_enabled ||
+             ctx->smoke_sent != ctx->smoke_enabled) &&
+            now_ms >= ctx->knock_retry_ms) {
+            ctx->knock_retry_ms = now_ms + KNOCK_RETRY_MS;
+            (void)detectors_sync(ctx);
+        }
+        return;
+    }
+    if (now_ms < ctx->knock_retry_ms)
+        return;
+    ctx->knock_retry_ms = now_ms + KNOCK_RETRY_MS;
+    length = ctx->wake_sock ? strlen(ctx->wake_sock) : 0;
+    if (!length || length >= sizeof(address.sun_path))
+        return;
+    /* A (re)subscribe follows a waked start or restart, which has both
+       detectors off; switch on only what the settings ask for. */
+    ctx->knock_sent = ctx->smoke_sent = 0;
+    if (detectors_sync(ctx))
+        return;
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    memcpy(address.sun_path, ctx->wake_sock, length + 1);
+    if (connect(fd, (struct sockaddr *)&address, sizeof(address)) < 0 ||
+        send(fd, request, sizeof(request) - 1, MSG_NOSIGNAL) !=
+            (ssize_t)(sizeof(request) - 1) ||
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK) < 0) {
+        close(fd);
+        return;
+    }
+    ctx->knock_fd = fd;
+    ctx->knock_ready = 0;
+    ctx->knock_rx_n = 0;
+    le_log_info("buttond: waked detectors on (knock %s, smoke alarm %s)",
+                ctx->knock_enabled ? "on" : "off",
+                ctx->smoke_enabled ? "on" : "off");
+}
+
+/* One line from waked: the subscribe reply, then events. */
+static void knock_line(struct context *ctx, const char *line)
+{
+    char event[32];
+    unsigned int knocks = 0;
+    int ok = 0;
+
+    if (!ctx->knock_ready) {
+        if (json_get_bool(line, "ok", &ok) < 1 || !ok) {
+            le_log_warn("buttond: waked refused the knock subscription");
+            knock_close(ctx);
+            return;
+        }
+        ctx->knock_ready = 1;
+        return;
+    }
+    if (json_get_string(line, "event", event, sizeof(event)) < 1)
+        return;
+    if (!strcmp(event, "smoke_alarm_detected")) {
+        /* The DSP T3 detector feeds the same sound event entity as soundd's
+           classifier; esphomed reports one smoke_alarm per cooldown. */
+        if (ctx->smoke_enabled) {
+            le_log_info("buttond: smoke alarm pattern heard");
+            publish_event(ctx, "sound", "smoke_alarm");
+        }
+        return;
+    }
+    if (!ctx->knock_enabled || strcmp(event, "knock_detected") ||
+        json_get_uint(line, "knocks", &knocks) < 1 || knocks < 2U)
+        return;
+    knock_event(ctx, knocks);
+}
+
+static void knock_read(struct context *ctx)
+{
+    for (;;) {
+        char *end;
+        ssize_t n;
+
+        if (ctx->knock_fd < 0)
+            return;
+        n = recv(ctx->knock_fd, ctx->knock_rx + ctx->knock_rx_n,
+                 sizeof(ctx->knock_rx) - 1 - ctx->knock_rx_n, MSG_DONTWAIT);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+            return;
+        if (n <= 0) {
+            le_log_warn("buttond: waked closed the knock subscription");
+            knock_close(ctx);
+            return;
+        }
+        ctx->knock_rx_n += (size_t)n;
+        ctx->knock_rx[ctx->knock_rx_n] = '\0';
+        while ((end = strchr(ctx->knock_rx, '\n')) != NULL) {
+            size_t used = (size_t)(end - ctx->knock_rx) + 1U;
+
+            *end = '\0';
+            knock_line(ctx, ctx->knock_rx);
+            if (ctx->knock_fd < 0)
+                return;
+            memmove(ctx->knock_rx, ctx->knock_rx + used,
+                    ctx->knock_rx_n - used + 1U);
+            ctx->knock_rx_n -= used;
+        }
+        /* A line longer than the buffer is no event of ours; start over. */
+        if (ctx->knock_rx_n == sizeof(ctx->knock_rx) - 1U)
+            ctx->knock_rx_n = 0;
+    }
 }
 
 static int action_long_configured(const struct context *ctx)
@@ -1526,9 +1803,16 @@ int main(int argc, char **argv)
     ctx.wake_sock = getenv("LE_WAKE_SOCK");
     if (!ctx.wake_sock || !ctx.wake_sock[0])
         ctx.wake_sock = LE_ADAPTER_WAKEWORD_SOCK;
+    ctx.timer_sock = getenv("LE_TIMER_SOCK");
+    if (!ctx.timer_sock || !ctx.timer_sock[0])
+        ctx.timer_sock = TIMER_SOCK_PATH;
+    ctx.knock_fd = -1;
     ctx.radio_sock = getenv("LE_RADIO_SOCK");
     if (!ctx.radio_sock || !ctx.radio_sock[0])
         ctx.radio_sock = LE_ADAPTER_RADIO_SOCK;
+    ctx.sendspin_sock = getenv("LE_SENDSPIN_SOCK");
+    if (!ctx.sendspin_sock || !ctx.sendspin_sock[0])
+        ctx.sendspin_sock = LE_SENDSPIN_CONTROL_SOCK;
     ctx.event_sock = getenv("LE_BUTTON_EVENT_SOCK");
     if (!ctx.event_sock || !ctx.event_sock[0])
         ctx.event_sock = LE_ADAPTER_BUTTON_EVENT_SOCK;
@@ -1575,7 +1859,8 @@ int main(int argc, char **argv)
     (void)sync_privacy_state(&ctx);
 
     while (!stop_requested) {
-        struct pollfd fds[MAX_DEVICES];
+        struct pollfd fds[MAX_DEVICES + 1];
+        size_t knock_slot;
         int timeout = -1;
         int ready;
 
@@ -1584,6 +1869,11 @@ int main(int argc, char **argv)
             fds[i].events = POLLIN;
             fds[i].revents = 0;
         }
+        knock_maintain(&ctx, monotonic_ms());
+        knock_slot = ctx.device_count;
+        fds[knock_slot].fd = ctx.knock_fd;
+        fds[knock_slot].events = POLLIN;
+        fds[knock_slot].revents = 0;
         timeout = (int)buttond_poll_timeout_ms(monotonic_ms(), next_status_ms,
                                                next_rescan_ms,
                                                ctx.next_repeat_ms,
@@ -1592,7 +1882,12 @@ int main(int argc, char **argv)
         /* Observe a deferred kernel toggle promptly, not at the 5s heartbeat. */
         if (timeout < 0 || timeout > PRIVACY_POLL_MS)
             timeout = PRIVACY_POLL_MS;
-        ready = poll(fds, (nfds_t)ctx.device_count, timeout);
+        /* Bounded so a knock subscription is retried while nothing else
+           happens. */
+        if ((ctx.knock_enabled || ctx.smoke_enabled) && ctx.knock_fd < 0 &&
+            (timeout < 0 || timeout > KNOCK_RETRY_MS))
+            timeout = KNOCK_RETRY_MS;
+        ready = poll(fds, (nfds_t)ctx.device_count + 1U, timeout);
         if (ready < 0) {
             if (errno == EINTR)
                 continue;
@@ -1600,6 +1895,8 @@ int main(int argc, char **argv)
             break;
         }
         (void)sync_privacy_state(&ctx);
+        if (fds[knock_slot].revents)
+            knock_read(&ctx);
         action_long_poll(&ctx, monotonic_ms());
         publish_pending_gestures(&ctx);
         if (monotonic_ms() >= next_status_ms) {
@@ -1662,6 +1959,11 @@ int main(int argc, char **argv)
 
     for (i = 0; i < ctx.device_count; i++)
         close(ctx.devices[i].fd);
+    if (ctx.knock_fd >= 0) {
+        knock_close(&ctx);
+        ctx.knock_enabled = ctx.smoke_enabled = 0;
+        (void)detectors_sync(&ctx);
+    }
     le_log_info("buttond: stopped");
     return 0;
 }

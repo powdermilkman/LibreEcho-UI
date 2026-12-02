@@ -1,10 +1,8 @@
-"""Device pairing and signed peer proofs (#450) through two real HTTP daemons.
+"""Device pairing (#450) through two real HTTP daemons.
 
-Two libreecho-web instances (mock backend) run on loopback. A stand-in
-legacy-unicast mDNS responder lists both, plus a forger that answers the
-proof request with a bad signature, a relay that forwards the proof request
-to the real second device, and a device of another house. The device list on
-the first daemon marks only the genuinely paired device as "paired".
+Pairing only manages the house key (peer.key) that the nearest-device wake
+arbitration signs its claims with: create, show, join, survive a restart and
+unpair. Two libreecho-web instances (mock backend) run on loopback.
 """
 import http.server
 import json
@@ -71,43 +69,6 @@ class Responder(threading.Thread):
                 return
             for packet in self.answers(data):
                 self.sock.sendto(packet, peer)
-
-
-class FakePeer(threading.Thread):
-    """A machine on the LAN that answers /api/v1/peer/proof itself."""
-    def __init__(self, handler):
-        super().__init__(daemon=True)
-        outer = self
-
-        class Handler(http.server.BaseHTTPRequestHandler):
-            def do_GET(self):
-                status, body = handler(self.path, self.headers.get('Host', ''))
-                data = body.encode()
-                self.send_response(status)
-                self.send_header('Content-Type', 'application/json')
-                self.send_header('Content-Length', str(len(data)))
-                self.send_header('Connection', 'close')
-                self.end_headers()
-                self.wfile.write(data)
-                outer.hits += 1
-
-            def log_message(self, *args):
-                pass
-
-        self.hits = 0
-        self.server = http.server.HTTPServer(('127.0.0.1', 0), Handler)
-        self.server.timeout = 0.2
-        self.port = self.server.server_address[1]
-        self.running = True
-
-    def run(self):
-        while self.running:
-            self.server.handle_request()
-
-    def stop(self):
-        self.running = False
-        self.join(timeout=2)
-        self.server.server_close()
 
 
 class Daemon:
@@ -190,17 +151,9 @@ class PeerPairing(unittest.TestCase):
         self.responder.join(timeout=2)
         self.responder.sock.close()
 
-    def fake(self, handler):
-        peer = FakePeer(handler)
-        peer.start()
-        self.addCleanup(peer.stop)
-        return peer
-
     def test_pairing_api(self):
         a = Daemon(self, 'a', self.responder.port)
         self.assertEqual(a.ok('GET', '/api/v1/network/pairing'), {'supported': True, 'paired': False, 'key_id': ''})
-        status, body = a.request('GET', f'/api/v1/peer/proof?nonce={NONCE}', host=f'127.0.0.1:{a.port}')
-        self.assertEqual((status, body['error']['code']), (409, 'not_paired'))
         status, body = a.request('POST', '/api/v1/network/pairing', {'action': 'show'})
         self.assertEqual(status, 409, body)
         # Changing requests need the CSRF token like every other mutation.
@@ -215,8 +168,6 @@ class PeerPairing(unittest.TestCase):
         self.assertFalse(a.key.exists())
         status, body = a.request('PUT', '/api/v1/network/pairing', {'action': 'create'})
         self.assertEqual(status, 405, body)
-        status, body = a.request('DELETE', f'/api/v1/peer/proof?nonce={NONCE}')
-        self.assertEqual(status, 405, body)
 
         created = a.ok('POST', '/api/v1/network/pairing', {'action': 'create'})
         self.assertTrue(created['paired'])
@@ -228,33 +179,11 @@ class PeerPairing(unittest.TestCase):
         # The key is not in the saved configuration or any GET answer.
         self.assertNotIn(created['code'].replace('-', '')[:16], self.config_text(a))
         self.assertEqual(a.ok('GET', '/api/v1/network/pairing'), {'supported': True, 'paired': True, 'key_id': created['key_id']})
-        self.assertNotIn('code', a.ok('GET', '/api/v1/network/peers'))
         self.assertEqual(a.ok('POST', '/api/v1/network/pairing', {'action': 'show'})['code'], created['code'])
         status, body = a.request('POST', '/api/v1/network/pairing', {'action': 'create'})
         self.assertEqual(status, 409, body)
         status, body = a.request('POST', '/api/v1/network/pairing', {'action': 'join', 'code': OTHER_HOUSE})
         self.assertEqual(status, 409, body)
-
-        # The proof endpoint: needs a well-formed nonce, the device's own
-        # address and port, and GET.
-        status, body = a.request('GET', '/api/v1/peer/proof?nonce=abc', host=f'127.0.0.1:{a.port}')
-        self.assertEqual(status, 400, body)
-        status, body = a.request('GET', f'/api/v1/peer/proof?nonce={NONCE.upper()}', host=f'127.0.0.1:{a.port}')
-        self.assertEqual(status, 400, body)
-        status, body = a.request('GET', f'/api/v1/peer/proof?nonce={NONCE}', host=f'127.0.0.1:{a.port + 1}')
-        self.assertEqual(status, 400, body)
-        status, body = a.request('GET', f'/api/v1/peer/proof?nonce={NONCE}', host=f'192.0.2.77:{a.port}')
-        self.assertEqual(status, 400, body)
-        status, body = a.request('GET', f'/api/v1/peer/proof?nonce={NONCE}', host='attacker.example')
-        self.assertEqual(status, 400, body)
-        status, body = a.request('POST', f'/api/v1/peer/proof?nonce={NONCE}', {}, csrf=False)
-        self.assertEqual(status, 403, body)
-        status, body = a.request('GET', f'/api/v1/peer/proof?nonce={NONCE}', host=f'127.0.0.1:{a.port}')
-        self.assertEqual(status, 200, body)
-        proof = body['data']
-        self.assertEqual((proof['key_id'], proof['type'], proof['nonce'], proof['host']),
-                         (created['key_id'], 'peer-proof', NONCE, f'127.0.0.1:{a.port}'))
-        self.assertRegex(proof['mac'], r'^[0-9a-f]{64}$')
 
         # The key survives a restart, and DELETE unpairs and removes it.
         a.restart()
@@ -266,78 +195,12 @@ class PeerPairing(unittest.TestCase):
         self.assertNotIn('code', body['data'])
         self.assertEqual(a.ok('DELETE', '/api/v1/network/pairing'), {'supported': True, 'paired': False, 'key_id': ''})
         self.assertFalse(a.key.exists())
+        # The signed proof that let other devices list this one is removed.
         status, body = a.request('GET', f'/api/v1/peer/proof?nonce={NONCE}', host=f'127.0.0.1:{a.port}')
-        self.assertEqual(status, 409, body)
+        self.assertEqual(status, 404, body)
 
     def config_text(self, daemon):
         return daemon.config.read_text() if daemon.config.exists() else ''
-
-    def test_device_list_marks_only_paired_devices(self):
-        a = Daemon(self, 'a', self.responder.port)
-        b = Daemon(self, 'b', self.responder.port)
-        stranger = Daemon(self, 'stranger', self.responder.port)
-        unpaired = Daemon(self, 'unpaired', self.responder.port)
-
-        def forge(path, host):
-            nonce = path.split('nonce=', 1)[-1]
-            return 200, json.dumps({'ok': True, 'data': {
-                'key_id': self.key_id, 'type': 'peer-proof', 'ts': int(time.time()), 'nonce': nonce,
-                'name': 'forger', 'room': '', 'version': '0.14.6', 'host': host, 'mac': 'ab' * 32}, 'error': None})
-        forger = self.fake(forge)
-
-        def relay(path, host):
-            # Forwards to the real paired device; it refuses a foreign Host,
-            # and a rewritten Host is caught by the asking device.
-            req = urllib.request.Request(f'http://127.0.0.1:{b.port}{path}', headers={'Host': host})
-            try:
-                with urllib.request.urlopen(req, timeout=2) as response:
-                    first = response.read().decode()
-            except urllib.error.HTTPError as error:
-                first = error.read().decode()
-            self.relay_first = first
-            req = urllib.request.Request(f'http://127.0.0.1:{b.port}{path}', headers={'Host': f'127.0.0.1:{b.port}'})
-            try:
-                with urllib.request.urlopen(req, timeout=2) as response:
-                    return 200, response.read().decode()
-            except urllib.error.HTTPError as error:
-                with error:
-                    return error.code, error.read().decode()
-        relayer = self.fake(relay)
-        silent_port = free_port()
-
-        self.responder.devices = [('libreecho-dev', a.port), ('kitchen', b.port), ('forger', forger.port),
-                                  ('relay', relayer.port), ('neighbour', stranger.port), ('new-echo', unpaired.port),
-                                  ('gone', silent_port)]
-        # Before pairing nothing is checked or sent.
-        data = a.ok('GET', '/api/v1/network/peers')
-        self.assertFalse(data['paired'])
-        self.assertEqual({d['trust'] for d in data['devices']}, {'off'}, data)
-        self.assertEqual((forger.hits, relayer.hits), (0, 0))
-
-        code = a.ok('POST', '/api/v1/network/pairing', {'action': 'create'})['code']
-        self.key_id = a.ok('GET', '/api/v1/network/pairing')['key_id']
-        b.ok('POST', '/api/v1/network/pairing', {'action': 'join', 'code': code})
-        stranger.ok('POST', '/api/v1/network/pairing', {'action': 'join', 'code': OTHER_HOUSE})
-        time.sleep(3.1)  # past the device-list cache
-        started = time.monotonic()
-        data = a.ok('GET', '/api/v1/network/peers')
-        elapsed = time.monotonic() - started
-        self.assertTrue(data['paired'])
-        self.assertEqual(data['key_id'], self.key_id)
-        trust = {d['name']: d['trust'] for d in data['devices']}
-        self.assertEqual(trust, {'libreecho-dev': 'self', 'kitchen': 'paired', 'forger': 'failed', 'relay': 'failed',
-                                 'neighbour': 'unpaired', 'new-echo': 'unpaired', 'gone': 'failed'})
-        self.assertGreaterEqual(forger.hits, 1)
-        self.assertGreaterEqual(relayer.hits, 1)
-        self.assertIn('own address', self.relay_first)
-        # Browse (1 s) plus the bounded parallel check (0.8 s).
-        self.assertLess(elapsed, 3.5)
-
-        # Unpairing the other device turns it to unpaired.
-        b.ok('DELETE', '/api/v1/network/pairing')
-        time.sleep(3.1)
-        trust = {d['name']: d['trust'] for d in a.ok('GET', '/api/v1/network/peers')['devices']}
-        self.assertEqual(trust['kitchen'], 'unpaired')
 
 
 if __name__ == '__main__':

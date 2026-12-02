@@ -69,6 +69,14 @@ int le_peer_key_from_secret(struct le_peer_key *key, const unsigned char secret[
 int le_peer_key_generate(struct le_peer_key *key);
 /* Accepts 64 hex digits in either case, with any '-' or ' ' between them. */
 int le_peer_key_from_code(struct le_peer_key *key, const char *code);
+/* A key from a phrase: 8 to 64 printable ASCII characters, no space at
+ * either end. The key is HMAC-SHA256("LibreEcho house code v1", phrase), so
+ * every device given the same phrase holds the same key. Wake arbitration
+ * uses it with a fixed, public phrase (see wake_arbiter.h). Returns -1 for a
+ * phrase outside that. */
+#define LE_HOUSE_CODE_MIN 8
+#define LE_HOUSE_CODE_MAX 64
+int le_peer_key_from_phrase(struct le_peer_key *key, const char *phrase);
 /* out needs LE_PEER_CODE_LEN + 1 bytes. */
 int le_peer_key_code(const struct le_peer_key *key, char *out, size_t capacity);
 void le_peer_key_clear(struct le_peer_key *key);

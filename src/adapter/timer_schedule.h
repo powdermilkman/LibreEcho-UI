@@ -96,6 +96,9 @@ struct le_timer {
     /* Set when a snooze moved the due instant. A snooze is five minutes from
        a moment, not a wall-clock time, so it must survive a zone change. */
     int snoozed;
+    /* Countdowns: the length asked for, for the ring's countdown arc. Not
+       persisted; a countdown restored after a restart has 0 here. */
+    long long duration_ms;
     char label[LE_TIMER_LABEL_MAX];
 };
 

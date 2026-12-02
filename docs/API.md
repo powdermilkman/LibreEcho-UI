@@ -155,8 +155,7 @@ completion page uses the device's HTTP port `8080` for both the primary `<ip>`
 LAN link and the separate `<hostname>.local` mDNS alternative. It must not copy
 a host-side ADB forwarding port or reverse-proxy port from the setup page's
 visible origin into normal user-facing device links. The `.local` name depends
-on AirPlay 2/Avahi and client mDNS support, so the IP link remains available
-when that service is disabled or unavailable.
+on client mDNS support, so the IP link remains available.
 
 #### POST /api/v1/setup/vendor-import-force-next-boot
 
@@ -263,8 +262,8 @@ Returns device information.
       },
       "streaming": {
         "decoders": [],
-        "available": ["airplay2", "bluetooth-a2dp"],
-        "note": "no compressed-audio decoder on this image; AirPlay 2 and Bluetooth A2DP provide streaming playback"
+        "available": ["sendspin", "bluetooth-a2dp"],
+        "note": "no compressed-audio decoder on this image; Sendspin and Bluetooth A2DP provide streaming playback"
       }
     }
   },
@@ -280,7 +279,7 @@ clients must render what is present rather than assume a field exists.
 `streaming.decoders` being empty is the meaningful case today — the device has
 no compressed-audio decoder, so it cannot play a stream URL itself.
 `streaming.available` lists how audio does reach it: already decoded, over
-AirPlay 2 and Bluetooth A2DP.
+Sendspin and Bluetooth A2DP.
 
 On supported devices, the first-boot hostname is platform-defined and can be
 changed by the user. A selected hostname is stored in
@@ -313,35 +312,13 @@ is at most 48 bytes of UTF-8 on one line, without quotes or backslashes; other
 input returns `400` and changes nothing. It is stored in `web-config.json`, so it
 works whatever the assistant mode. The local assistant tells the model "The
 device is in the Kitchen." on each turn, and in Home Assistant mode it is sent as
-the ESPHome `suggested_area` when Home Assistant adds the device. It is included
+the ESPHome `suggested_area` when Home Assistant adds the device. Home Assistant
+can also read and change it through the ESPHome **Room** text entity, which
+writes the same field; this API reads the saved value, so the newest change
+from either side is the one shown and kept. It is included
 in configuration export and restored by import.
 
 **Response:** device information (same as GET).
-
-#### GET /api/v1/news
-#### PUT /api/v1/news
-#### POST /api/v1/news/refresh
-
-LibreEcho News (#121): a short curated list of releases, progress,
-announcements and security notes. It is **off by default** because it contacts
-the network on its own. When on, the device fetches the public `news-v1.json`
-from `https://dl.libreecho.org/news/news-v1.json`, then the GitHub release asset
-`news-feed/news-v1.json`, only when a client asks for news: at most every 12
-hours, an hour after a failure, and no sooner than 5 minutes for a manual
-refresh. The request carries no cookies, query string or device identifiers. A
-document is accepted only if it is at most 32 KiB, `schema` is
-`libreecho-news-v1`, it has at most 20 items with unique `[a-z0-9._-]` ids,
-`YYYY-MM-DD` dates, plain-text titles and summaries, and `https://` links on
-`github.com`, `libreecho.org` or `dl.libreecho.org`; otherwise the last good copy
-is kept. Items of an unknown type are skipped.
-
-GET returns `{enabled, supported, state, last_success_epoch, last_attempt_epoch,
-last_error, items:[{id,type,date,title,summary,url,severity?}]}`, newest first,
-where `state` is `disabled`, `fresh`, `stale`, `refreshing`, `never` or
-`unsupported`. It never waits for the network: if a refresh is due it starts one
-in the background and reports `refreshing`. PUT `{"enabled": bool}` turns news
-on or off (off deletes the cached copy). POST `/news/refresh` returns `202`,
-`429` within 5 minutes of the last attempt, `409` while news is off.
 
 ### Audio
 
@@ -351,17 +328,6 @@ Returns the unit's unified playback state. `state` is one of `idle`, `playing`,
 `system`, `announcing`, or `alarm`; priority buses can overlap. `source`
 identifies the active integration when known. Track metadata is nullable
 because not every sender or future integration supplies it.
-
-When audiod reports an active sleep generator and playback has no named
-integration or real media metadata, `source` is `noise` and `metadata.title`
-is `White Noise`, `Pink Noise`, `Brown Noise`, or `Heartbeat`, taken from the
-active `noise.source` (`noise.colour` for legacy daemons). These are generator
-labels, not sender track metadata. Stopped/expired generators and unavailable
-or unknown noise state do not supply labels. Radio and named integrations,
-real media metadata, and priority audio retain their existing presentation.
-The label is rebuilt from live state on every request, including colour/source
-changes; no noise title is cached. Sleep audio still uses the Audio page's Stop
-control, not `/playback/transport`; all transport flags are false for noise.
 
 ```json
 {
@@ -503,6 +469,8 @@ render the existing unsupported state without logging an HTTP error.
     "volume_leveling": false,
     "reply_volume": 50,
     "reply_volume_custom": false,
+    "duck_percent": 25,
+    "duck_percent_custom": false,
     "eq": { "preset": "flat", "bass": 0, "low_mid": 0, "high_mid": 0, "treble": 0 },
     "boost_db": 0,
     "microphone_mix": "beamformer",
@@ -532,12 +500,17 @@ Update audio settings.
   "tts_voice": "southern-female",
   "volume_leveling": true,
   "reply_volume": 35,
+  "duck_percent": 5,
   "eq": { "preset": "vocal" },
   "boost_db": 3
 }
 ```
 
-All fields are optional. `microphone_mix` chooses how the four speech
+All fields are optional. `volume` is kept across reboots however it was
+set (this API, the buttons, Home Assistant or Music Assistant): audiod saves
+the level about five seconds after it stops changing. `0` is not saved, so a
+device silenced before a reboot comes back at its last audible level.
+`microphone_mix` chooses how the four speech
 microphones become the mono voice stream: `beamformer` (the default; fixed
 beams, following the strongest talker), `average` (the mean of the four
 speech microphones) or `single` (the lowest-numbered speech microphone). It
@@ -574,6 +547,26 @@ before anything changes. Home Assistant sees the same level as the `Reply
 volume` number entity (config category, 0–100 %); setting it there sets a
 separate level. The audible effect needs a LibreEcho-Platform audio engine
 that reads `reply.volume` (0.14.6 and later); older engines ignore it.
+
+`duck_percent` (integer `0`–`100`) is the residual media level while music and
+other media are ducked under higher-priority audio — voice turns,
+announcements and chimes. `0` mutes media completely while ducked. It is
+persisted by audiod and published for the audio engine as
+`/run/libreecho-audio/duck.volume` (a plain percent, like `reply.volume`).
+`"duck_percent_custom": false` returns ducking to the engine's compiled
+default (about 25 percent; the runtime file is then absent). Alarms always
+mute media fully regardless of this setting. GET reports `duck_percent`
+(the level in effect, equal to the engine default while following) and
+`duck_percent_custom`. An out-of-range or non-integer `duck_percent`, a
+non-boolean `duck_percent_custom`, or `duck_percent_custom: true` without
+`duck_percent` is rejected with `400` before anything changes. A Home
+Assistant voice turn keeps media ducked from
+the wake word until the reply has played: esphomed keeps
+`/run/libreecho-audio/duck.hold` fresh for the turn and the engine ducks
+while it is (a hold older than 3 s is ignored), at the custom level or, with
+`duck_percent_custom: false`, at its compiled one. The audible effect needs a LibreEcho-Platform
+audio engine that reads `duck.volume` and `duck.hold` (0.14.7 and later);
+older engines keep their compiled duck level.
 
 `eq` is the owner's four-band equaliser: `bass` (low shelf), `low_mid`
 (peaking, 400 Hz), `high_mid` (peaking, 2.5 kHz) and `treble` (high shelf),
@@ -612,6 +605,70 @@ audible effect needs a LibreEcho-Platform audio engine that reads the schema 2
 `tone.conf` and re-reads both files while playing.
 
 **Response:** Updated audio state (same as GET).
+
+#### GET /api/v1/audio/room
+
+Room equaliser: up to eight peaking filters measured for the room the Echo
+stands in, normally by the room tuning page (`/room-eq.html`, served over
+HTTPS so a phone may use its microphone). `src/room_eq.h` holds the limits.
+
+```json
+{
+  "ok": true,
+  "data": {
+    "enabled": true,
+    "active": true,
+    "filters": [{"frequency": 52.6, "q": 4.66, "gain_db": -7.8}],
+    "max_filters": 8,
+    "sweep": {"playing": false, "start_hz": 20, "end_hz": 16000, "sweep_ms": 3000,
+              "gap_ms": 700, "lead_ms": 1000, "fade_ms": 20, "level_dbfs": -12,
+              "sample_rate": 48000, "repeats_default": 10, "repeats_max": 16},
+    "ident": {"tones": 8, "slots_max": 8, "low_hz": 1000, "span_hz": 3000,
+              "tone_ms": 1500, "fade_ms": 50, "level_dbfs": -18}
+  },
+  "error": null
+}
+```
+
+`active` is `enabled` with at least one filter: only then does audiod publish
+`/run/libreecho-audio/room.conf` for the audio engine (schema 1, see
+LibreEcho-Platform `speaker_room.h`), which runs the filters right after the
+owner equaliser and before the speaker protection. `sweep` is the exact
+calibration signal, so a page can regenerate it and deconvolve its recording.
+
+#### PUT /api/v1/audio/room
+
+Accepts `enabled` (boolean) and/or `filters` (array of at most 8 objects with
+exactly `frequency` 20–20000 Hz, `q` 0.3–16 and `gain_db` −15 to +6), nothing
+else. Values are rounded to 0.1 Hz, 0.01 and 0.1 dB. `filters` replaces the
+whole list (`[]` clears it); `enabled` alone keeps the measured filters, so the
+owner can compare on and off. Anything out of range, a duplicate or unknown
+member, or a non-number is rejected with `400` before anything changes. audiod
+persists the choice in `/data/libreecho/config/room-eq`.
+
+**Response:** The room equaliser state (same as GET).
+
+#### POST /api/v1/audio/room/sweep · DELETE /api/v1/audio/room/sweep
+
+POST plays the calibration sweep on the system audio bus: `lead_ms` of silence,
+then `repeats` (optional, 1–16, default 10) exponential sine sweeps of
+`sweep_ms` from `start_hz` to `end_hz`, each followed by `gap_ms` of silence,
+at `level_dbfs` before the master volume. It returns
+`{"playing": true, "repeats": n}`, or `503` when the output is unavailable or a
+sweep is already playing. DELETE stops it.
+
+#### POST /api/v1/audio/room/ident
+
+Body `{"slot": s, "slots": n}` (both required integers, `n` 1–8, `s` 0 to
+n−1). Plays this Echo's identifying chord so a phone can tell which of
+several Echos it is nearest: every Echo in the home is asked at once, each
+with its own slot, and plays `tones` sine tones for `tone_ms` at `level_dbfs`
+(the whole chord, before the master volume). Tone k of slot s is
+`low_hz + round(span_hz × (k·n + s) / (tones·n))` Hz, so the combs interleave
+and never share a frequency, and each spans 1–4 kHz to average out the room.
+Returns `{"playing": true, "slot": s, "slots": n}`, or `503` while the sweep or
+another chord is playing. `web/js/room-eq-dsp.js` (`identScores`) scores a
+recording against every comb.
 
 #### POST /api/v1/audio/test
 
@@ -688,8 +745,8 @@ times a second. No audio is returned.
 
 micd refreshes the snapshot every 8 ms hop while a beamformed stream is
 running; the wake word service keeps one open. Angles are degrees clockwise
-from the front (the volume-down side) viewed from above, the same frame as
-`calibration.geometry` in `GET /api/v1/baby-monitor`.
+from the front (the volume-down side) viewed from above, the frame the
+microphone array geometry is defined in.
 
 ```json
 {
@@ -731,22 +788,6 @@ from the front (the volume-down side) viewed from above, the same frame as
   with `"simulated": true`.
 
 `503` when micd is not running or its beam state cannot be read.
-
-### Baby Monitor
-
-The web UI shows this on the **Nursery** page (renamed from Baby Monitor in
-0.14.1, with the old `/baby-monitor` page address redirecting), alongside the
-sleep sounds from `POST /api/v1/audio/noise`. The API paths are unchanged.
-
-#### GET /api/v1/baby-monitor/stream
-
-Streams selected microphone PCM for local browser playback. The response is
-HTTP/1.1 chunked and intentionally has no `Content-Length` because it is live.
-The shared wake-word lane is returned as `audio/L16; rate=16000; channels=1`;
-the raw fallback is `audio/L24; rate=16000; channels=9`. Both responses include
-the `X-LibreEcho-Audio` format contract, `Cache-Control: no-store`, and
-`Accept-Ranges: none`. Authentication is applied when enabled, and the stream
-is aborted when the browser closes the connection.
 
 ### Timers and alarms
 
@@ -903,8 +944,9 @@ built-in sound.
 | `end` | when the local assistant stops listening | none | 2000 ms |
 | `timer` | while a timer or alarm rings | the two-tone ring | 5000 ms |
 
-The `wake` and `end` chimes belong to the local assistant pipeline. The Home
-Assistant (ESPHome) path stays visual-only, as before. A timer sound longer
+With Home Assistant, the owner's `wake` sound replaces the built-in listening
+earcon and the `end` sound replaces the stopped-listening earcon (see Voice
+sounds below); follow-up and error earcons are always built in. A timer sound longer
 than the two-second ring period plays back to back. Dismissing the timer stops
 it: the writer ends on a faded chunk, and what is already queued for the
 speaker (at most about a third of a second) plays out. The speaker can take
@@ -915,6 +957,37 @@ Sounds are stored as 48 kHz mono files (`sound-<event>.raw`, mode 0600)
 directly in `/data/libreecho/config`. They survive reboots and OTA updates,
 are included in a device backup and are removed by a factory reset. They are
 not part of the JSON configuration export.
+
+### Voice sounds
+
+Short built-in tones for the Home Assistant satellite (generated on the
+device, `src/adapter/earcon.h`): `listen` when the wake word is heard,
+`followup` when a reply asks a question and the microphone opens again, `end`
+when the microphone closes and `error` when a request fails. Cancelling a
+request, and a follow-up nobody answers, stay silent. Do not disturb silences
+them. They are stored as top-level web configuration keys (`voice_sounds`,
+`voice_sound_<name>`, `voice_followup_seconds`) that are written only once
+changed; the satellite reads them on its settings poll, so a change applies
+within about two seconds without a restart. `voice_sounds` is also the
+**Voice sounds** switch in Home Assistant.
+
+#### GET /api/v1/voice-sounds
+
+```json
+{"ok":true,"data":{"enabled":true,"listen":true,"followup":true,"end":false,"error":true,"whisper":true,"followup_seconds":6,"whisper_volume":25},"error":null}
+```
+
+`followup_seconds` (2-15) is how long a follow-up question waits for speech to
+start before it ends quietly. `whisper` (key `voice_whisper_replies`, default
+on) answers a whispered request quietly, at `whisper_volume` percent of the
+reply's normal level (key `voice_whisper_volume`, 10-100, default 25).
+
+#### PUT /api/v1/voice-sounds
+
+Changes only the fields it names; the others keep their values. Switches must
+be `true` or `false` `followup_seconds` a whole number from 2 to 15 and `whisper_volume` one from
+10 to 100, or the
+request is refused with 400 and nothing changes. Returns the same body as GET.
 
 #### GET /api/v1/sounds
 
@@ -967,75 +1040,72 @@ Requires `X-LibreEcho-CSRF`.
 
 ### Voice assistant
 
-The voice assistant uses local wake-word detection, post-AEC microphone audio,
-local streaming speech recognition, a subscription-authenticated response
-provider, and the same local announcement bus as the announce API. It never
-accepts or falls back to an OpenAI API key.
+Home Assistant is the only voice pipeline. The device detects the wake word
+itself, then streams post-AEC microphone audio to Home Assistant through the
+ESPHome native API; speech recognition, intent handling and replies are Home
+Assistant's. There is no on-device speech recognition or assistant. Timers,
+alarms and the announce action still speak through the on-device
+text-to-speech daemon.
 
 #### GET /api/v1/voice-pipeline
 
-Returns speech-pipeline configuration and endpoint health. The response also
-includes the persisted `listening` object and the latest bounded restart state:
+Returns the voice mode (`home-assistant` or `off`), the ESPHome satellite
+state, the persisted `listening` object and the latest bounded restart state:
 
 ```json
 {
-  "max_utterance_ms": 6000,
-  "end_silence_ms": 1500,
-  "vad_floor_rms": 45,
-  "noise_suppression": false,
+  "mode": "home-assistant",
+  "listening": { "noise_suppression": false },
   "restart": {
     "state": "ready",
+    "phase": "",
     "error": ""
   }
 }
 ```
 
-`max_utterance_ms` accepts 2000–20000 milliseconds, `end_silence_ms` accepts
-200–3000 milliseconds, and `vad_floor_rms` accepts 1–1024. These values are
-read from the same persisted `web-config.json` used by `libreecho-sttd`; they
-are not inferred from the web daemon's environment.
-
 `noise_suppression` (boolean, default `false`, stored as
 `voice_noise_suppression`) runs an on-device steady-noise suppressor on the
-speech sent to the assistant: the audio `libreecho-esphomed` streams to Home
-Assistant and the audio the local pipeline in `libreecho-agentd` sends to
-speech recognition. It is a short-time Wiener filter (256-point frames, 15 dB
-deepest cut, 16 ms added delay) that runs after echo cancellation; the wake
-word keeps hearing the unsuppressed audio. Changing it restarts the voice
-pipeline like the other listening fields.
+speech `libreecho-esphomed` streams to Home Assistant. It is a short-time
+Wiener filter (256-point frames, 15 dB deepest cut, 16 ms added delay) that
+runs after echo cancellation; the wake word keeps hearing the unsuppressed
+audio. Changing it restarts the voice pipeline.
 
 #### PUT /api/v1/voice-pipeline
 
-Updates the pipeline mode and optional Wyoming settings. The listening fields
-are writable here and are validated before any setting is committed:
+Updates the voice mode and noise suppression. Both fields are optional and
+are validated before any setting is committed:
 
 ```json
 {
-  "mode": "local",
-  "max_utterance_ms": 6000,
-  "end_silence_ms": 1500,
-  "vad_floor_rms": 45,
+  "mode": "home-assistant",
   "noise_suppression": true
 }
 ```
 
-Malformed or out-of-range listening fields return HTTP 400 and leave the
-previous configuration unchanged. The request requires `X-LibreEcho-CSRF`.
+A malformed field returns HTTP 400 and leaves the previous configuration
+unchanged. The request requires `X-LibreEcho-CSRF`.
 
 The mode and the Home Assistant integration bit 1 select the same ESPHome
-satellite on TCP 6053. Selecting `home-assistant` enables it; selecting `local`
-or `custom` disables it. Disabling the integration restores the previous Local
-or Custom selection (Local when none was saved). Custom Wyoming Whisper/Piper
-client settings and the local assistant configuration are kept while HA owns
-voice. There is no legacy satellite selector or compatibility state.
+satellite on TCP 6053. Selecting `home-assistant` enables it; selecting `off`
+disables it, which leaves the device without a voice assistant. A device with
+no saved mode, or with the `local` or `custom` mode of an older build, starts
+in `home-assistant`.
 
 On Linux, activation is a bounded tracked restart job without blocking normal
 APIs. The accepted response is `202` with `restart.state: "pending"`; a second
-voice update while pending receives `409`. Poll GET for completion. A failed
-transition restores persisted voice intent and the prior running service graph,
-then reports `failed` with a nonempty `restart.error`. Rollback failure is
-reported explicitly. The next PUT acknowledges the completed failure with `503`.
-HA activation is rejected with `501` if `libreecho-esphomed` is not installed.
+voice update while pending receives `409`. Poll GET for completion. While
+pending, `restart.phase` is `starting` for the requested pipeline and
+`rolling-back` after a failed start; it is empty when no transition is pending.
+A read-only GET never starts a rollback; the once-a-second server tick does. The
+job has a 120-second overall deadline, above the assistant daemon's dependency
+wait, so a healthy slow start is not cut off while a wedged one is. A deadline
+stops the init script's process group before the transition moves on, and
+`restart.error` then reports that the transition timed out. A failed transition
+restores persisted voice intent and the prior running service graph, then
+reports `failed` with a nonempty `restart.error`. Rollback failure is reported
+explicitly. The next PUT acknowledges the completed failure with `503`. HA
+activation is rejected with `501` if `libreecho-esphomed` is not installed.
 
 The response always includes:
 
@@ -1098,205 +1168,45 @@ bytes, no spaces, quotes or markup characters) are accepted; anything else
 returns HTTP 400 and leaves the saved address unchanged. Saving the address
 does not restart the voice pipeline.
 
-#### GET /api/v1/assistant
+#### GET /api/v1/home-assistant/options
 
-Returns assistant configuration, ChatGPT device-login state, pipeline
-connectivity, local STT timing, and first-audio latency telemetry. The
-returned configuration includes `clock_format`, the format used when the time
-is spoken aloud, and `stop_without_wake` (see below). `stop_listening` is true
-while a wake-free stop window is open; `stop_windows` and `stops_heard` count
-the windows opened and the stops acted on since agentd started. The latency measurement is from the estimated end of speech to
-the first PCM submitted to the announcement bus; the current target is 3000 ms.
-
-#### GET /api/v1/live
-
-Returns the runtime status of `libreecho-lived`, including whether GPT-Live is
-armed, the WebSocket transport metrics, current session state, and bounded audio
-counters. The nested `session.delegation_failures` counts local tool dispatch
-failures; `session.delegation_delivery_failures` separately counts failed result
-deliveries (saturating at UINT64_MAX). A delivery failure closes the transport
-with `last_end: "transport_error"`, rather than reporting `speaking`. Cached
-results survive transport close for same-conversation replay, but a new wake
-starts a new delegation-id scope. The mode is runtime state and is not persisted
-across daemon restarts.
-If the daemon is not installed or running, the endpoint returns HTTP 503.
-
-#### PUT /api/v1/live
-
-Arms or disarms GPT-Live:
-
-```json
-{ "enabled": true }
-```
-
-Arming permits the local wake-word path to start a full-duplex ChatGPT
-subscription conversation. Idle microphone audio is not transmitted; post-AEC
-audio leaves the device only during an active conversation. The request requires
-`X-LibreEcho-CSRF`. Disabling stops an active GPT-Live conversation.
-
-#### GET /api/v1/assistant/history
-
-> **Changed in 0.14.** This route now returns the canonical voice-turn history
-> collection (`voice_history`), not the legacy latency shape. See
-> "Feature-batch additions (0.14)" for `{id}`, `DELETE` and the preserved
-> latency alias at `GET /api/v1/assistant/latency`.
-
-Returns the canonical private voice-turn ring from `agentd`: at most `capacity`
-(10) newest records with `history_generation`, `count`, `preview_chars` and
-per-turn `id`, `timestamp`, `status`, `transcript_preview`, `response_preview`,
-truncation flags, stored lengths, timings and a fixed `error` reason. Transcripts
-and replies are RAM only. The JSON below is the **legacy latency shape**, still
-served unchanged at `GET /api/v1/assistant/latency`:
+The optional features of the ESPHome satellite, shown as switches in the web
+UI's Home Assistant panel:
 
 ```json
 {
-  "history_generation": 7,
-  "turns": [
-    {
-      "at_ms": 1724457600123,
-      "stt_audio_ms": 1200,
-      "stt_processing_ms": 2800,
-      "stt_total_ms": 4000,
-      "first_text_ms": 2500,
-      "first_announce_ms": 3000,
-      "first_pcm_ms": 3100,
-      "follow_up": false
-    }
-  ]
+  "server_wake": false,
+  "bluetooth_proxy": false,
+  "speech_text_sensors": false,
+  "room_level_sensor": false,
+  "reloaded": false
 }
 ```
 
-The ring retains up to 12 newest turns and is persisted by `agentd`, so records
-are restored after that daemon restarts. `history_generation` is persisted on
-the device and increments on every device-wide clear; clients must discard
-cached rows when the generation changes, but may preserve them when an empty
-response has the same generation. Clients should keep their last non-empty
-cached result when a successful response contains no turns. `at_ms` is Unix
-epoch milliseconds; latency fields are device-local durations. Other verbs
-return 405.
+Each is stored as a top-level boolean `esphome_<name>` in the web configuration
+and reads as `false` when absent. `server_wake` lets Home Assistant run wake
+word detection on a continuous microphone stream; `bluetooth_proxy`
+(experimental) forwards Bluetooth Low Energy advertisements;
+`speech_text_sensors` offers the **Last transcript** and **Last reply**
+sensors; `room_level_sensor` offers the **Room level** sensor. See
+`docs/HOME_ASSISTANT_VOICE.md`. `reloaded` is always `false` on a read.
 
-#### POST /api/v1/assistant/history/clear
+#### PUT /api/v1/home-assistant/options
 
-Clears the device-side history ring. This is a state-changing request and
-requires `X-LibreEcho-CSRF`; the response is an empty success object. The
-browser clears its cache only after this device operation succeeds.
-
-#### PUT /api/v1/assistant
-
-Updates the provider-neutral assistant configuration:
+Switches one or more options. Requires `X-LibreEcho-CSRF`.
 
 ```json
-{
-  "enabled": true,
-  "provider": "openai-codex",
-  "model": "gpt-5.4",
-  "clock_format": "12",
-  "stop_without_wake": false,
-  "prompt": "Reply in concise, natural spoken English without markdown."
-}
+{ "bluetooth_proxy": true }
 ```
 
-The prompt is sent as the response provider's instruction text. Keep it
-voice-safe: concise prose, no markdown, URLs, citations, emoji, or claims that
-an external action succeeded without tool confirmation.
-
-`clock_format` selects how the assistant says times aloud, for both providers:
-`"12"` reads "1:57 PM" and `"24"` reads "13:57". The default is `"12"`; a
-device that has never stored a choice receives it, while an explicit `"12"` or
-`"24"` is kept. Any other value is rejected with HTTP 400 and the previous
-configuration is left unchanged.
-
-`stop_without_wake` (boolean, default `false`) lets a bare "stop" end a ringing
-timer or alarm, or a reply that is playing, without the wake word first. Only
-while one of those is sounding, agentd keeps short wake-free recognition windows
-open on the on-device recogniser (sttd's Zipformer). A window's transcript is
-never a turn: unless the whole utterance is one of the local stop phrases
-("stop", "stop the timer", "quiet", "dismiss the alarm", ...) it is dropped
-without being logged, kept or sent anywhere. A heard stop dismisses every
-ringing timer and alarm and cancels the reply; music and pending timers are left
-alone, as the wake-word stop does while something rings. It appears in the voice
-history as a completed turn. With a Wyoming (`custom` pipeline) recogniser no
-window is ever opened, because that would carry room audio to another machine;
-in Home Assistant mode agentd is not running and the wake word is still needed.
-The listening ring does not light for a stop window. A non-boolean value is
-rejected with HTTP 400.
-
-`home_location`, `latitude` and `longitude` place the device for weather and
-local answers: the place name is what the assistant says back, the coordinates
-are what the providers query. A field that is omitted keeps its stored value, and
-a coordinate cannot be blanked through this endpoint at all — an empty or
-malformed value is rejected with HTTP 400, so a place has to be replaced rather
-than cleared.
-
-`weather_provider` selects where that reading comes from:
-
-| Value | Source |
-|---|---|
-| `"open-meteo"` | Open-Meteo best-match model (the default) |
-| `"ukmo"` | UK Met Office UKMO models served through Open-Meteo — keyless, and the blend falls back to the global UKMO model outside the UK domain of the 2 km model |
-| `"met-no"` | MET Norway, compact forecast |
-| `"off"` | no weather lookup; the assistant declines weather questions |
-
-Any other value is rejected with HTTP 400 and the previous configuration is
-left unchanged. All four sources are keyless: no account, API key or
-attribution-bearing credential is stored on the device.
-
-#### POST /api/v1/assistant/auth/start
-
-Starts ChatGPT subscription device login. The response contains a
-`verification_url` and `user_code`; no account password or API key is entered
-on LibreEcho.
-
-#### POST /api/v1/assistant/auth/poll
-
-Checks whether device login has completed. Respect the `auth_state` and
-server-derived polling interval exposed by assistant status. Successful OAuth
-credentials are written with mode `0600` below
-`/data/libreecho/secrets/` and are excluded from configuration exports,
-diagnostics, image builds, and logs.
-
-#### POST /api/v1/assistant/logout
-
-Deletes the persistent ChatGPT OAuth credentials from the device.
-
-#### POST /api/v1/assistant/respond
-
-Streams a text request through the configured provider and speaks response
-segments as soon as a voice-safe boundary is available:
-
-```json
-{
-  "text": "What is the weather likely to be like today?"
-}
-```
-
-This endpoint is primarily a setup and diagnostics path. Normal operation is:
-wake event, continuous post-AEC audio, local streaming STT, streamed response
-text, warm local TTS, then `audiod` announcement playback.
-
-#### POST /api/v1/audio/noise
-
-Starts the built-in sleep-noise generator. `colour` is `white`, `pink` or
-`brown`; `level` is 1-100; `minutes` is a sleep timer, 0 to play until stopped.
-Synthesis is on-device, so it keeps playing with no network.
-
-0.14 also accepts the additive `source` (`white|pink|brown|heartbeat`, supersedes
-`colour`), `bed` (`none|pink|brown`), `tempo` (40..100) and `fade_seconds`
-(0..600, must not exceed a positive `minutes` timer) fields; a duplicated,
-malformed or out-of-range field is `400`. `GET /api/v1/audio` reports the same
-fields under `noise`.
-
-```json
-{ "colour": "brown", "level": 40, "minutes": 30 }
-```
-
-The generator is reported by `GET /api/v1/audio` under `noise`, where
-`remaining_seconds` is -1 when running untimed. A timed generator stops on its
-own and the state clears without a further request.
-
-#### DELETE /api/v1/audio/noise
-
-Stops the generator.
+Only the named options change; the others, and every other setting, are kept.
+A body with none of the four names, or with a value that is not `true` or
+`false`, returns HTTP 400 and saves nothing. The response has the same shape as
+the read. `reloaded` is `true` when a running `libreecho-esphomed` was asked to
+reload (SIGHUP, sent only to the process the pidfile and status file identify
+as the trusted daemon); Home Assistant then reconnects. It is `false` when the
+satellite is not running, in which case the options apply when it next starts.
+Saving does not restart the voice pipeline.
 
 #### POST /api/v1/audio/simulate
 
@@ -1333,6 +1243,9 @@ requests retain their normal unavailable-adapter error behavior.
     "visualizer_active": false,
     "visualizer_owner": "",
     "visualizer_mood": "idle",
+    "speech_reactive": true,
+    "speech_style": "glow",
+    "ring_aim": true,
     "visualizer_levels": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     "pixels": [
       { "r": 50, "g": 151, "b": 83 }
@@ -1355,6 +1268,22 @@ pattern, animation or steady state. `pixels` contains 12 entries on the
 physical IS31FL3236 ring. During an enabled audio-reactive frame these are the
 brightness-scaled colours currently sent to the hardware.
 
+`speech_reactive` is the persistent preference for the ring following the
+assistant's voice. When true (the default), the ring glows in the Listening
+theme's colour and brightens with the loudness of a Home Assistant reply or
+announcement while it plays. When false, the Thinking pulse carries on until
+the reply ends. `speech_style` is the look while it follows the voice:
+`glow` (the default) brightens the whole ring, `bloom` widens an arc at the
+front of the device, and `drift` circles a soft highlight round a dim ring.
+`ring_aim` points that light at the person talking. When true (the default),
+the Listening pulse after the wake word is brightest on the side the
+microphone array hears the talker (micd's beam direction, see
+`GET /api/v1/microphones/beams`), and the bearing taken while listening is held
+through the reply: the glow leans that way, the bloom opens there and the
+drift highlight sways about it. Only clearly directional sound moves it, and
+a diffuse room leaves the ring evenly lit. When false the ring looks as it
+did before. `ledd` stores all three in its own state file.
+
 #### PUT /api/v1/led
 
 Update LED settings.
@@ -1366,9 +1295,16 @@ Update LED settings.
   "g": 0,
   "b": 0,
   "brightness": 80,
-  "visualizer_enabled": true
+  "visualizer_enabled": true,
+  "speech_reactive": true,
+  "speech_style": "glow",
+  "ring_aim": true
 }
 ```
+
+Every field is optional. `visualizer_enabled`, `speech_reactive` and
+`ring_aim` must be booleans and `speech_style` one of `glow`, `bloom` or `drift`; anything else
+is `400` and nothing is applied.
 
 #### PUT /api/v1/led/profile
 
@@ -1404,50 +1340,68 @@ Run LED test pattern.
 }
 ```
 
-#### PUT /api/v1/led/night
-
-Configures night mode, which caps the ring to a dim theme on a local-time
-schedule. `start_minute` and `end_minute` are minutes past local midnight, so a
-window may wrap midnight (for example 1320 to 420 is 22:00-07:00).
-
-```json
-{ "enabled": true, "start_minute": 1320, "end_minute": 420,
-  "r": 255, "g": 40, "b": 0, "brightness": 10 }
-```
-
-The schedule is evaluated in **local** time, so the device timezone must be
-correct or the window fires at the wrong hour. See
-`PUT /api/v1/system/timezone`. Current state is reported by `GET /api/v1/led`
-under `night`, including whether the cap is currently `active`.
-
 #### GET /api/v1/dnd
 
-Reports the do-not-disturb switch.
+Do not disturb is one mode with an optional daily schedule. It replaces the
+old switch, LED night mode and the sleep light. GET reports the settings and
+whether the mode is on right now.
 
 ```json
-{ "ok": true, "data": { "enabled": false }, "error": null }
+{ "ok": true, "data": {
+  "enabled": true, "until": 1764658800,
+  "schedule": true, "start_minute": 1320, "end_minute": 420,
+  "ring": "dim", "pulse": false, "quiet_brightness": 12,
+  "indicator": true, "announcements": false
+}, "error": null }
 ```
+
+- `enabled`: the mode is on now, switched by hand or by the schedule.
+- `until`: unix seconds when that changes on its own (a hand-made change ends,
+  or the schedule starts or ends); `0` when it will not.
+- `schedule`, `start_minute`, `end_minute`: the daily window, in minutes past
+  **local** midnight (1320 to 420 is 22:00-07:00, wrapping midnight). The device
+  time zone must be right; see `PUT /api/v1/system/timezone`.
+- `ring`: the resting ring while the mode is on: `dim` (the usual lights,
+  capped), `off` (dark until something happens) or `night_light` (a soft warm
+  glow; `pulse` makes it breathe slowly).
+- `quiet_brightness`: 0-100, the cap on everything the ring draws while on.
+- `indicator`: one red front LED shows the mode is on (with `dim` or `off`).
+- `announcements`: Home Assistant announcements still play.
+
+While the mode is on:
+
+- **Sounds:** audiod drops chimes, press tones, wake chirps, voice tones and
+  action samples. The reply is still `ok` with `"suppressed": true` on the
+  audio command. Timer and alarm rings are priority and still play.
+- **Home Assistant announcements:** unless `announcements` is true, esphomed
+  acknowledges an announcement as finished without playing it.
+- **Ring:** capped to `quiet_brightness`; the resting ring follows `ring` and
+  `indicator`. Listening, thinking and errors still show, dimmed.
+
+The wake word, voice replies and the microphone are not affected.
 
 #### PUT /api/v1/dnd
 
-Turns do-not-disturb on or off. The choice is saved in the web configuration
-(`do_not_disturb`) so it survives a reboot, and applied at once:
+Changes any of the settings above; send only the ones to change. Unknown
+members, a wrong type or an out-of-range value are `400` and nothing changes.
 
-- **Sounds:** audiod drops chimes, press tones, wake chirps and action samples.
-  The reply is still `ok` with `"suppressed": true` on the audio command. Timer
-  alarms are sent as priority and still ring.
-- **Home Assistant announcements:** esphomed acknowledges an announcement as
-  finished without playing it while the switch is on.
-- **Ring:** the ring shows the saved do-not-disturb theme as a steady pattern
-  owned by `dnd`. Turning the switch off clears it.
-
-Body: `{ "enabled": true }`. A non-boolean `enabled` is `400`. A failed apply
-returns `503` and nothing is saved. The wake word and assistant replies are not
-silenced by this switch.
+- `enabled` switches the mode now. With the schedule on, the change lasts until
+  the next start or end (switched off at 23:00 inside 22:00-07:00, the mode
+  comes back the next evening); without it, until it is switched again.
+- Changing `schedule`, `start_minute` or `end_minute` drops a hand-made change,
+  so the new schedule applies at once.
 
 ```json
-{ "enabled": true }
+{ "schedule": true, "start_minute": 1290, "ring": "night_light", "quiet_brightness": 5 }
 ```
+
+The response is the same as GET. The settings live in
+`/data/libreecho/config/dnd.json`, which audiod, esphomed and ledd read; ledd
+is told at once. On the first start after updating, ledd moves the old settings
+in: night mode becomes the schedule (so it now silences sounds too), its
+brightness the quiet brightness, the sleep light the night light, and an old
+switch that was on stays on. `PUT /api/v1/led/night` and `PUT
+/api/v1/led/sleep` are gone (`404`).
 
 ### Network
 
@@ -1547,7 +1501,7 @@ false.
   "ssh": false,
   "api_lan": true,
   "discoverable": true,
-  "nearest_answers": false,
+  "nearest_answers": true,
   "wifi_mac": "<six hexadecimal octets>",
   "bt_mac": "<six hexadecimal octets>"
 }
@@ -1567,7 +1521,7 @@ reports persisted overrides. Empty strings mean that a value is unavailable or
 unset.
 
 `discoverable` (default `true`, persisted, also reported by `GET
-/api/v1/network`) lets other LibreEcho devices list this one. While it is on
+/api/v1/network`) advertises this device on the local network. While it is on
 and the HTTP listener is reachable from the LAN (any bind other than
 loopback), the web daemon holds a `_libreecho._tcp` lease on the
 shared `libreecho-mdnsd` responder. The record's instance name is the
@@ -1575,71 +1529,42 @@ hostname; its TXT records are `version` (LibreEcho version), `room` (may be
 empty) and `path=/`. Turning it off withdraws the record within a few seconds.
 A hostname or room change is re-advertised within about five seconds.
 
-`nearest_answers` (default `false`, persisted, also reported by `GET
+`nearest_answers` (default `true`, persisted, also reported by `GET
 /api/v1/network`, exported and imported with the configuration) makes only
-the nearest device answer when several hear the wake word (#408). It works
-only while this device is paired (see Device pairing below); turn it on on
-every paired device that should take part. On each wake, `libreecho-waked`
-broadcasts a signed claim (LESIG1 type `wake.claim`, UDP port 6054 on the
-local network) with the wake word's level, waits 450 ms for the other
-devices' claims, and passes the wake to the voice assistant only when no
-claim is louder. A device that hears a claim from more than 150 ms before its
-own wake treats that turn as taken and stays quiet. Claims that are not
-signed with this house key, are replayed, or are more than 30 s off this
-device's clock are ignored, so an unpaired device can never silence a paired
-one. waked re-reads the switch and the key every two seconds. Its `status`
-command reports `nearest_answers` with `enabled`, `paired`, `active`, `won`,
-`yielded`, `heard` and `rejected`. A device whose own voice assistant is not
-set up should be left off: it would still win a turn it cannot answer.
+the device that heard the wake word best answer when several hear it (#408).
+There is nothing to set up: devices on one local network trust each other.
+On each wake, `libreecho-waked` broadcasts a claim (LESIG1 type `wake.claim`,
+UDP port 6054 on the local network), waits for the other devices' claims, and
+passes the wake to the voice assistant only when no claim ranks above its
+own. The claim body is `v=2 id=<16 hex> snr=<0..900> level=<-1200..0>
+score=<0..1000>`.
 
-#### GET /api/v1/network/peers
+Ranking: the wake word's signal-to-noise ratio first (`snr`, tenths of a dB:
+the loudest quarter of the last 1.2 s before the detection against the
+quietest fifth of the 3 s before it, in the echo-cancelled microphone
+signal), so a device that is playing music, sits next to a fan or has a
+hotter microphone does not win on loudness alone. Ratios within 1.5 dB count
+as equal; then the wake detector's `score` decides, then the raw `level`,
+then the lower `id`.
 
-Lists LibreEcho devices on the local network, with a link to each control
-centre (#413). The daemon sends one DNS-SD browse for `_libreecho._tcp.local`
-as an mDNS legacy-unicast query and collects answers for one second; repeated
-requests within three seconds reuse the last answer. At most 16 devices are
-returned; `truncated` is true when more answered. A device that answers
-without an SRV record (port) is not listed. `self` marks this device's own
-record: one that points at one of this device's IPv4 addresses and its HTTP
-port (not a hostname match, since Avahi renames a clashing record). `advertising` is true while this device holds its own lease.
+Timing: the window is 300 ms, or `nearest_answers_window_ms` in the saved
+configuration (150 to 1000; a key for tuning, not exposed in the API). A
+device that hears a claim from more than 150 ms before its own wake treats
+that turn as taken and stays quiet. Devices also broadcast a `wake.hello`
+every 30 s; a device that has heard no other device for 150 s answers at
+once without waiting (after its first 45 s, while it cannot know yet).
 
-`paired` and `key_id` describe this device's house key (see Device pairing
-below). Each device has a `trust` value. While this device is paired, every
-other listed device is asked for a signed proof, all in parallel and at most
-0.8 s in total:
+Trust: claims are sealed with a key built from a public phrase, not a secret.
+Malformed or replayed claims and claims more than 30 s off this device's
+clock are ignored, but anything on the local network that speaks this
+protocol can make a device stay quiet for a wake. waked re-reads the switch
+every two seconds. Its `status` command reports `nearest_answers` with
+`enabled`, `paired` (a key is loaded), `active`, `peers`, `window_ms`, `won`,
+`yielded`, `alone`, `heard` and `rejected`. A device whose own voice
+assistant is not set up should be switched off here: it would still win a
+turn it cannot answer.
 
-| `trust` | Meaning |
-|---|---|
-| `off` | This device is not paired. Nothing is checked or sent. |
-| `self` | This device. |
-| `paired` | Answered with a valid proof signed with this house key. |
-| `unpaired` | Answered, but has no house key, has another one, or runs a version without pairing. |
-| `failed` | No answer, or a proof that did not verify (forged, replayed or relayed). |
-
-GET only; other methods answer 405. 503 `io_error` means no socket could be
-opened to search.
-
-**Response:**
-```json
-{
-  "ok": true,
-  "data": {
-    "discoverable": true,
-    "advertising": true,
-    "devices": [
-      {
-        "name": "kitchen-echo", "room": "Kitchen", "version": "0.14.6",
-        "address": "192.0.2.20", "port": 8080,
-        "url": "http://192.0.2.20:8080/", "self": false, "trust": "paired"
-      }
-    ],
-    "truncated": false
-  },
-  "error": null
-}
-```
-
-#### Device pairing and signed device-to-device traffic (#450)
+#### Device pairing and signed wake claims (#450)
 
 Devices in one home share a 32-byte **house key**. The owner creates it on one
 device and enters its pairing code on the others. A device without the key
@@ -1669,24 +1594,9 @@ with no web login and LAN API access on, anyone on the network can call
 `show` and read the house key, and with it pose as any paired device. Set up
 a login on every paired device.
 
-The trust label belongs to the device's address and port (the one the list
-opens), not to the advertised name: the device list still shows the name,
-room and version from discovery.
-
 **DELETE /api/v1/network/pairing** unpairs this device and removes the key.
 
-**GET /api/v1/peer/proof?nonce=&lt;32 lowercase hex&gt;** is the one
-device-to-device endpoint that needs no session. Another device asks with a
-fresh nonce. The answer `data` holds `key_id`, `type` (`peer-proof`), `ts`,
-the same `nonce`, `name`, `room`, `version`, `host` and `mac`. It is answered
-only when `Host` is one of this device's IPv4 addresses and its plain HTTP
-port. The asker checks that the signed `host` is the address it connected to,
-so a machine that relays a real device's proof under its own address is
-caught. The nonce makes every proof single use, so the clocks do not have to
-agree. An unpaired device answers 409 `not_paired`. A bad nonce or a foreign
-Host answers 400. Other methods are not exempt from authentication.
-
-**Message authentication.** All device-to-device messages use one MAC (`src/peer_auth.h`):
+**Message authentication.** Signed device-to-device messages use one MAC (`src/peer_auth.h`):
 
 ```
 mac_key = HMAC-SHA256(house_key, "LibreEcho peer mac v1")
@@ -1695,139 +1605,12 @@ mac     = HMAC-SHA256(mac_key, "LESIG1\n" type "\n" ts "\n" nonce "\n" body)
 
 `type` is `[a-z0-9.-]{1,32}`, `ts` is decimal Unix seconds and `nonce` is 32
 lowercase hex digits. A distinct `type` per message kind keeps a signature
-for one kind from being accepted as another. For the proof, the body is
-`name`, `room`, `version` and `host` joined by `\n`. These fields cannot hold
-control characters. Channels that carry raw packets (arbitration, intercom
-control and groups, when they arrive) use the sealed form
+for one kind from being accepted as another. The nearest-device wake claims
+(`wake.claim`, see `nearest_answers` above) use the sealed form
 `LESIG1 <key_id> <type> <ts> <nonce> <mac>\n<body>`. The receiver checks the
 key id, the MAC (constant time), the type and a time window, and keeps a
 64-entry replay cache. That cache fails closed: when it is full of in-window
 messages, anything as old as an evicted entry is refused.
-
-#### Device groups and group control (#448)
-
-An owner groups LibreEcho devices and sends one command to the whole group.
-Groups are kept on the device that made them, in `peer-groups` beside the
-configuration file (mode 0600, written atomically). A member is a device as
-shown in the device list (#413): its IPv4 `address` and HTTP `port`, and a
-display `name`. A device holds at most 8 groups of 8 members each.
-
-**GET /api/v1/network/groups** returns `{"groups": [{"id", "name", "members": [{"address", "port", "name"}]}]}`.
-
-**POST /api/v1/network/groups** (CSRF required) with `{"name"}` creates an empty
-group (1 to 47 characters, no control characters) and returns the list.
-
-**DELETE /api/v1/network/groups/{id}** removes a group and returns the list.
-
-**POST /api/v1/network/groups/{id}/members** (CSRF required) with `{"address", "port", "name"}`
-adds a device. A bad IPv4 address, a port outside 1 to 65535, an empty name, a
-full group or a device already listed answers 400.
-
-**POST /api/v1/network/groups/{id}/command** (CSRF required) with
-`{"action": "mute" | "unmute" | "stop"}` sends the command to every member.
-`mute` and `unmute` set the microphone mute. `stop` stops speech and radio
-playback. A member on this device is applied directly. Every other member gets
-a signed packet, `POST /api/v1/peer/command`, of type `group-command`, sealed
-with the house key (#450). The answer holds one `result` per member:
-
-| `result` | Meaning |
-|---|---|
-| `applied` | The member verified the packet and applied the command. |
-| `unpaired` | The member has no house key, another key, or runs older firmware. |
-| `failed` | The member answered, but not with a successful result. |
-| `unreachable` | No answer inside the fan-out budget (about 2 seconds for the whole group). |
-
-The owner must be paired (409 `not_paired` otherwise). The answer holds
-`{"group", "action", "members": [...], "applied", "total"}`.
-
-**POST /api/v1/peer/command** is device-to-device and needs no session or CSRF
-token, like the proof endpoint; the signed packet is its credential. The body is the sealed packet
-`LESIG1 <key_id> group-command <ts> <nonce> <mac>` newline and then the action
-name. A packet that does not verify, falls outside a 300 second window or was
-already accepted answers 401 `not_verified`. A device without a key answers
-409 `not_paired`. Other methods are not exempt from authentication. The clocks
-must agree within the window; a device whose clock is far off reports
-`unreachable` or `unpaired`, never a silent success.
-
-#### Copy settings between devices (#449)
-
-An owner copies the settings of one device to another paired device in one
-step. The device the owner is on is the source; the target is a device from
-the device list. Only these groups can be chosen, and only these keys are sent
-or applied:
-
-| Group | Keys |
-|---|---|
-| `voice` | `wake_word`, `wake_sensitivity`, `stt_max_utterance_ms`, `stt_end_silence_ms`, `stt_vad_floor_rms` |
-| `audio` | `volume`, `microphone_gain`, `eq_preset`, `eq_bass`, `eq_low_mid`, `eq_high_mid`, `eq_treble`, `boost_db` |
-| `ha` | `home_assistant_url` (sent only when this device has one set) |
-| `led` | `led_brightness`, `led_visualizer_enabled`, `button_action_brightness`, `button_mute_brightness` |
-
-Never copied: identity and network (hostname, MAC addresses, Wi-Fi, room,
-timezone), SSH and API exposure, privacy, feature switches, buttons, appearance,
-accounts, passwords, tokens and the ESPHome key. Each device keeps its own.
-
-**POST /api/v1/network/settings/copy** (CSRF required) with
-`{"address", "port", "voice", "audio", "ha", "led"}`. The group flags are
-optional booleans; at least one must be `true`. The address must be IPv4 and not
-this device. This device must be paired (409 otherwise), and a group with
-nothing to send answers 409. The answer holds `{"result", "groups", "address", "port"}`
-with `result` one of:
-
-| `result` | Meaning |
-|---|---|
-| `applied` | The target verified the packet and applied every listed key. |
-| `unpaired` | The target has no house key, another key, or runs older firmware. |
-| `failed` | The target answered, but not with a successful result. |
-| `unreachable` | No answer inside about 3 seconds. |
-
-**POST /api/v1/peer/settings** is device-to-device and needs no session or CSRF
-token; the signed packet is its credential. The body is the sealed packet
-`LESIG1 <key_id> settings-copy <ts> <nonce> <mac>`, newline, then a flat JSON
-object of setting values (for example `{"volume":33,"led_brightness":35}`).
-The target checks the packet (house key, 300 second window, replay cache) and
-then every listed key. A key outside the table above is ignored; a listed key
-with a wrong type or a value out of range refuses the whole packet with 400, and
-nothing is changed. A packet that does not verify answers 401 `not_verified`, and
-a device without a key answers 409 `not_paired`.
-
-**POST /api/v1/network/broadcast** (CSRF required) speaks a short text on every
-paired device (#412, first slice). The body is `{"text"}`, 1 to 240 UTF-8 bytes
-with no control characters. With `{"text", "address", "port"}` the text goes to
-that one device only. Without an address the device searches the LAN, checks
-which devices are paired (the device list's check, not cached), and sends to each
-paired device other than itself; this device speaks the text too. The answer holds
-`{"this_device", "devices", "sent", "applied", "skipped", "truncated"}`.
-`this_device` is `applied`, `not_supported`, `failed`, or `not_included` for a
-single-device send. Each entry of `devices` is `{"name", "address", "port", "result"}`
-(a single-device send lists its one target without a name) with `result` one of:
-
-| `result` | Meaning |
-|---|---|
-| `applied` | The target verified the packet and spoke the text. |
-| `not_supported` | The target verified the packet but has no speaker. |
-| `unpaired` | The target has no house key, another key, or runs older firmware. |
-| `failed` | The target answered, but not with a successful result. |
-| `unreachable` | No answer inside the fan-out budget (about 3 seconds). |
-
-Devices of another house and devices that are off are counted in `skipped` or
-reported as `unreachable`. The packet is signed with the house key but not
-encrypted: the text is spoken aloud on each receiving device, so do not put
-secrets in it. Do-not-disturb, two-way calls, Drop In and voice-started calls
-are not part of this slice.
-
-**POST /api/v1/peer/announce** is device-to-device and needs no session or CSRF
-token; the signed packet is its credential. The body is the sealed packet
-`LESIG1 <key_id> announcement <ts> <nonce> <mac>`, newline, then the text. The
-target checks the packet (house key, 300 second window, replay cache) and the
-text (1 to 240 bytes, no control characters). A packet that does not verify
-answers 401 `not_verified`; a device without a key answers 409 `not_paired`; a
-bad text answers 400; a verified announcement answers 200 `{"spoken": true}`
-or, on a device with no speaker, 501 `not_supported`.
-
-Grouping is a first slice. Devices can be grouped and commanded from the
-device API. Ring and volume commands, the Web UI for groups, and Home Assistant
-entities for each group are not in this release.
 
 #### GET /api/v1/network/wifi/scan
 
@@ -2254,7 +2037,7 @@ then: the current zone stays in use until HA reports one. While HA is the
 source, the zone in `web-config.json` is authoritative and is never
 overwritten by the web daemon's copy.
 
-The daemons that render local time or schedule by it (LED night mode, the
+The daemons that render local time or schedule by it (do not disturb, the
 assistant's clock, the live-session time tool, and `timerd`) follow the stored
 zone within about ten seconds, so the response reports `"applies": "now"`.
 When `timerd` sees a new zone it moves every pending alarm and reminder to the
@@ -2392,9 +2175,8 @@ new self-signed pair.
 **`PUT /api/v1/https/private-ca`** takes `{"ca_pem": "..."}` with one or more CA
 certificates (basic constraints CA:TRUE). The system roots and the CA are written
 to `trust-bundle.pem` in the configuration directory, so the CA is added to the
-roots and never replaces them. Verification stays on. News refresh reads the bundle
-right away; the LLM agent, live voice and Home Assistant services (`agentd`,
-`lived`, `esphomed`) read it when they next start.
+roots and never replaces them. Verification stays on. The Home Assistant service
+(`esphomed`) reads the bundle when it next starts.
 
 **`DELETE /api/v1/https/private-ca`** removes the CA and the bundle built from it.
 
@@ -2716,27 +2498,37 @@ therefore displays the adapter-reported word read-only and saves sensitivity
 only. Owner-staged models are managed by the endpoints below; training is not
 part of this API.
 
-Custom voice mode selects STT/TTS engines, not another wake model. Home
-Assistant can select or disable the installed Alexa model through the ESPHome
-native API; its `esphome_active_wake_word` setting is separate from saved
-Local/Custom preferences. The web page reports the wake adapter, not that HA
+Home Assistant can select or disable the installed Alexa model through the
+ESPHome native API with its `esphome_active_wake_word` setting. The web page reports the wake adapter, not that HA
 selection or proof that voice capture is active. Existing settings are not
 migrated or rewritten by viewing the page or saving sensitivity.
 
 #### Owner-staged wake models
 
-An owner-staged model is a folder under `/data/libreecho/wakeword-models/<name>/`
-holding `melspectrogram.onnx`, `embedding_model.onnx` and `alexa_v0.1.onnx` (the
-classifier, whatever the word is). The contract is in
-`docs/wake-word-training.md` in the product repository. The stock model is
-always installed and remains the default. Folder names may use letters, digits,
-`.`, `_` and `-`, may not start with `.`, may be 63 characters at most, and
-`alexa_v0.1` is reserved for the stock model.
+An owner-staged model is a microWakeWord folder under
+`/data/libreecho/wakeword-models/<name>/` holding exactly two regular files:
+`<name>.tflite` (TensorFlow Lite Micro model) and `<name>.json` (its manifest).
+The manifest declares `type: "micro"`, `version: 2`, a non-empty `wake_word`,
+`model` equal to `<name>.tflite`, and a `micro` object with
+`probability_cutoff` (0–1), `sliding_window_size`, `feature_step_size` and
+`tensor_arena_size` (1–65536 bytes). The model must have one subgraph, an int8
+`[1, N, 40]` input, a uint8 `[1, 1]` output, and only the operators the device
+resolver registers. The contract is in `docs/wake-word-training.md` in the
+product repository. The stock model is always installed and remains the
+default. Folder names may use letters, digits, `.`, `_` and `-`, may not start
+with `.`, may be 63 characters at most; `alexa` and `vad` are reserved.
+
+The bundled `vad` folder is copied to
+`/data/libreecho/wakeword-models/vad/` the first time an owner model runs, so
+every word folder shares one VAD model beside it. That copy is not listed as a
+selectable word. A folder holding anything other than the required pair fails
+the check and the device falls back to the stock word.
 
 Uploads are chunked because a request body is capped at 16 KiB: each file is
-sent as base64 chunks that decode to at most 8192 bytes, each file is at most
-8 MiB, and a chunk's `offset` must equal the bytes already staged for that file.
-Nothing is installed until `commit` passes.
+sent as base64 chunks that decode to at most 8192 bytes, a model file is at
+most 8 MiB, a manifest at most 64 KiB, and a chunk's `offset` must equal the
+bytes already staged for that file. Nothing is installed until `commit`
+passes.
 
 `GET /api/v1/wake-word/models` lists committed folders with validation results:
 
@@ -2744,44 +2536,55 @@ Nothing is installed until `commit` passes.
 {
   "ok": true,
   "data": {
-    "stock": {"name": "alexa_v0.1", "wake_word": "Alexa"},
+    "stock": {"name": "alexa", "wake_word": "Alexa", "phrase": "Alexa"},
     "selected": "my-word",
     "selection_error": false,
     "models": [
-      {"name": "my-word", "valid": true, "reason": "", "bytes": 2650112, "selected": true}
+      {"name": "my-word", "phrase": "My Word", "valid": true, "reason": "", "bytes": 2650112, "selected": true}
     ],
     "truncated": false,
-    "limits": {"files": 3, "file_bytes_max": 8388608, "chunk_bytes_max": 8192}
+    "limits": {"files": 2, "file_bytes_max": 8388608, "chunk_bytes_max": 8192}
   },
   "error": null
 }
 ```
 
 `PUT /api/v1/wake-word/model` with `{"model": "my-word"}` selects a committed
-folder; `{"model": "alexa_v0.1"}` or `{"model": ""}` selects the stock model. The
-response carries `restart_required: true`: the wake service reads the selection
-when it starts, so the change applies after a reboot or
-`/etc/init.d/libreecho-waked.init restart`. A folder that fails the check cannot
-be selected (`400`), and a missing one returns `404`.
+folder; `{"model": "alexa"}` or `{"model": ""}` selects the stock model.
+The selection is written to `/data/libreecho/config/wake-model`, mirrored into
+`esphome_active_wake_word` for Home Assistant, and applied immediately: the
+response is `200` with `{"selected": "my-word", "restarting": true}` and the
+main process restarts the wake service (`libreecho-waked.init restart`, which
+also bounces `micd` because it holds waked's only stream offer). Concurrent
+selections coalesce into one restart. There is no `restart_required` field; the
+new model is in use once the restart completes. A folder that fails the check
+cannot be selected (`400`), and a missing one returns `404`.
 
 `POST /api/v1/wake-word/models/{name}/files/{file}` with
-`{"offset": 0, "data": "<base64>"}` stages one chunk. `file` is one of the three
-names above.
+`{"offset": 0, "data": "<base64>"}` stages one chunk. `file` is `<name>.json`
+or `<name>.tflite` for that folder.
 
 `POST /api/v1/wake-word/models/{name}/commit` checks the staged files and moves
-the folder into place. The check covers the names and sizes of the three files,
-the graph input and output names, the operators, opset 13 and Sigmoid output of
-the classifier, and the absence of external weight data. A folder that fails is
-discarded and the `422` response says why. Shapes are not checked here; the
-detector refuses a model it cannot load and falls back to the stock model.
+the folder into place. The check covers the two file names and sizes, every
+manifest field and the arena cap, and the model's FlatBuffer structure: bounds,
+one subgraph, the input and output tensor types and shapes, the allowed
+operators, and the absence of a custom operator. A folder that fails is
+discarded and the `422` response says why.
 
-`DELETE /api/v1/wake-word/models/{name}` removes a folder. The selected folder
-cannot be removed (`409`); select the stock model first.
+`DELETE /api/v1/wake-word/models/{name}` removes a folder and every file in it.
+The selected folder cannot be removed (`409`); select the stock model first.
+Folders left by the openWakeWord releases hold `.onnx` files; the listing marks
+them invalid with a reason naming openWakeWord, and this call removes them.
 
 The wake status reports the loaded model: `wake_word` is `Alexa` for the stock
-model and the folder name for an owner-staged one, and `model` is `alexa_v0.1` or
-the folder name. Detection events carry at most 23 characters of the name. The
-ESPHome/Home Assistant wake selection still reports and accepts only `Alexa`.
+model and the manifest's `wake_word` (or a prettified folder name) for an
+owner-staged one, and `model` is `alexa` or the folder name. Detection events
+carry at most 23 characters of the name. The ESPHome/Home Assistant voice
+configuration lists the stock model plus every
+valid staged model with the same derived phrase, reports the selection file's
+model as active, and accepts any listed id in `VoiceAssistantSetConfiguration`
+(an empty list disables wake). Selecting there writes the same selection file
+and mirrors the id, so both surfaces stay in agreement.
 
 #### POST /api/v1/wake-word/test
 
@@ -2848,23 +2651,26 @@ Update any supported button setting. The request is persisted after every
 successful update. `tones` controls the short rising/falling press cues;
 `action` controls the separate action-button behavior, and `action_brightness`
 and `mute_brightness` are LED-ring brightness values from 0 to 100. `action`
-is one of `sound`, `noise`, `listen`, `playpause` or `disabled`:
+is one of `sound`, `listen`, `playpause`, `next`, `previous` or
+`disabled`:
 
 - `sound` plays the next sound in `action_sounds`.
-- `noise` makes the action button a sleep-sound switch: a press while no sleep
-  sound is playing starts white noise with no timer (level 40), and a press
-  while any sleep sound is playing stops it.
 - `listen` starts a voice request as if the wake word had been heard
   (push-to-talk), in whichever voice mode is active: on-device, Home Assistant
   or a live session. `libreecho-waked` publishes the same `wake_detected` event
-  a detection does, with `model` set to `button`, and lights the listening
+  a detection does, with `model` set to `button` and `cutoff` 0, and lights the listening
   ring. While the microphone is muted the press is refused with a low tone and
   a ring flash, since the request could not hear anything.
-- `playpause` pauses internet radio and resumes it on the next press. A sleep
-  sound has no pause, so it is stopped and the next press starts it again with
-  the same source, bed and level (without its timer). AirPlay and Bluetooth are
-  controlled from the phone; with only those playing, or nothing at all, the
-  press is refused with a low tone and a ring flash.
+- `playpause` pauses internet radio and resumes it on the next press. When
+  Music Assistant is playing to this speaker over Sendspin, the press asks the
+  server to pause the queue (or stop it, if it cannot pause), and the next press
+  asks it to play. With nothing paused by the button, a press also starts the
+  queue of a connected server. Bluetooth is controlled from the phone; with only
+  that playing, or nothing at all, the press is refused with a low tone and a
+  ring flash.
+- `next` and `previous` skip in the Music Assistant queue through the Sendspin
+  server. With no server connected, or one that does not offer the command,
+  the press is refused with a low tone and a ring flash.
 - `disabled` does nothing.
 
 `action_long` is what holding the action button does: `same` (the default) or
@@ -2893,6 +2699,7 @@ previous in-memory preferences remain active.
   "short_press": "Start listening",
   "long_press": "Open pairing mode",
   "tones": true,
+  "knock_commands": false,
   "action": "sound",
   "action_long": "same",
   "action_sounds": "action-1,action-2,action-3",
@@ -2916,6 +2723,7 @@ previous in-memory preferences remain active.
     "action_capable": false,
     "stale": true,
     "tones": true,
+    "knock_commands": false,
     "action": "sound",
     "action_long": "same",
     "action_sounds": "action-1,action-2,action-3",
@@ -2926,6 +2734,14 @@ previous in-memory preferences remain active.
   "error": null
 }
 ```
+
+`knock_commands` (off by default) turns on knock commands: buttond turns on
+waked's knock detector and acts on two knocks on the table or the top of the
+device. Two knocks silence a ringing timer or alarm, else end the reply that is
+playing, else play/pause like the Action button; with nothing to do they are
+silent. Two or three knocks are also sent to Home Assistant as the satellite's
+**Knock** event entity (`double_knock`, `triple_knock`), listed only while the
+setting is on. It is saved as `knock_commands` in the web configuration.
 
 Configuration export/import includes `button_action_sounds` and
 `button_action_long` alongside the other button settings. Imports from older
@@ -3107,24 +2923,128 @@ a compatibility alias for `local`.
 Remote mode without a valid HTTPS destination is rejected with `400`. All
 mutations persist atomically using the existing `0600` configuration store.
 
+`local_only: true` means no microphone audio leaves the device. It is accepted
+only while the Home Assistant integration is off and is rejected with `409`
+while it is on; turning the integration on clears it.
+
 ### Integrations
+
+#### GET /api/v1/tuner
+
+The threshold tuner's data. Each call renews a 30 second watch lease on the
+wake word service; while the lease is live, the service writes each
+detector's trace and keeps the audio of its peaks under
+`/run/libreecho/tuner` (tmpfs, mode 0600, override with
+`LIBREECHO_TUNER_DIR`). Audio is never written while nobody is watching, at
+most 8 clips per detector are kept, and they are deleted 5 minutes after the
+lease lapses, by `POST /api/v1/tuner/clear`, or on restart.
+
+Returns `{available, watching, now_ms, watch_ms, forget_ms, detectors}`.
+`available` is false when no wake word service runs. Each detector:
+
+| Field | Meaning |
+| --- | --- |
+| `name` | `wake`, `wake2` (second wake word) or `stop` |
+| `label` | the word's name, for example `Alexa` |
+| `control` | the setting the threshold moves: `wake_sensitivity` or `stop_sensitivity` |
+| `now_ms`, `bucket_ms` | when the trace was written, and the bucket width (200 ms) |
+| `scores` | 600 bucket maxima in thousandths, oldest first; `-1` where the detector was not listening |
+| `floor` | scores at or above this start a peak (0.3) |
+| `threshold`, `default`, `min`, `max`, `step` | the live threshold, the model's own cutoff, the reachable range and the step |
+| `peaks` | up to 8 `{t_ms, score, threshold, fired, clip}`; `clip` is a clip id or `null` |
+
+Times are the device's monotonic milliseconds; the top-level `now_ms` is the
+time of the response, so a peak is `now_ms - t_ms` old.
+
+#### PUT /api/v1/tuner/{name}
+
+Sets a detector's threshold, live, and saves it. Requires `X-LibreEcho-CSRF`.
+Body: `{"threshold": 0.85}` (0 to 1). The value is clamped to `min..max` and
+stepped: sensitivity 50 is the default threshold and each point lowers it by
+`step`, so the wake word's sensitivity (the same one `PUT /api/v1/wake-word`
+sets) and the stop word's own `stop_sensitivity` (saved in the configuration)
+follow. Returns `{name, control, sensitivity, threshold}` with the threshold
+actually applied. A malformed body returns 400, a detector with no current
+trace 404, and a detector whose threshold cannot be set 409.
+
+#### GET /api/v1/tuner/clips/{id}
+
+Downloads the audio of one peak as `audio/wav`: about 1.3 s of 16 kHz mono
+audio ending at the peak's highest score. An unknown or malformed id returns
+404 with the JSON error envelope.
+
+#### POST /api/v1/tuner/clear
+
+Deletes every tuner clip and forgets the peaks; the scores stay. Requires
+`X-LibreEcho-CSRF`. Returns `{"cleared": true}`.
 
 #### GET /api/v1/voice/clips
 
-Lists wake near-miss clips. A near miss is a wake score that reaches the
-near-miss floor (0.35) with speech present but stays under the detection
-threshold. Clip capture is off by default. The response reports
-`near_miss_enabled`, `count`, `bytes`, the store `limits` (`max_count` 32,
-`max_bytes` 4 MiB, `max_samples` 32768, `sample_rate` 16000) and the clips
-newest first as `{id, kind, created, bytes}`. Clips are kept under
-`/data/libreecho/voice-clips` as 16 kHz mono WAV files at mode 0600, and the
-oldest are removed first when a bound is reached.
+Lists saved wake training clips. Two kinds are captured, each behind its own
+switch, and both are off by default:
+
+- `near`: a near miss, a wake score that reaches the near-miss floor (0.35)
+  with speech present but stays under the detection threshold.
+- `wake`: an accepted wake, including false wakes, kept so it can be labelled.
+
+Labelled clips have kind `pos` (it was the wake word) or `neg` (it was not).
+The response reports `near_miss_enabled`, `wake_enabled`, `count`, `bytes`,
+`labelled` (`{"positive": N, "negative": N}`), the store `limits`
+(`max_count` 256, `max_bytes` 16 MiB, `max_samples` 32768, `sample_rate`
+16000), the clips newest first as `{id, kind, created, bytes}`, and `upload`
+(the same object as `GET /api/v1/voice/clips/upload`). Clips are
+kept under `/data/libreecho/voice-clips` as 16 kHz mono WAV files at mode
+0600. When a bound is reached the oldest unlabelled clips are removed first,
+then the oldest labelled ones.
 
 #### PUT /api/v1/voice/clips
 
-Enables or disables near-miss clip capture. Requires `X-LibreEcho-CSRF`.
-Body: `{"near_miss_enabled": true}`. Disabling stops new clips; saved clips
-stay until deleted. A non-boolean value returns 400.
+Enables or disables clip capture. Requires `X-LibreEcho-CSRF`. Body:
+`{"near_miss_enabled": true, "wake_enabled": false}`; either field may be
+omitted to keep its saved value, but at least one is required. Disabling stops
+new clips; saved clips stay until deleted. A non-boolean value returns 400.
+The response reports both settings.
+
+#### POST /api/v1/voice/clips/{id}/label
+
+Labels one clip for training. Requires `X-LibreEcho-CSRF`. Body:
+`{"label": "positive"}` or `{"label": "negative"}`. The clip is renamed to
+kind `pos` or `neg` and the response is `{"id": "<new id>", "label": ...}`.
+An unknown clip returns 404 and any other label returns 400. A labelled clip
+can be labelled again to change its label.
+
+#### GET /api/v1/voice/clips/upload
+
+Reports the upload server settings and the last result:
+`{enabled, url, device, delete_after, token_set, last_success, last_attempt,
+last_error, sent, failed}`. Uploads are off until a `url` is saved. The token
+is never returned, only `token_set`. `last_success` and `last_attempt` are
+unix seconds (0 = never); `sent` and `failed` count the last batch, and
+`last_error` is the curl exit code of its last failure (0 = none; 7 = could not
+connect, 22 = the server refused the clip, 28 = timed out, 60 = untrusted
+certificate).
+
+When uploads are on, every new clip and every relabelled clip is sent once, in
+the background, by the device's curl as `multipart/form-data` to `url`: field
+`clip` (the WAV), `id`, `kind` and `device`, with `Authorization: Bearer
+<token>` when a token is set and an `X-LibreEcho-Device` header. Any 2xx
+response counts as delivered. `tools/wake_clips_receiver.py` is a matching
+receiver.
+
+#### PUT /api/v1/voice/clips/upload
+
+Changes the upload settings. Requires `X-LibreEcho-CSRF`. Body: any of `url`
+(`http://` or `https://`, or `""` to turn uploads off), `token` (1 to 127 of
+`A-Za-z0-9._~+/=-`, or `""` to forget it; omit it to keep the saved one),
+`device` (1 to 32 of `A-Za-z0-9._-`, or `""` for the hostname) and
+`delete_after` (delete each clip from the device once the server accepts it).
+Returns the `GET` object. Invalid values return 400. The token is stored at
+mode 0600 apart from the other settings.
+
+#### POST /api/v1/voice/clips/upload/send
+
+Queues every clip on the device for upload and returns `{"queued": N}`.
+Requires `X-LibreEcho-CSRF`. Returns 409 when no upload server is set.
 
 #### GET /api/v1/voice/clips/{id}
 
@@ -3140,32 +3060,6 @@ not exist.
 
 Deletes every saved clip. Requires `X-LibreEcho-CSRF`. Returns
 `{"removed": N}`.
-
-#### GET /api/v1/spotify
-
-Returns the current Spotify Connect status. This endpoint is read-only; `HEAD`
-and other unsupported methods return `405`.
-
-**Response:**
-```json
-{
-  "ok": true,
-  "data": {
-    "installed": true,
-    "enabled": false,
-    "playing": false,
-    "device_name": "LibreEcho (mock)",
-    "status": "stopped"
-  },
-  "error": null
-}
-```
-
-`installed` reports whether the Spotify Connect daemon is present in the image;
-it is separate from `enabled`. `status` is `unavailable` when the daemon is not
-installed, `stopped` when installed but disabled, `ready` when enabled, and
-`playing` during playback. `device_name` is the name shown by Spotify and is
-JSON-escaped, including when it contains quotes or backslashes.
 
 #### GET /api/v1/sendspin
 
@@ -3267,12 +3161,11 @@ and the CSRF header.
 Update integration toggles. The `rest` integration is the canonical LAN REST API access control: its `enabled` value mirrors the effective LAN API state, and its `forced` value is true when development binding keeps access enabled regardless of persisted `api_lan`.
 
 The `home-assistant` toggle also selects the active voice pipeline. Enabling it
-persists `home-assistant` mode, records the previous pipeline so a later disable
-restores it, and clears local-only processing in the same transition (microphone
-audio leaves the device). Disabling it persists and restores the saved pipeline,
-or `local` when none was recorded. Home Assistant mode stops the local
-assistant and speech-to-text daemons but keeps the text-to-speech daemon
-running, because reminders and the `announce` device action speak through it.
+persists `home-assistant` mode and clears local-only processing in the same
+transition (microphone audio leaves the device). Disabling it persists the
+`off` mode, which stops the ESPHome satellite. The text-to-speech daemon keeps
+running in both modes, because timers, alarms and the `announce` device action
+speak through it.
 
 Because the pipeline transition restarts daemons, the response is asynchronous
 on the Linux backend:
@@ -3323,7 +3216,7 @@ The `mqtt` entry stores a setting only: the image has no MQTT client yet, so the
     "home_assistant": { "ready": true },
     "stt": { "engine": "sherpa", "reachable": false },
     "tts": { "engine": "sherpa", "reachable": false },
-    "restart": { "state": "pending", "error": "" }
+    "restart": { "state": "pending", "phase": "starting", "error": "" }
   },
   "error": null
 }
@@ -3480,7 +3373,7 @@ recovery routes included) bypasses the management auth/CSRF gate.
 
 ### LED
 - `GET /api/v1/led` — `data` now also carries `idle_mode`,
-  `idle_auto_off_minutes`, `idle_asleep` and the `sleep_light`,
+  `idle_auto_off_minutes`, `idle_asleep` and the
   `output` and `music` objects matching `ledd` status. Existing controls
   (`colour`/`brightness`/`visualizer_enabled`/`night`/`profiles`) are preserved.
 - `PUT /api/v1/led/idle` — `{"mode":"off"|"indicator"|"always"}` (required) ->
@@ -3495,21 +3388,12 @@ recovery routes included) bypasses the management auth/CSRF gate.
   including a fraction or a string, is `400`) turns the idle light off after that
   long with no activity; `0` (the default) keeps it on, and omitting the field
   keeps the stored value. Only the resting base goes dark: mute, setup/recovery,
-  errors, voice, Bluetooth pairing, announcements, playback and the sleep light
-  are never suppressed, and the sleep light suspends the countdown. Any LED
+  errors, voice, Bluetooth pairing, announcements and playback are never
+  suppressed. Any LED
   request other than a status read is activity (a pattern or meter stop only
   when one was showing), and a web volume change sends `ledd` an `activity`
   request. `idle_asleep` reports whether the idle light is off right now.
-- `PUT /api/v1/led/sleep` — `{"mode":"off"|"solid"|"pulse"}` (required) with
-  optional `brightness` (0..20), `period_ms` (3000..15000), `timer_minutes`
-  (0..720) and `restore_on_boot` (bool). A missing field keeps the current daemon
-  value; a malformed, out-of-range or duplicated field is `400`. Returns the
-  extended LED state.
 
-### Audio / sleep noise
-- `POST /api/v1/audio/noise` — see above; additive `source`/`bed`/`tempo`/
-  `fade_seconds`, existing `colour`/`level`/`minutes` retained, `DELETE`
-  unchanged. Sound effect only, no medical claim; master volume untouched.
 
 ### USB storage / playback
 - `GET /api/v1/storage/usb` — adds `playable_formats`: `["mp3"]`, or
@@ -3520,16 +3404,6 @@ recovery routes included) bypasses the management auth/CSRF gate.
   Opus): refused with `415` unless `radiod` reports the decoder, checked before
   the file is opened so an unknown capability fails closed; the
   `playable_formats` hint is not the enforcement. Path confinement unchanged.
-
-### Voice history
-- `GET /api/v1/assistant/history` -> `voice_history` collection (capacity 10,
-  `history_generation`, bounded previews).
-- `GET /api/v1/assistant/history/{id}` -> `voice_history_entry` (bounded full
-  transcript/response); a non-numeric or unknown id is `404`.
-- `DELETE /api/v1/assistant/history` -> `voice_history_clear` (requires CSRF).
-- `POST /api/v1/assistant/history/clear` -> `history_clear` (clears both rings).
-- `GET /api/v1/assistant/latency` -> the unchanged legacy latency history
-  (twelve timing-only records) the Simulation page depends on.
 
 ### Network / recovery
 - `GET /api/v1/network` — adds `mode` and a `recovery` object matching `networkd`
@@ -3750,8 +3624,7 @@ invented by the UI.
 ### Deterministic local voice stop (0.14 candidate)
 
 Imperative stop/quiet commands bypass model access and sign-in. A ringing timer
-has priority; otherwise device-owned radio, queued speech, and the noise machine
-stop together. Idle/repeated stop is silent and never opens a follow-up turn.
+has priority; otherwise device-owned radio and queued speech stop together. Idle/repeated stop is silent and never opens a follow-up turn.
 Negations and unrelated text are not treated as stop commands. Adapter failure
 is reported rather than claiming success. Phone-owned AirPlay/Bluetooth transport
 is not stopped remotely: a deterministic response explains that the sender owns

@@ -19,6 +19,7 @@
 #include "log.h"
 #include "music_visualizer_protocol.h"
 #include "../timezone.h"
+#include "../dnd.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -74,6 +75,24 @@
 /* Unlit gauge pixels keep a faint trace of the colour so the ring reads as a
    dial with an empty section rather than as a few disconnected pixels. */
 #define METER_TRACK_PERCENT 6U
+/*
+ * Timer layer (owner "timer", sent by timerd): a running timer shows the time
+ * left as an arc that shrinks around the ring, and a ringing timer pulses the
+ * whole ring until it is dismissed. Warm amber, so it is not mistaken for
+ * listening (blue), thinking (purple) or an error (red). The arc is drawn at
+ * a fixed level rather than the idle brightness, so it stays visible when the
+ * idle ring is dimmed or off; do not disturb still caps it to the quiet
+ * brightness in the output stage.  Layer order: see timer_layer().
+ */
+#define TIMER_R 255U
+#define TIMER_G 150U
+#define TIMER_B 40U
+#define TIMER_BRIGHTNESS 55U
+#define TIMER_RING_BRIGHTNESS 100U
+#define TIMER_TRACK_PERCENT 5U
+/* The last stretch of a countdown breathes, so "almost done" is visible. */
+#define TIMER_FINAL_SECONDS 10.0
+#define TIMER_MAX_SECONDS 604800.0
 #define VISUALIZER_TIMEOUT_SECONDS 0.42
 /* v1 decays and the rhythm cooldown run on elapsed time so a faster producer
    frame rate does not speed them up.  The reference step matches the old
@@ -93,7 +112,63 @@
 #define STARTUP_TAIL_PIXELS 4.0
 #define STARTUP_FLOOR 64U
 #define STARTUP_PEAK 255U
-#define NIGHT_POLL_MS 60000
+/* How often the do-not-disturb settings and schedule are re-checked; the web
+   daemon and esphomed also send "dnd_changed" after a write. */
+#define DND_POLL_MS 5000
+/* The night light's slow pulse while do not disturb is on. */
+#define DND_NIGHT_LIGHT_PERIOD_MS 6000U
+/*
+ * Speech-reactive ring.  While a spoken reply plays, its owner sends the
+ * loudness of the audio (0..255, already normalised to the voice) and the
+ * whole ring follows it: a quick rise and a slower fall, so syllables read
+ * without flicker.  The ring keeps a floor between words rather than going
+ * dark, and falls back to that floor if the levels stop arriving.  A start
+ * from another pattern of the same owner fades in over SPEECH_BLEND_S.
+ */
+#define SPEECH_FLOOR 0.22
+#define SPEECH_ATTACK_S 0.045
+#define SPEECH_RELEASE_S 0.22
+#define SPEECH_STALE_S 0.30
+#define SPEECH_BLEND_S 0.25
+/*
+ * The look is the owner's choice.  Glow moves the whole ring.  Bloom is an
+ * arc centred on the front of the device (between pixels 10 and 11) that
+ * widens and brightens with the voice and leaves the back dark.  Drift is a
+ * dim ring with one soft highlight that circles every SPEECH_DRIFT_TURN_S and
+ * flares with the voice.
+ */
+#define SPEECH_STYLE_GLOW  0
+#define SPEECH_STYLE_BLOOM 1
+#define SPEECH_STYLE_DRIFT 2
+#define SPEECH_STYLE_COUNT 3
+#define SPEECH_DRIFT_TURN_S 5.0
+/*
+ * Pointing at the talker.  The voice owner (esphomed) sends the direction
+ * the speech came from, in degrees clockwise from the front viewed from
+ * above (micd's frame, docs/MICROPHONE_ARCHITECTURE.md).  While that owner's
+ * pulse or speech pattern holds the ring, the light gathers towards that
+ * side: the pulse and Glow brighten an arc there over a dimmer ring, Bloom
+ * opens from there instead of the front, and Drift sways about it instead of
+ * circling.  The aim glides to a new direction over AIM_GLIDE_S and fades in
+ * over AIM_FADE_S; it ends when the owner's pattern ends.
+ *
+ * Pixel 10.5 is the front (the two front-centre pixels were found on
+ * hardware).  Which way the index runs round the ring has not been checked
+ * on a device yet: RING_INDEX_CLOCKWISE flips it if the light points to the
+ * mirror side of the talker.
+ */
+#define RING_FRONT_PIXEL 10.5
+#define RING_PIXEL_STEP_DEG 30.0
+#ifndef RING_INDEX_CLOCKWISE
+#define RING_INDEX_CLOCKWISE 1
+#endif
+#define AIM_GLIDE_S 0.25
+#define AIM_FADE_S 0.30
+#define AIM_WIDTH_PX 3.0
+#define AIM_PULSE_BASE 0.25
+#define AIM_GLOW_BASE 0.45
+#define AIM_DRIFT_SWAY_PX 1.2
+#define AIM_DRIFT_SWAY_S 4.0
 
 /* Idle base ring modes (#110).  The indicator is the default: a resting
    device shows two dim green front-centre pixels, so "powered and listening for the
@@ -107,6 +182,17 @@
    identified on hardware as the front-centre pair. */
 #define IDLE_INDICATOR_BRIGHTNESS 20U
 #define IDLE_INDICATOR_PIXEL_A 10U
+/* Ambient ring: glanceable colours Home Assistant sets for its own states (rain
+   coming, a door unlocked, trash day). A resting-ring base, so everything else
+   -- voice, timers, patterns, meters, music, sunrise, the sleep light and do
+   not disturb -- hides it. Up to AMBIENT_SLOTS at once share the ring in equal
+   arcs. Kept in memory only: Home Assistant re-sends what it wants shown. */
+#define AMBIENT_SLOTS 4U
+#define AMBIENT_ID_MAX 16U
+#define AMBIENT_BRIGHTNESS_DEFAULT 25U
+#define AMBIENT_SECONDS_MAX 86400U
+#define AMBIENT_BREATHE_PERIOD_S 4.0
+#define AMBIENT_BREATHE_FLOOR 0.35
 #define IDLE_INDICATOR_PIXEL_B 11U
 #define IDLE_INDICATOR_GREEN 255U
 /* Version of the idle-ring policy recorded beside the persisted idle mode.
@@ -174,8 +260,8 @@ struct led_state {
     struct colour current;
     struct colour boot;
     struct colour profiles[PROFILE_COUNT];
-    /* Night mode: a window in local time during which the ring is capped to
-       the night theme.  Minutes since midnight so a window can cross it. */
+    /* The old light-only night mode.  Do not disturb (src/dnd.h) replaced it;
+       the fields are still loaded so the first start can migrate them. */
     int night_enabled;
     int night_start_minute;
     int night_end_minute;
@@ -193,6 +279,16 @@ struct led_state {
     unsigned int sleep_period_ms;
     int sleep_timer_minutes;
     int sleep_restore_on_boot;
+    /* The ring follows the assistant's voice while it replies; on by
+       default.  Off leaves the turn's own pattern running instead. */
+    int speech_reactive;
+    int speech_style;
+    /* Point the voice ring at the talker; on by default. */
+    int ring_aim;
+};
+
+static const char *const speech_style_names[SPEECH_STYLE_COUNT] = {
+    "glow", "bloom", "drift"
 };
 
 
@@ -274,6 +370,22 @@ struct daemon_context {
     char pattern_previous_owner[32];
     struct colour pattern_saved;
     int pattern_saved_animation;
+    /* PATTERN_SPEECH: the last level received, the smoothed envelope shown,
+       and the brightness fraction the fade-in starts from. */
+    double speech_target;
+    double speech_env;
+    double speech_level_at;
+    double speech_rendered_at;
+    double speech_from;
+    /* Aim at the talker: the owner it belongs to, the target and shown
+       positions in pixels (0..12, see RING_FRONT_PIXEL), and the fade. */
+    char aim_owner[32];
+    int aim_active;
+    unsigned int aim_deg;
+    double aim_target_px;
+    double aim_shown_px;
+    double aim_weight;
+    double aim_rendered_at;
     int visualizer_enabled;
     int visualizer_active;
     char visualizer_owner[32];
@@ -308,10 +420,24 @@ struct daemon_context {
     struct colour meter_colour;
     double meter_expires;
     char meter_owner[32];
+    /* Timer layer: timer_end is when the shown timer runs out (monotonic
+       seconds), or the frozen time left while paused. */
+    int timer_active;
+    int timer_ringing;
+    int timer_paused;
+    double timer_end;
+    double timer_total;
+    double timer_paused_left;
+    double timer_ring_started;
     struct pixel rendered_pixels[RING_PIXELS];
-    double night_next_check;
-    int night_last_active;
-    int night_schedule_initialized;
+    /* Do not disturb (src/dnd.h): the followed settings and whether the mode
+       is on now.  While on, the ring is capped to the quiet brightness and
+       the resting ring follows dnd.ring. */
+    struct le_dnd dnd;
+    int dnd_active;
+    int dnd_initialized;
+    double dnd_next_check;
+    double dnd_light_started;
     /* Common output stage diagnostics (#66). */
     struct led_output_state output_state;
     struct led_output_diag output_diag;
@@ -336,6 +462,14 @@ struct daemon_context {
     double sleep_started;
     /* Sunrise wake light (UI #447): a base-layer owner that outranks the idle
        and sleep bases but not voice, playback, meters or the visualiser. */
+    struct {
+        char id[AMBIENT_ID_MAX];       /* empty: slot free */
+        struct led_rgb colour;
+        unsigned int brightness;       /* 1..100 */
+        int breathe;
+        double expires;                /* monotonic seconds, 0 = until cleared */
+    } ambient[AMBIENT_SLOTS];
+    double ambient_started;            /* breathe phase origin */
     int sunrise_active;
     double sunrise_started;   /* monotonic seconds */
     double sunrise_seconds;   /* fade length */
@@ -358,7 +492,7 @@ struct daemon_context {
    indicator needs a state you can read at a glance, which neither the pulse
    nor the 1.5s meter can express. */
 enum pattern_kind { PATTERN_NONE = 0, PATTERN_PULSE, PATTERN_FLASH,
-                    PATTERN_SOLID };
+                    PATTERN_SOLID, PATTERN_SPEECH };
 enum visualizer_mood {
     VISUALIZER_MOOD_CALM = 0,
     VISUALIZER_MOOD_BALANCED,
@@ -456,6 +590,7 @@ static int write_number_file(const char *path, unsigned int value)
 static unsigned int scale_channel(unsigned int channel, unsigned int brightness);
 
 static void apply_base_state(struct daemon_context *ctx, double now);
+static int ambient_breathing(const struct daemon_context *ctx);
 static void apply_base_layer(struct daemon_context *ctx, double now);
 static void sleep_tick(struct daemon_context *ctx, double now);
 static void output_logical_rgb(struct daemon_context *ctx,
@@ -656,36 +791,25 @@ static int hardware_write_pixels(const struct hardware *hw,
 }
 
 /*
- * Night mode caps what the ring may draw during a window of local time.
+ * Do not disturb caps what the ring may draw while it is on.
  *
  * It is a cap rather than a replacement so the device stays informative:
  * listening, thinking and error still show their own colours, just dimmed
- * to the night theme's brightness.  Replacing them outright would make a
- * bedside speaker silent about what it is doing, which is worse than a
- * faint glow.
+ * to the quiet brightness.  Replacing them outright would make a bedside
+ * speaker silent about what it is doing, which is worse than a faint glow.
+ * (The function names are the old night mode's; per-pixel renderers call
+ * night_capped().)
  */
-static int night_mode_active(const struct led_state *state)
+static int quiet_cap_active(const struct daemon_context *ctx)
 {
-    time_t now;
-    struct tm tm;
-    int minute;
+    return ctx->dnd_active;
+}
 
-    if (!state->night_enabled)
-        return 0;
-    /* Follow a time zone changed in Device settings or by Home Assistant (#371). */
-    (void)le_timezone_follow(NULL);
-    now = time(NULL);
-    if (!localtime_r(&now, &tm))
-        return 0;
-    minute = tm.tm_hour * 60 + tm.tm_min;
-    if (state->night_start_minute == state->night_end_minute)
-        return 0;
-    if (state->night_start_minute < state->night_end_minute)
-        return minute >= state->night_start_minute &&
-               minute < state->night_end_minute;
-    /* The usual case: the window crosses midnight. */
-    return minute >= state->night_start_minute ||
-           minute < state->night_end_minute;
+static unsigned int quiet_cap(const struct daemon_context *ctx)
+{
+    int cap = ctx->dnd.quiet_brightness;
+
+    return cap < 0 ? 0U : cap > 100 ? 100U : (unsigned int)cap;
 }
 
 static struct colour night_capped(const struct daemon_context *ctx,
@@ -693,9 +817,9 @@ static struct colour night_capped(const struct daemon_context *ctx,
 {
     unsigned int cap;
 
-    if (!night_mode_active(&ctx->state))
+    if (!quiet_cap_active(ctx))
         return c;
-    cap = (unsigned int)ctx->state.profiles[PROFILE_NIGHT].brightness;
+    cap = quiet_cap(ctx);
     if ((unsigned int)c.brightness > cap)
         c.brightness = (int)cap;
     return c;
@@ -972,11 +1096,9 @@ static void night_cap_pixels(const struct daemon_context *ctx,
     unsigned int maximum;
     size_t i;
 
-    if (!night_mode_active(&ctx->state))
+    if (!quiet_cap_active(ctx))
         return;
-    cap = (unsigned int)ctx->state.profiles[PROFILE_NIGHT].brightness;
-    if (cap > 100U)
-        cap = 100U;
+    cap = quiet_cap(ctx);
     cap = (cap * 255U + 50U) / 100U;
     for (i = 0; i < RING_PIXELS; i++) {
         maximum = pixels[i].r;
@@ -1063,49 +1185,52 @@ static void output_pixels(struct daemon_context *ctx,
     output_logical_rgb(ctx, frame, brightness);
 }
 
-static void night_schedule_tick(struct daemon_context *ctx, double now)
-{
-    int active = night_mode_active(&ctx->state);
+static int base_layer_visible(const struct daemon_context *ctx);
 
-    if (!ctx->night_schedule_initialized) {
-        ctx->night_schedule_initialized = 1;
-        ctx->night_last_active = active;
-        ctx->night_next_check = ctx->state.night_enabled
-                              ? now + NIGHT_POLL_MS / 1000.0 : 0.0;
+/* Re-read the do-not-disturb settings (at most every DND_POLL_MS unless
+   forced) and redraw the resting ring when the mode or its look changed. */
+static void dnd_tick(struct daemon_context *ctx, double now, int force)
+{
+    const struct le_dnd *settings;
+    int changed = 0, active, look_changed;
+
+    if (!force && ctx->dnd_initialized && now < ctx->dnd_next_check)
+        return;
+    ctx->dnd_next_check = now + DND_POLL_MS / 1000.0;
+    if (force)
+        le_dnd_follow_invalidate();
+    /* Follow a time zone changed in Device settings or by Home Assistant (#371). */
+    (void)le_timezone_follow(NULL);
+    settings = le_dnd_follow(NULL, &changed);
+    active = le_dnd_active(settings, time(NULL));
+    look_changed = ctx->dnd.ring != settings->ring ||
+                   ctx->dnd.pulse != settings->pulse ||
+                   ctx->dnd.indicator != settings->indicator ||
+                   ctx->dnd.quiet_brightness != settings->quiet_brightness;
+    if (ctx->dnd_initialized && active == ctx->dnd_active && !look_changed) {
+        ctx->dnd = *settings;
         return;
     }
-    if (!ctx->state.night_enabled)
-        ctx->night_next_check = 0.0;
-    else if (ctx->night_next_check <= 0.0)
-        ctx->night_next_check = now + NIGHT_POLL_MS / 1000.0;
-    if (active != ctx->night_last_active) {
-        ctx->night_last_active = active;
-        if (!ctx->startup_animation_active && !ctx->test_active &&
-            !ctx->pattern_active && !ctx->visualizer_active &&
-            !ctx->meter_active && !ctx->animation_active)
-            apply_base_state(ctx, now);
-    }
-    if (ctx->night_next_check > 0.0 && now >= ctx->night_next_check)
-        ctx->night_next_check = now + NIGHT_POLL_MS / 1000.0;
+    if (active && (!ctx->dnd_active || !ctx->dnd_initialized))
+        ctx->dnd_light_started = now;
+    ctx->dnd = *settings;
+    ctx->dnd_active = active;
+    if (ctx->dnd_initialized && !ctx->startup_animation_active &&
+        base_layer_visible(ctx))
+        apply_base_state(ctx, now);
+    ctx->dnd_initialized = 1;
+    (void)changed;
 }
 
-static int night_schedule_timeout(const struct daemon_context *ctx,
-                                  double now)
+static int dnd_timeout(const struct daemon_context *ctx, double now)
 {
     double remaining;
-    int timeout;
 
-    if (!ctx->state.night_enabled)
-        return -1;
-    if (!ctx->night_schedule_initialized || ctx->night_next_check <= now)
+    if (!ctx->dnd_initialized || ctx->dnd_next_check <= now)
         return 0;
-    remaining = ctx->night_next_check - now;
-    timeout = (int)(remaining * 1000.0);
-    if ((double)timeout < remaining * 1000.0)
-        timeout++;
-    if (timeout < 1)
-        timeout = 1;
-    return timeout > NIGHT_POLL_MS ? NIGHT_POLL_MS : timeout;
+    remaining = (ctx->dnd_next_check - now) * 1000.0;
+    return remaining <= 1.0 ? 1 : remaining > DND_POLL_MS ? DND_POLL_MS
+                                                         : (int)remaining + 1;
 }
 
 /* 0..1 smooth falloff: 1 at x=0, 0 at x>=1 (half a cosine). */
@@ -1649,6 +1774,13 @@ static int parse_request(const char *text, struct request *request)
     return 0;
 }
 
+static int json_object_has(struct json_span object, const char *name)
+{
+    struct json_span value;
+
+    return json_object_find(object, name, &value) == 1;
+}
+
 static int get_arg_unsigned(const struct request *request, const char *name,
                             unsigned int *out, unsigned int max)
 {
@@ -1750,6 +1882,9 @@ static void default_state(struct led_state *state)
     state->sleep_period_ms = 8000U;
     state->sleep_timer_minutes = 0;
     state->sleep_restore_on_boot = 0;
+    state->speech_reactive = 1;
+    state->speech_style = SPEECH_STYLE_GLOW;
+    state->ring_aim = 1;
 }
 
 static void read_colour(struct json_span object, struct colour *colour,
@@ -1871,6 +2006,18 @@ static void load_state(struct led_state *state)
         if (get_arg_unsigned(&r, "restore_on_boot", &v, 1) == 0)
             state->sleep_restore_on_boot = (int)v;
     }
+    /* Absent in a state file from before the setting existed: stays on. */
+    if (json_object_find(root, "speech", &object) == 1 &&
+        json_span_is_object(object)) {
+        struct request r = { .args = object, .have_args = 1 };
+        unsigned int v;
+        if (get_arg_unsigned(&r, "reactive", &v, 1) == 0)
+            state->speech_reactive = (int)v;
+        if (get_arg_unsigned(&r, "style", &v, SPEECH_STYLE_COUNT - 1U) == 0)
+            state->speech_style = (int)v;
+        if (get_arg_unsigned(&r, "aim", &v, 1) == 0)
+            state->ring_aim = (int)v;
+    }
 }
 
 static int persist_state(const struct led_state *state);
@@ -1887,6 +2034,49 @@ static void finish_idle_policy_upgrade(struct led_state *state)
         le_log_info("ledd: idle ring reset to the green indicator for this release");
     } else {
         le_log_warn("ledd: idle ring upgrade not persisted; will retry next boot");
+    }
+}
+
+/*
+ * One-time move to do not disturb (src/dnd.h).  The first start without a
+ * dnd.json writes one from what this device had: the old switch (the flag
+ * file), night mode's window and brightness, and the sleep light's style.
+ * Night mode becomes the schedule, so it now silences sounds too; the
+ * sleep light becomes the night light shown while the mode is on, and its
+ * manual switch is turned off so it does not also glow all day.
+ */
+static void dnd_migrate(struct led_state *state)
+{
+    struct le_dnd d;
+    int was_on;
+
+    if (le_dnd_load(NULL, &d) != 0)
+        return;
+    was_on = d.manual == 1;
+    le_dnd_defaults(&d);
+    d.schedule = state->night_enabled ? 1 : 0;
+    d.start_minute = state->night_start_minute;
+    d.end_minute = state->night_end_minute;
+    d.quiet_brightness = (int)(state->profiles[PROFILE_NIGHT].brightness > 100U
+                               ? 100U : state->profiles[PROFILE_NIGHT].brightness);
+    if (state->sleep_mode != SLEEP_MODE_OFF) {
+        d.ring = LE_DND_RING_NIGHT_LIGHT;
+        d.pulse = state->sleep_mode == SLEEP_MODE_PULSE;
+    }
+    if (was_on)
+        le_dnd_set(&d, 1, time(NULL));
+    if (le_dnd_save(NULL, &d) != 0) {
+        le_log_warn("ledd: do not disturb settings not migrated yet; will retry next start");
+        return;
+    }
+    le_log_info("ledd: night mode and the sleep light moved into do not disturb");
+    if (state->night_enabled || state->sleep_mode != SLEEP_MODE_OFF ||
+        state->sleep_restore_on_boot) {
+        state->night_enabled = 0;
+        state->sleep_mode = SLEEP_MODE_OFF;
+        state->sleep_restore_on_boot = 0;
+        if (persist_state(state) != 0)
+            le_log_warn("ledd: old night and sleep light settings not cleared");
     }
 }
 
@@ -1909,6 +2099,7 @@ static int persist_state(const struct led_state *state)
         "\"idle\":{\"mode\":%d,\"policy\":%u,\"auto_off_minutes\":%d},"
         "\"sleep\":{\"mode\":%d,\"brightness\":%u,\"period_ms\":%u,"
         "\"timer_minutes\":%d,\"restore_on_boot\":%d},"
+        "\"speech\":{\"reactive\":%d,\"style\":%d,\"aim\":%d},"
         "\"profiles\":{",
         state->current.r, state->current.g, state->current.b,
         state->current.brightness, state->boot.r, state->boot.g, state->boot.b,
@@ -1917,7 +2108,9 @@ static int persist_state(const struct led_state *state)
         state->idle_mode, IDLE_POLICY_VERSION, state->idle_auto_off_minutes,
         state->sleep_mode,
         state->sleep_brightness, state->sleep_period_ms,
-        state->sleep_timer_minutes, state->sleep_restore_on_boot);
+        state->sleep_timer_minutes, state->sleep_restore_on_boot,
+        state->speech_reactive ? 1 : 0, state->speech_style,
+        state->ring_aim ? 1 : 0);
     if (n < 0 || (size_t)n >= sizeof(text))
         return -1;
     for (i = 0; i < PROFILE_COUNT; i++) {
@@ -2472,6 +2665,93 @@ static void start_meter(struct daemon_context *ctx, unsigned int value,
         le_music_director_interrupt(&ctx->music_director);
 }
 
+/* Voice indicators keep the ring while a turn runs, even over a ringing timer. */
+static int pattern_is_voice(const struct daemon_context *ctx)
+{
+    return ctx->pattern_active &&
+           (!strcmp(ctx->pattern_owner, "esphome") ||
+            !strcmp(ctx->pattern_owner, "wakeword") ||
+            !strcmp(ctx->pattern_owner, "voice-listening"));
+}
+
+/*
+ * The ring's one layer order, highest first:
+ *
+ *   voice turn  >  ringing timer  >  HA light, set_ring and the volume meter
+ *   >  timer countdown  >  music visualiser  >  ambient glance  >  idle ring
+ *
+ * Do not disturb sits outside the order: it caps whatever is drawn at the
+ * quiet brightness, and its ring setting only changes the idle base.  So a
+ * countdown still shows, dimmed, when do not disturb has the ring off.
+ *
+ * Which layer the timer takes: 2 ringing, 1 countdown, 0 none.
+ */
+static int timer_layer(const struct daemon_context *ctx)
+{
+    if (!ctx->timer_active || ctx->test_active ||
+        ctx->startup_animation_active)
+        return 0;
+    if (ctx->timer_ringing)
+        return pattern_is_voice(ctx) ? 0 : 2;
+    return ctx->pattern_active || ctx->meter_active ? 0 : 1;
+}
+
+static void apply_timer(struct daemon_context *ctx, double now)
+{
+    struct pixel pixels[RING_PIXELS];
+    double left, fraction, wave = 1.0;
+    size_t i;
+
+    if (ctx->timer_ringing) {
+        double phase = (now - ctx->timer_ring_started) * 1.25;
+
+        phase -= (double)(long)phase;
+        wave = 0.25 + 0.75 * (0.5 + 0.5 * sine_approx(phase * 6.28318530717958647692));
+        for (i = 0; i < RING_PIXELS; i++) {
+            pixels[i].r = (unsigned int)(TIMER_R * wave);
+            pixels[i].g = (unsigned int)(TIMER_G * wave);
+            pixels[i].b = (unsigned int)(TIMER_B * wave);
+        }
+        output_pixels(ctx, pixels, TIMER_RING_BRIGHTNESS);
+        return;
+    }
+    left = ctx->timer_paused ? ctx->timer_paused_left : ctx->timer_end - now;
+    if (left < 0.0)
+        left = 0.0;
+    fraction = ctx->timer_total > 0.0 ? left / ctx->timer_total : 0.0;
+    if (fraction > 1.0)
+        fraction = 1.0;
+    if (!ctx->timer_paused && left < TIMER_FINAL_SECONDS) {
+        double phase = now * 1.0;
+
+        phase -= (double)(long)phase;
+        wave = 0.45 + 0.55 * (0.5 + 0.5 * sine_approx(phase * 6.28318530717958647692));
+    }
+    {
+        /* Lit pixels run from pixel 0 around the ring; the last one fades out as
+           its share of the time runs down, so the arc never jumps. A timer
+           with any time left keeps at least a sliver of its first pixel. */
+        double lit = fraction * RING_PIXELS;
+        unsigned int whole = (unsigned int)lit;
+        unsigned int partial = (unsigned int)((lit - whole) * 100.0);
+
+        if (left > 0.0 && whole == 0 && partial < 15U)
+            partial = 15U;
+        for (i = 0; i < RING_PIXELS; i++) {
+            unsigned int level = i < whole ? 100U
+                               : i == whole ? (partial > TIMER_TRACK_PERCENT ? partial : TIMER_TRACK_PERCENT)
+                               : TIMER_TRACK_PERCENT;
+            /* A paused timer shows its arc steady at half strength. */
+            double scale = level / 100.0 * wave * (ctx->timer_paused ? 0.5 : 1.0);
+
+            pixels[i].r = (unsigned int)(TIMER_R * scale);
+            pixels[i].g = (unsigned int)(TIMER_G * scale);
+            pixels[i].b = (unsigned int)(TIMER_B * scale);
+        }
+    }
+    output_pixels(ctx, pixels, TIMER_BRIGHTNESS);
+}
+
 /*
  * Smooth sleep pulse (#364).  The IS31FL3236 has 8-bit PWM and the output is
  * gamma 2, so at sleep brightness the whole breath spans almost no PWM codes:
@@ -2572,16 +2852,15 @@ static void sleep_pulse_render(struct daemon_context *ctx,
 /* Sleep light (#101): a low-priority persistent owner.  The pulse phase is
    absolute from activation, so pre-emption and resume are continuous rather
    than restarting the waveform. */
-static void apply_sleep_light(struct daemon_context *ctx, double now)
+static void apply_glow(struct daemon_context *ctx, double now, int pulse,
+                       unsigned int brightness, unsigned int period_ms,
+                       double started)
 {
-    struct colour c = {255U, 40U, 0U, ctx->state.sleep_brightness};
+    struct colour c = {255U, 40U, 0U, brightness};
 
-    if (c.brightness > SLEEP_BRIGHTNESS_MAX)
-        c.brightness = SLEEP_BRIGHTNESS_MAX;
-    if (ctx->state.sleep_mode == SLEEP_MODE_PULSE &&
-        ctx->state.sleep_period_ms > 0U) {
-        double period = ctx->state.sleep_period_ms / 1000.0;
-        double phase = (now - ctx->sleep_started) / period;
+    if (pulse && period_ms > 0U) {
+        double period = period_ms / 1000.0;
+        double phase = (now - started) / period;
         double wave;
 
         phase -= (double)(long long)phase;
@@ -2594,6 +2873,36 @@ static void apply_sleep_light(struct daemon_context *ctx, double now)
         return;
     }
     hardware_apply(ctx, &c);
+}
+
+static void apply_sleep_light(struct daemon_context *ctx, double now)
+{
+    unsigned int brightness = ctx->state.sleep_brightness;
+
+    if (brightness > SLEEP_BRIGHTNESS_MAX)
+        brightness = SLEEP_BRIGHTNESS_MAX;
+    apply_glow(ctx, now, ctx->state.sleep_mode == SLEEP_MODE_PULSE, brightness,
+               ctx->state.sleep_period_ms, ctx->sleep_started);
+}
+
+/* The resting ring is a night light while do not disturb is on and the
+   owner chose it (and no manual sleep light or sunrise outranks it). */
+static int dnd_night_light(const struct daemon_context *ctx)
+{
+    return ctx->dnd_active && ctx->dnd.ring == LE_DND_RING_NIGHT_LIGHT &&
+           !ctx->sleep_active && !ctx->sunrise_active;
+}
+
+/* The resting ring animates by itself: a pulsing sleep or night light. */
+static int base_pulsing(const struct daemon_context *ctx)
+{
+    if (ctx->sunrise_active)
+        return 0;
+    if (ctx->sleep_active)
+        return ctx->state.sleep_mode == SLEEP_MODE_PULSE;
+    if (dnd_night_light(ctx))
+        return ctx->dnd.pulse;
+    return ambient_breathing(ctx);
 }
 
 static void sleep_tick(struct daemon_context *ctx, double now)
@@ -2670,6 +2979,162 @@ static void apply_sunrise_light(struct daemon_context *ctx, double now)
     hardware_apply(ctx, &c);
 }
 
+static unsigned int ambient_count(const struct daemon_context *ctx)
+{
+    unsigned int i, n = 0;
+
+    for (i = 0; i < AMBIENT_SLOTS; i++)
+        n += ctx->ambient[i].id[0] != '\0';
+    return n;
+}
+
+/* Shown only when nothing in the resting ring outranks it. */
+static int ambient_visible(const struct daemon_context *ctx)
+{
+    return ambient_count(ctx) && !ctx->sunrise_active && !ctx->sleep_active &&
+           !ctx->dnd_active;
+}
+
+static int ambient_breathing(const struct daemon_context *ctx)
+{
+    unsigned int i;
+
+    if (!ambient_visible(ctx))
+        return 0;
+    for (i = 0; i < AMBIENT_SLOTS; i++)
+        if (ctx->ambient[i].id[0] && ctx->ambient[i].breathe)
+            return 1;
+    return 0;
+}
+
+/* Each set slot gets an equal arc, in the order they were set, starting at
+   the front pixel and running round the ring. Slots are drawn relative to
+   the brightest one, which sets the frame brightness, so a dim glance next
+   to a bright one stays dim. */
+static void apply_ambient(struct daemon_context *ctx, double now)
+{
+    struct pixel pixels[RING_PIXELS];
+    unsigned int order[AMBIENT_SLOTS];
+    unsigned int n = 0, i, top = 1U;
+    double wave = 1.0;
+
+    for (i = 0; i < AMBIENT_SLOTS; i++)
+        if (ctx->ambient[i].id[0]) {
+            order[n++] = i;
+            if (ctx->ambient[i].brightness > top)
+                top = ctx->ambient[i].brightness;
+        }
+    {
+        double phase = (now - ctx->ambient_started) / AMBIENT_BREATHE_PERIOD_S;
+
+        phase -= (double)(long long)phase;
+        if (phase < 0.0)
+            phase += 1.0;
+        wave = AMBIENT_BREATHE_FLOOR + (1.0 - AMBIENT_BREATHE_FLOOR) *
+               (0.5 - 0.5 * sine_approx(phase * 6.28318530717958647692 +
+                                        1.57079632679489661923));
+    }
+    for (i = 0; i < RING_PIXELS; i++) {
+        unsigned int pixel = (IDLE_INDICATOR_PIXEL_A + i) % RING_PIXELS;
+        unsigned int slot = n ? order[(i * n) / RING_PIXELS] : 0U;
+        double scale = (double)ctx->ambient[slot].brightness / (double)top;
+
+        if (ctx->ambient[slot].breathe)
+            scale *= wave;
+        pixels[pixel] = n ? (struct pixel){
+            (unsigned int)(ctx->ambient[slot].colour.r * scale + 0.5),
+            (unsigned int)(ctx->ambient[slot].colour.g * scale + 0.5),
+            (unsigned int)(ctx->ambient[slot].colour.b * scale + 0.5)}
+            : (struct pixel){0, 0, 0};
+    }
+    output_pixels(ctx, pixels, top);
+}
+
+/* Drops glances whose time is up. Returns 1 when one was dropped. */
+static int ambient_expire(struct daemon_context *ctx, double now)
+{
+    unsigned int i;
+    int dropped = 0;
+
+    for (i = 0; i < AMBIENT_SLOTS; i++)
+        if (ctx->ambient[i].id[0] && ctx->ambient[i].expires > 0.0 &&
+            now >= ctx->ambient[i].expires) {
+            ctx->ambient[i].id[0] = '\0';
+            dropped = 1;
+        }
+    return dropped;
+}
+
+/* Milliseconds until the next glance expires, or -1. */
+static int ambient_timeout(const struct daemon_context *ctx, double now)
+{
+    double soonest = 0.0, remaining;
+    unsigned int i;
+
+    for (i = 0; i < AMBIENT_SLOTS; i++)
+        if (ctx->ambient[i].id[0] && ctx->ambient[i].expires > 0.0 &&
+            (soonest <= 0.0 || ctx->ambient[i].expires < soonest))
+            soonest = ctx->ambient[i].expires;
+    if (soonest <= 0.0)
+        return -1;
+    remaining = (soonest - now) * 1000.0;
+    return remaining <= 1.0 ? 1 : remaining >= 2147483647.0 ? 2147483647 :
+           (int)remaining;
+}
+
+static int ambient_id_valid(const char *id)
+{
+    size_t i, n = strlen(id);
+
+    if (!n || n >= AMBIENT_ID_MAX)
+        return 0;
+    for (i = 0; i < n; i++)
+        if (!((id[i] >= 'a' && id[i] <= 'z') || (id[i] >= '0' && id[i] <= '9') ||
+              id[i] == '_' || id[i] == '-'))
+            return 0;
+    return 1;
+}
+
+/* {"ambient":[{"id":..,"r":..,"g":..,"b":..,"brightness":..,"effect":..,
+   "remaining_ms":..}],"ambient_visible":bool} for status and replies. */
+static int ambient_json(const struct daemon_context *ctx, double now,
+                        char *out, size_t size)
+{
+    size_t used = 0;
+    unsigned int i;
+    int n, first = 1;
+
+    n = snprintf(out, size, "\"ambient\":[");
+    if (n < 0 || (size_t)n >= size)
+        return -1;
+    used = (size_t)n;
+    for (i = 0; i < AMBIENT_SLOTS; i++) {
+        double left;
+
+        if (!ctx->ambient[i].id[0])
+            continue;
+        left = ctx->ambient[i].expires > 0.0
+            ? (ctx->ambient[i].expires - now) * 1000.0 : 0.0;
+        n = snprintf(out + used, size - used,
+                     "%s{\"id\":\"%s\",\"r\":%u,\"g\":%u,\"b\":%u,"
+                     "\"brightness\":%u,\"effect\":\"%s\",\"remaining_ms\":%u}",
+                     first ? "" : ",", ctx->ambient[i].id,
+                     ctx->ambient[i].colour.r, ctx->ambient[i].colour.g,
+                     ctx->ambient[i].colour.b, ctx->ambient[i].brightness,
+                     ctx->ambient[i].breathe ? "breathe" : "solid",
+                     left > 0.0 ? (unsigned int)left : 0U);
+        if (n < 0 || (size_t)n >= size - used)
+            return -1;
+        used += (size_t)n;
+        first = 0;
+    }
+    n = snprintf(out + used, size - used, "],\"ambient_visible\":%s",
+                 ambient_visible(ctx) ? "true" : "false");
+    if (n < 0 || (size_t)n >= size - used)
+        return -1;
+    return (int)(used + (size_t)n);
+}
+
 static void apply_base_state(struct daemon_context *ctx, double now)
 {
     struct pixel pixels[RING_PIXELS];
@@ -2682,6 +3147,31 @@ static void apply_base_state(struct daemon_context *ctx, double now)
     }
     if (ctx->sleep_active) {
         apply_sleep_light(ctx, now);
+        return;
+    }
+    if (ctx->dnd_active) {
+        /* Do not disturb: a night light, the indicator dot, or dark. */
+        if (dnd_night_light(ctx)) {
+            apply_glow(ctx, now, ctx->dnd.pulse, quiet_cap(ctx),
+                       DND_NIGHT_LIGHT_PERIOD_MS, ctx->dnd_light_started);
+            return;
+        }
+        if (ctx->dnd.indicator || ctx->dnd.ring == LE_DND_RING_OFF) {
+            /* One pure red front LED, the counterpart of the green idle
+               indicator: mixed colours wash out at these levels. */
+            for (i = 0; i < RING_PIXELS; i++)
+                pixels[i] = (struct pixel){0, 0, 0};
+            if (ctx->dnd.indicator)
+                pixels[IDLE_INDICATOR_PIXEL_A] = (struct pixel){255U, 0U, 0U};
+            output_pixels(ctx, pixels,
+                          ctx->dnd.indicator ? IDLE_INDICATOR_BRIGHTNESS : 0U);
+            return;
+        }
+    }
+    if (ambient_visible(ctx)) {
+        /* Ambient glances outrank the plain resting ring and its idle
+           auto-off: Home Assistant asked for them to be seen. */
+        apply_ambient(ctx, now);
         return;
     }
     if (ctx->idle_base_asleep) {
@@ -2721,7 +3211,7 @@ static int base_layer_visible(const struct daemon_context *ctx)
 {
     return !ctx->visualizer_active && !ctx->animation_active &&
            !ctx->pattern_active && !ctx->test_active && !ctx->meter_active &&
-           !ctx->startup_animation_active;
+           !ctx->startup_animation_active && !ctx->timer_active;
 }
 
 static double idle_auto_off_deadline(const struct daemon_context *ctx)
@@ -2770,7 +3260,9 @@ static void apply_base_layer(struct daemon_context *ctx, double now)
 {
     expire_visualizer(ctx, now);
     sleep_tick(ctx, now);
-    if (ctx->visualizer_active)
+    if (timer_layer(ctx))
+        apply_timer(ctx, now);
+    else if (ctx->visualizer_active)
         apply_visualizer(ctx, now);
     else if (ctx->animation_active)
         apply_animated(ctx, now);
@@ -2822,7 +3314,8 @@ static const char *pattern_name(int kind)
 {
     return kind == PATTERN_PULSE ? "pulse" :
            kind == PATTERN_FLASH ? "flash" :
-           kind == PATTERN_SOLID ? "solid" : "none";
+           kind == PATTERN_SOLID ? "solid" :
+           kind == PATTERN_SPEECH ? "speech" : "none";
 }
 
 static void copy_pattern_owner(char *destination, const char *source)
@@ -2844,6 +3337,11 @@ static void copy_pattern_owner(char *destination, const char *source)
 static void stop_pattern(struct daemon_context *ctx, const char *owner,
                          double now)
 {
+    /* The aim belongs to one turn: it ends with its owner's pattern. */
+    if (!owner || !owner[0] || !strcmp(owner, ctx->aim_owner)) {
+        ctx->aim_active = 0;
+        ctx->aim_weight = 0.0;
+    }
     if (!owner || !owner[0] || !strcmp(owner, "mute"))
         ctx->mute_pattern_active = 0;
     if (!ctx->pattern_active)
@@ -2950,6 +3448,186 @@ static int dnd_pattern_held(const struct daemon_context *ctx, struct colour *col
 
 static void update_pattern(struct daemon_context *ctx, double now);
 
+/* Brightness fraction of the pulse pattern `elapsed` seconds after its start. */
+static double pattern_pulse_wave(double elapsed)
+{
+    double phase = elapsed * 0.6666666667;
+
+    if (phase < 0.0) phase = 0.0;
+    phase -= (double)(unsigned long)phase;
+    return 0.20 + 0.80 * (0.5 + 0.5 * sine_approx(phase * 6.28318530717958647692));
+}
+
+/*
+ * Take the ring for a spoken reply.  The fade-in starts from what the owner
+ * was already showing, so a thinking pulse hands over without a jump.  A
+ * second start from the same owner (the next part of a reply) keeps the
+ * running envelope.
+ */
+static void start_speech_pattern(struct daemon_context *ctx,
+                                 const struct colour *colour,
+                                 const char *owner, double now)
+{
+    double from = SPEECH_FLOOR;
+
+    if (ctx->pattern_active && owner && owner[0] &&
+        !strcmp(ctx->pattern_owner, owner)) {
+        if (ctx->pattern_kind == PATTERN_SPEECH) {
+            ctx->pattern_colour = *colour;
+            return;
+        }
+        if (ctx->pattern_kind == PATTERN_PULSE)
+            from = pattern_pulse_wave(now - ctx->pattern_started);
+        else if (ctx->pattern_kind == PATTERN_SOLID)
+            from = 1.0;
+    }
+    start_pattern(ctx, PATTERN_SPEECH, colour, 0, owner, now);
+    ctx->speech_from = from;
+    ctx->speech_target = 0.0;
+    ctx->speech_env = 0.0;
+    ctx->speech_level_at = now;
+    ctx->speech_rendered_at = now;
+}
+
+/* A ring position in pixels, wrapped into [0, 12). */
+static double ring_wrap(double p)
+{
+    while (p < 0.0) p += (double)RING_PIXELS;
+    while (p >= (double)RING_PIXELS) p -= (double)RING_PIXELS;
+    return p;
+}
+
+/* Shortest signed step from one ring position to another, -6..6 pixels. */
+static double ring_delta(double from, double to)
+{
+    double d = ring_wrap(to - from);
+    return d > (double)RING_PIXELS / 2.0 ? d - (double)RING_PIXELS : d;
+}
+
+static double ring_distance(double a, double b)
+{
+    double d = ring_delta(a, b);
+    return d < 0.0 ? -d : d;
+}
+
+/* Where a direction in degrees (0 front, clockwise from above) sits on the ring. */
+static double aim_position_px(unsigned int deg)
+{
+    double step = (double)deg / RING_PIXEL_STEP_DEG;
+    return ring_wrap(RING_FRONT_PIXEL + (RING_INDEX_CLOCKWISE ? step : -step));
+}
+
+/*
+ * Advance the aim to `now` and return how much of it to show (0..1): it
+ * applies only to the pattern of the owner that set it, and only while the
+ * setting is on.  The shown position glides along the shorter way round.
+ */
+static double aim_advance(struct daemon_context *ctx, double now)
+{
+    double dt = now - ctx->aim_rendered_at;
+    int on = ctx->state.ring_aim && ctx->aim_active && ctx->pattern_active &&
+             !strcmp(ctx->aim_owner, ctx->pattern_owner);
+
+    if (dt < 0.0) dt = 0.0;
+    if (dt > 0.2) dt = 0.2;
+    ctx->aim_rendered_at = now;
+    ctx->aim_shown_px = ring_wrap(ctx->aim_shown_px +
+        ring_delta(ctx->aim_shown_px, ctx->aim_target_px) * dt / (AIM_GLIDE_S + dt));
+    ctx->aim_weight += ((on ? 1.0 : 0.0) - ctx->aim_weight) * dt / (AIM_FADE_S + dt);
+    if (!on && ctx->aim_weight < 0.001)
+        ctx->aim_weight = 0.0;
+    return ctx->aim_weight;
+}
+
+/* 1 at the aim, easing to 0 AIM_WIDTH_PX pixels away. */
+static double aim_lobe(const struct daemon_context *ctx, size_t i)
+{
+    double x = 1.0 - ring_distance(ctx->aim_shown_px, (double)i) / AIM_WIDTH_PX;
+
+    if (x <= 0.0)
+        return 0.0;
+    return x * x * (3.0 - 2.0 * x);
+}
+
+/* A uniform level reshaped towards the aim: base..1 of `level`, faded by w. */
+static double aim_shape(const struct daemon_context *ctx, size_t i,
+                        double level, double base, double w)
+{
+    return level * ((1.0 - w) + w * (base + (1.0 - base) * aim_lobe(ctx, i)));
+}
+
+/* One colour, a brightness fraction per pixel.  The colour's own brightness
+   and the night cap bound the frame exactly as for a solid ring. */
+static void commit_fractions(struct daemon_context *ctx, const struct colour *c,
+                             const double f[RING_PIXELS])
+{
+    struct colour capped = night_capped(ctx, *c);
+    struct led_rgb logical[RING_PIXELS];
+    size_t i;
+
+    for (i = 0; i < RING_PIXELS; i++) {
+        double v = f[i] < 0.0 ? 0.0 : f[i] > 1.0 ? 1.0 : f[i];
+        logical[i] = (struct led_rgb){
+            (unsigned int)((double)capped.r * v + 0.5),
+            (unsigned int)((double)capped.g * v + 0.5),
+            (unsigned int)((double)capped.b * v + 0.5)};
+    }
+    output_commit_level(ctx, logical, (double)capped.brightness);
+}
+
+/* Brightness fraction of pixel i for the shaped looks at envelope `env`.
+   w is how far the look is turned towards the aim. */
+static double speech_pixel(const struct daemon_context *ctx, int style,
+                           size_t i, double env, double elapsed, double w)
+{
+    double distance, lobe, head;
+
+    if (style == SPEECH_STYLE_BLOOM) {
+        /* Centred on the front (pixel 10.5), or on the talker when aimed. */
+        double half = 1.2 + 4.3 * env, edge;
+        double centre = ring_wrap(RING_FRONT_PIXEL +
+            w * ring_delta(RING_FRONT_PIXEL, ctx->aim_shown_px));
+        distance = ring_distance(centre, (double)i);
+        edge = half - distance + 0.5;
+        if (edge < 0.0) edge = 0.0;
+        if (edge > 1.0) edge = 1.0;
+        return (0.30 + 0.70 * env) * edge;
+    }
+    /* Drift: the head circles the ring, or sways about the talker. */
+    if (elapsed < 0.0)
+        elapsed = 0.0;
+    head = elapsed / SPEECH_DRIFT_TURN_S;
+    head = (head - (double)(unsigned long)head) * (double)RING_PIXELS;
+    if (w > 0.0) {
+        double phase = elapsed / AIM_DRIFT_SWAY_S;
+        double sway = ctx->aim_shown_px + AIM_DRIFT_SWAY_PX *
+            sine_approx((phase - (double)(unsigned long)phase) * 6.28318530717958647692);
+        head = ring_wrap(head + w * ring_delta(head, sway));
+    }
+    distance = ring_distance(head, (double)i);
+    lobe = 1.0 - distance / 3.2;
+    if (lobe < 0.0)
+        lobe = 0.0;
+    return 0.14 + 0.20 * env + (0.18 + 0.62 * env) * lobe * lobe;
+}
+
+/* Bloom and Drift. */
+static void apply_speech_shape(struct daemon_context *ctx,
+                               const struct colour *c, double elapsed, double w)
+{
+    double f[RING_PIXELS], blend = 1.0;
+    size_t i;
+
+    if (elapsed >= 0.0 && elapsed < SPEECH_BLEND_S)
+        blend = elapsed / SPEECH_BLEND_S;
+    for (i = 0; i < RING_PIXELS; i++) {
+        double v = speech_pixel(ctx, ctx->state.speech_style, i,
+                                ctx->speech_env, elapsed, w);
+        f[i] = ctx->speech_from + (v - ctx->speech_from) * blend;
+    }
+    commit_fractions(ctx, c, f);
+}
+
 static void update_pattern(struct daemon_context *ctx, double now)
 {
     double elapsed = now - ctx->pattern_started;
@@ -2957,12 +3635,52 @@ static void update_pattern(struct daemon_context *ctx, double now)
     int on = 1;
 
     if (ctx->pattern_kind == PATTERN_PULSE) {
-        double phase = elapsed * 0.6666666667;
-        double wave;
-        while (phase >= 1.0) phase -= 1.0;
-        wave = 0.20 + 0.80 * (0.5 + 0.5 * sine_approx(phase * 6.28318530717958647692));
+        double wave = pattern_pulse_wave(elapsed), w = aim_advance(ctx, now);
+
+        if (w > 0.0) {
+            double f[RING_PIXELS];
+            size_t i;
+
+            for (i = 0; i < RING_PIXELS; i++)
+                f[i] = aim_shape(ctx, i, wave, AIM_PULSE_BASE, w);
+            commit_fractions(ctx, &output, f);
+            return;
+        }
         hardware_apply_level(ctx, &output,
                              (double)ctx->pattern_colour.brightness * wave);
+        return;
+    } else if (ctx->pattern_kind == PATTERN_SPEECH) {
+        double dt = now - ctx->speech_rendered_at;
+        double target = ctx->speech_target;
+        double shown, w = aim_advance(ctx, now);
+
+        if (now - ctx->speech_level_at > SPEECH_STALE_S)
+            target = 0.0;
+        if (dt < 0.0) dt = 0.0;
+        if (dt > 0.2) dt = 0.2;
+        /* One-pole follower, stable at any frame spacing. */
+        ctx->speech_env += (target - ctx->speech_env) * dt /
+            ((target > ctx->speech_env ? SPEECH_ATTACK_S : SPEECH_RELEASE_S) + dt);
+        ctx->speech_rendered_at = now;
+        if (ctx->state.speech_style != SPEECH_STYLE_GLOW) {
+            apply_speech_shape(ctx, &output, elapsed, w);
+            return;
+        }
+        shown = SPEECH_FLOOR + (1.0 - SPEECH_FLOOR) * ctx->speech_env;
+        if (elapsed >= 0.0 && elapsed < SPEECH_BLEND_S)
+            shown = ctx->speech_from +
+                    (shown - ctx->speech_from) * elapsed / SPEECH_BLEND_S;
+        if (w > 0.0) {
+            double f[RING_PIXELS];
+            size_t i;
+
+            for (i = 0; i < RING_PIXELS; i++)
+                f[i] = aim_shape(ctx, i, shown, AIM_GLOW_BASE, w);
+            commit_fractions(ctx, &output, f);
+            return;
+        }
+        hardware_apply_level(ctx, &output,
+                             (double)ctx->pattern_colour.brightness * shown);
         return;
     } else if (ctx->pattern_kind == PATTERN_FLASH) {
         unsigned int cycle = (unsigned int)(elapsed / 0.20);
@@ -2986,6 +3704,20 @@ static void update_pattern(struct daemon_context *ctx, double now)
             return;
         }
         if (!on) output.brightness = 0;
+    } else if (ctx->pattern_kind == PATTERN_SOLID) {
+        /* A steady listening light (a follow-up turn) leans towards the
+           talker like the pulse; other owners' solids never carry an aim. */
+        double w = aim_advance(ctx, now);
+
+        if (w > 0.0) {
+            double f[RING_PIXELS];
+            size_t i;
+
+            for (i = 0; i < RING_PIXELS; i++)
+                f[i] = aim_shape(ctx, i, 1.0, AIM_PULSE_BASE, w);
+            commit_fractions(ctx, &output, f);
+            return;
+        }
     }
     hardware_apply(ctx, &output);
 }
@@ -3248,6 +3980,8 @@ static void update_animation(struct daemon_context *ctx, double now)
 
     expire_visualizer(ctx, now);
     sleep_tick(ctx, now);
+    if (ambient_expire(ctx, now) && base_layer_visible(ctx))
+        apply_base_state(ctx, now);
     if (ctx->meter_active && now >= ctx->meter_expires) {
         ctx->meter_active = 0;
         ctx->meter_owner[0] = '\0';
@@ -3273,19 +4007,22 @@ static void update_animation(struct daemon_context *ctx, double now)
             output.brightness = ctx->test_saved.brightness;
             hardware_apply(ctx, &output);
         }
+    } else if (timer_layer(ctx) == 2) {
+        apply_timer(ctx, now);
     } else if (ctx->pattern_active) {
         update_pattern(ctx, now);
     } else if (ctx->meter_active) {
         apply_meter(ctx);
+    } else if (timer_layer(ctx) == 1) {
+        apply_timer(ctx, now);
     } else if (ctx->visualizer_active) {
         apply_visualizer(ctx, now);
     } else if (ctx->animation_active) {
         apply_animated(ctx, now);
     } else if (visualizer_was_active) {
         apply_base_state(ctx, now);
-    } else if (ctx->sleep_active &&
-               ctx->state.sleep_mode == SLEEP_MODE_PULSE) {
-        apply_sleep_light(ctx, now);
+    } else if (base_pulsing(ctx)) {
+        apply_base_state(ctx, now);
     }
 }
 
@@ -3330,9 +4067,12 @@ static int status_json(const struct daemon_context *ctx, char *out,
         "\"visualizer_enabled\":%s,\"visualizer_active\":%s,"
         "\"visualizer_owner\":\"%s\","
         "\"visualizer_mood\":\"%s\","
+        "\"speech_reactive\":%s,\"speech_style\":\"%s\","
+        "\"ring_aim\":%s,\"aim_deg\":%d,"
         "\"meter_active\":%s,\"meter_value\":%u,\"meter_owner\":\"%s\","
         "\"night\":{\"enabled\":%s,\"active\":%s,"
         "\"start_minute\":%d,\"end_minute\":%d},"
+        "\"dnd\":{\"active\":%s,\"ring\":\"%s\",\"quiet_brightness\":%d},"
         "\"idle_mode\":\"%s\","
         "\"idle_auto_off\":{\"minutes\":%d,\"asleep\":%s},"
         "\"sleep_light\":{\"mode\":\"%s\",\"active\":%s,\"brightness\":%u,"
@@ -3360,11 +4100,20 @@ static int status_json(const struct daemon_context *ctx, char *out,
                 ctx->visualizer_mood >= 0 &&
                 ctx->visualizer_mood < VISUALIZER_MOOD_COUNT
             ? visualizer_mood_names[ctx->visualizer_mood] : "idle",
+        ctx->state.speech_reactive ? "true" : "false",
+        speech_style_names[ctx->state.speech_style >= 0 &&
+                           ctx->state.speech_style < SPEECH_STYLE_COUNT
+                               ? ctx->state.speech_style : SPEECH_STYLE_GLOW],
+        ctx->state.ring_aim ? "true" : "false",
+        ctx->aim_active ? (int)ctx->aim_deg : -1,
         ctx->meter_active ? "true" : "false", ctx->meter_value,
         ctx->meter_owner,
-        ctx->state.night_enabled ? "true" : "false",
-        night_mode_active(&ctx->state) ? "true" : "false",
-        ctx->state.night_start_minute, ctx->state.night_end_minute,
+        ctx->dnd.schedule ? "true" : "false",
+        ctx->dnd_active ? "true" : "false",
+        ctx->dnd.start_minute, ctx->dnd.end_minute,
+        ctx->dnd_active ? "true" : "false",
+        le_dnd_ring_names[ctx->dnd.ring >= 0 && ctx->dnd.ring < 3 ? ctx->dnd.ring : 0],
+        ctx->dnd.quiet_brightness,
         idle_mode_name(ctx->state.idle_mode),
         ctx->state.idle_auto_off_minutes,
         ctx->idle_base_asleep ? "true" : "false",
@@ -3434,6 +4183,11 @@ static int status_json(const struct daemon_context *ctx, char *out,
     if (used + 3 >= out_size)
         return -1;
     out[used++] = ']';
+    out[used++] = ',';
+    n = ambient_json(ctx, monotonic_seconds(), out + used, out_size - used);
+    if (n < 0 || (size_t)n + 2 >= out_size - used)
+        return -1;
+    used += (size_t)n;
     out[used++] = '}';
     out[used] = '\0';
     return (int)used;
@@ -3445,7 +4199,7 @@ static int handle_request(struct daemon_context *ctx, int fd,
     struct request request;
     struct colour colour, dnd_colour;
     int dnd_held = 0;
-    char data[2048];
+    char data[3072]; /* status is ~2 KB with four ambient glances */
     unsigned int r, g, b, brightness;
     unsigned int repeats = 0;
     char pattern[32];
@@ -3465,7 +4219,10 @@ static int handle_request(struct daemon_context *ctx, int fd,
        that was showing: a sender that clears an owner it never set must not
        hold the ring awake.  Every other request is activity on receipt. */
     if (strcmp(request.command, "pattern") != 0 &&
-        strcmp(request.command, "meter") != 0)
+        strcmp(request.command, "meter") != 0 &&
+        strcmp(request.command, "speech_level") != 0 &&
+        strcmp(request.command, "ring_direction") != 0 &&
+        strcmp(request.command, "timer") != 0)
         idle_note_activity(ctx, now);
 
     if (strcmp(request.command, "activity") == 0)
@@ -3507,6 +4264,138 @@ static int handle_request(struct daemon_context *ctx, int fd,
             update_pattern(ctx, now);
         }
         return send_response(fd, request.id, 1, "{}", NULL);
+    }
+
+    if (strcmp(request.command, "set_speech_reactive") == 0) {
+        int enabled, previous = ctx->state.speech_reactive;
+        if (!request.have_args ||
+            json_get_boolean(request.args, "enabled", &enabled) != 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "enabled must be boolean");
+        ctx->state.speech_reactive = enabled ? 1 : 0;
+        if (ctx->state.speech_reactive != previous &&
+            persist_state(&ctx->state) != 0) {
+            ctx->state.speech_reactive = previous;
+            return send_response(fd, request.id, 0, NULL,
+                                 "speech setting could not be saved");
+        }
+        /* Turned off mid-reply: the ring goes back to the plain pulse. */
+        if (!enabled && ctx->pattern_active &&
+            ctx->pattern_kind == PATTERN_SPEECH) {
+            ctx->pattern_kind = PATTERN_PULSE;
+            ctx->pattern_started = now;
+        }
+        if (!enabled && ctx->pattern_previous_kind == PATTERN_SPEECH)
+            ctx->pattern_previous_kind = PATTERN_PULSE;
+        return send_response(fd, request.id, 1,
+                             enabled
+                                 ? "{\"speech_reactive\":true}"
+                                 : "{\"speech_reactive\":false}",
+                             NULL);
+    }
+
+    if (strcmp(request.command, "set_ring_aim") == 0) {
+        int enabled, previous = ctx->state.ring_aim;
+        if (!request.have_args ||
+            json_get_boolean(request.args, "enabled", &enabled) != 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "enabled must be boolean");
+        ctx->state.ring_aim = enabled ? 1 : 0;
+        if (ctx->state.ring_aim != previous &&
+            persist_state(&ctx->state) != 0) {
+            ctx->state.ring_aim = previous;
+            return send_response(fd, request.id, 0, NULL,
+                                 "aim setting could not be saved");
+        }
+        return send_response(fd, request.id, 1,
+                             enabled ? "{\"ring_aim\":true}"
+                                     : "{\"ring_aim\":false}", NULL);
+    }
+
+    /*
+     * Where the talker is, from the voice owner: {deg 0..359, owner}, or
+     * {clear:true, owner}.  Stored whatever the ring shows now; it applies
+     * to that owner's pulse and speech patterns until the owner stops.
+     */
+    if (strcmp(request.command, "ring_direction") == 0) {
+        char owner[32] = "";
+        unsigned int deg;
+        int clear = 0;
+        struct json_span span;
+
+        if (!request.have_args ||
+            json_get_string(request.args, "owner", owner, sizeof(owner)) != 0 ||
+            !owner[0])
+            return send_response(fd, request.id, 0, NULL,
+                                 "ring_direction requires an owner");
+        if (json_object_find(request.args, "clear", &span) == 1) {
+            if (json_get_boolean(request.args, "clear", &clear) != 0 || !clear)
+                return send_response(fd, request.id, 0, NULL,
+                                     "clear must be true");
+            if (!strcmp(owner, ctx->aim_owner))
+                ctx->aim_active = 0;
+            return send_response(fd, request.id, 1, "{\"aimed\":false}", NULL);
+        }
+        if (get_arg_unsigned(&request, "deg", &deg, 359) != 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "ring_direction requires deg in 0..359");
+        if (!ctx->aim_active || strcmp(owner, ctx->aim_owner)) {
+            /* A new turn starts where the talker is, then fades in. */
+            copy_pattern_owner(ctx->aim_owner, owner);
+            ctx->aim_shown_px = aim_position_px(deg);
+            ctx->aim_weight = 0.0;
+            ctx->aim_rendered_at = now;
+        }
+        ctx->aim_active = 1;
+        ctx->aim_deg = deg;
+        ctx->aim_target_px = aim_position_px(deg);
+        return send_response(fd, request.id, 1,
+                             ctx->state.ring_aim ? "{\"aimed\":true}"
+                                                 : "{\"aimed\":false}", NULL);
+    }
+
+    if (strcmp(request.command, "set_speech_style") == 0) {
+        char style[16];
+        int previous = ctx->state.speech_style, chosen = -1;
+        size_t k;
+
+        if (!request.have_args ||
+            json_get_string(request.args, "style", style, sizeof(style)) != 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "set_speech_style requires a style");
+        for (k = 0; k < SPEECH_STYLE_COUNT; k++)
+            if (!strcmp(style, speech_style_names[k]))
+                chosen = (int)k;
+        if (chosen < 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "speech style must be glow, bloom or drift");
+        ctx->state.speech_style = chosen;
+        if (chosen != previous && persist_state(&ctx->state) != 0) {
+            ctx->state.speech_style = previous;
+            return send_response(fd, request.id, 0, NULL,
+                                 "speech setting could not be saved");
+        }
+        return send_response(fd, request.id, 1, "{\"speech_style\":true}", NULL);
+    }
+
+    /* One loudness sample for a running speech pattern.  Anything else on
+       the ring, or another owner, ignores it; that is not an error, because
+       the sender cannot know a mute or alarm took the ring meanwhile. */
+    if (strcmp(request.command, "speech_level") == 0) {
+        char owner[32] = "";
+        unsigned int level;
+
+        if (get_arg_unsigned(&request, "level", &level, 255) != 0 ||
+            json_get_string(request.args, "owner", owner, sizeof(owner)) != 0 ||
+            !owner[0])
+            return send_response(fd, request.id, 0, NULL,
+                                 "speech_level requires level in 0..255 and an owner");
+        if (!ctx->pattern_active || ctx->pattern_kind != PATTERN_SPEECH ||
+            strcmp(ctx->pattern_owner, owner))
+            return send_response(fd, request.id, 1, "{\"speech\":false}", NULL);
+        ctx->speech_target = (double)level / 255.0;
+        ctx->speech_level_at = now;
+        return send_response(fd, request.id, 1, "{\"speech\":true}", NULL);
     }
 
     if (strcmp(request.command, "set_visualizer_enabled") == 0) {
@@ -3576,11 +4465,20 @@ static int handle_request(struct daemon_context *ctx, int fd,
                 idle_note_activity(ctx, now);
             return send_response(fd, request.id, 1, "{\"pattern\":\"none\"}", NULL);
         }
+        /* With the setting off a speech request changes nothing: whatever
+           the owner was showing (the thinking pulse) carries on. */
+        if (!strcmp(pattern, "speech") && !ctx->state.speech_reactive)
+            return send_response(fd, request.id, 1,
+                                 ctx->pattern_active
+                                     ? "{\"pattern_active\":true,\"speech\":false}"
+                                     : "{\"pattern_active\":false,\"speech\":false}",
+                                 NULL);
         if (!strcmp(pattern, "pulse") || !strcmp(pattern, "flash") ||
             !strcmp(pattern, "full_ring_flash") ||
-            !strcmp(pattern, "solid")) {
+            !strcmp(pattern, "solid") || !strcmp(pattern, "speech")) {
             int kind = !strcmp(pattern, "pulse") ? PATTERN_PULSE :
-                       !strcmp(pattern, "solid") ? PATTERN_SOLID : PATTERN_FLASH;
+                       !strcmp(pattern, "solid") ? PATTERN_SOLID :
+                       !strcmp(pattern, "speech") ? PATTERN_SPEECH : PATTERN_FLASH;
             int pattern_profile, have_profile, profile_colour = 0;
             struct json_span profile_colour_span;
 
@@ -3635,6 +4533,16 @@ static int handle_request(struct daemon_context *ctx, int fd,
             colour.b = b;
             colour.brightness = brightness;
             idle_note_activity(ctx, now);
+            if (kind == PATTERN_SPEECH) {
+                if (!owner[0])
+                    return send_response(fd, request.id, 0, NULL,
+                                         "a speech pattern requires an owner");
+                start_speech_pattern(ctx, &colour, owner, now);
+                update_pattern(ctx, now);
+                return send_response(fd, request.id, 1,
+                                     "{\"pattern_active\":true,\"speech\":true}",
+                                     NULL);
+            }
             start_pattern(ctx, kind, &colour, repeats, owner, now);
             update_pattern(ctx, now);
             return send_response(fd, request.id, 1, "{\"pattern_active\":true}", NULL);
@@ -3646,24 +4554,66 @@ static int handle_request(struct daemon_context *ctx, int fd,
         return send_response(fd, request.id, 0, NULL, "unknown LED pattern");
     }
 
-    if (strcmp(request.command, "set_night") == 0) {
-        unsigned int enabled, start, end;
+    /* The web daemon or esphomed rewrote dnd.json: apply it now rather than
+       at the next poll. */
+    if (strcmp(request.command, "dnd_changed") == 0) {
+        dnd_tick(ctx, now, 1);
+        return send_response(fd, request.id, 1,
+                             ctx->dnd_active ? "{\"active\":true}"
+                                             : "{\"active\":false}", NULL);
+    }
+
+    /*
+     * "timer": {"active":false} clears the layer; otherwise remaining_ms and
+     * total_ms (up to a week) set a countdown, "paused":true freezes it and
+     * "ringing":true pulses the ring until the next update. timerd sends the
+     * soonest timer whenever its state changes; ledd animates in between.
+     */
+    if (strcmp(request.command, "timer") == 0) {
+        int active = 1, ringing = 0, paused = 0;
+        unsigned int remaining = 0, total = 0;
+        struct json_span span;
 
         if (!request.have_args ||
-            get_arg_unsigned(&request, "enabled", &enabled, 1) != 0 ||
-            get_arg_unsigned(&request, "start_minute", &start, 1439) != 0 ||
-            get_arg_unsigned(&request, "end_minute", &end, 1439) != 0)
-            return send_response(
-                fd, request.id, 0, NULL,
-                "set_night requires enabled, start_minute and end_minute");
-        ctx->state.night_enabled = (int)enabled;
-        ctx->state.night_start_minute = (int)start;
-        ctx->state.night_end_minute = (int)end;
-        persist_state(&ctx->state);
-        /* Re-apply immediately so turning night mode on is visible now
-           rather than at the next state change. */
-        apply_base_layer(ctx, now);
-        return send_response(fd, request.id, 1, "{\"night\":true}", NULL);
+            (json_object_find(request.args, "active", &span) == 1 &&
+             json_get_boolean(request.args, "active", &active) != 0) ||
+            (json_object_find(request.args, "ringing", &span) == 1 &&
+             json_get_boolean(request.args, "ringing", &ringing) != 0) ||
+            (json_object_find(request.args, "paused", &span) == 1 &&
+             json_get_boolean(request.args, "paused", &paused) != 0))
+            return send_response(fd, request.id, 0, NULL,
+                                 "timer flags must be booleans");
+        if (!active) {
+            if (ctx->timer_active) {
+                ctx->timer_active = ctx->timer_ringing = ctx->timer_paused = 0;
+                idle_note_activity(ctx, now);
+                if (!ctx->test_active && !ctx->pattern_active && !ctx->meter_active)
+                    apply_base_layer(ctx, now);
+            }
+            return send_response(fd, request.id, 1, "{\"timer_active\":false}", NULL);
+        }
+        if (!ringing &&
+            (get_arg_unsigned(&request, "remaining_ms", &remaining, 604800000U) != 0 ||
+             get_arg_unsigned(&request, "total_ms", &total, 604800000U) != 0 ||
+             total == 0 || remaining > total))
+            return send_response(fd, request.id, 0, NULL,
+                                 "timer requires remaining_ms <= total_ms, total_ms 1..604800000");
+        if (ringing && !ctx->timer_ringing)
+            ctx->timer_ring_started = now;
+        ctx->timer_ringing = ringing;
+        ctx->timer_paused = !ringing && paused;
+        if (!ringing) {
+            ctx->timer_total = total / 1000.0;
+            ctx->timer_end = now + remaining / 1000.0;
+            ctx->timer_paused_left = remaining / 1000.0;
+        }
+        ctx->timer_active = 1;
+        idle_note_activity(ctx, now);
+        if (timer_layer(ctx))
+            apply_timer(ctx, now);
+        return send_response(fd, request.id, 1,
+                             ringing ? "{\"timer_active\":true,\"ringing\":true}"
+                                     : "{\"timer_active\":true,\"ringing\":false}", NULL);
     }
 
     if (strcmp(request.command, "meter") == 0) {
@@ -3937,6 +4887,89 @@ static int handle_request(struct daemon_context *ctx, int fd,
                                  ? "{\"sleep_light\":\"off\"}"
                                  : "{\"sleep_light\":\"active\"}",
                              NULL);
+    }
+
+    if (strcmp(request.command, "ambient") == 0) {
+        char action[16], id[AMBIENT_ID_MAX + 8], effect[16];
+        unsigned int seconds = 0, slot = AMBIENT_SLOTS, i;
+        int was_visible = ambient_visible(ctx);
+
+        if (!request.have_args ||
+            json_get_string(request.args, "action", action, sizeof(action)) != 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "ambient requires an action");
+        if (!strcmp(action, "clear_all")) {
+            for (i = 0; i < AMBIENT_SLOTS; i++)
+                ctx->ambient[i].id[0] = '\0';
+        } else {
+            if (json_get_string(request.args, "id", id, sizeof(id)) != 0 ||
+                !ambient_id_valid(id))
+                return send_response(fd, request.id, 0, NULL,
+                                     "ambient id must be 1-15 of a-z, 0-9, _ or -");
+            for (i = 0; i < AMBIENT_SLOTS; i++)
+                if (!strcmp(ctx->ambient[i].id, id))
+                    slot = i;
+            if (!strcmp(action, "clear")) {
+                if (slot < AMBIENT_SLOTS)
+                    ctx->ambient[slot].id[0] = '\0';
+            } else if (!strcmp(action, "set")) {
+                brightness = AMBIENT_BRIGHTNESS_DEFAULT;
+                strcpy(effect, "solid");
+                if (get_arg_unsigned(&request, "r", &r, 255) != 0 ||
+                    get_arg_unsigned(&request, "g", &g, 255) != 0 ||
+                    get_arg_unsigned(&request, "b", &b, 255) != 0)
+                    return send_response(fd, request.id, 0, NULL,
+                                         "ambient r, g and b must be 0-255");
+                if (json_object_has(request.args, "brightness") &&
+                    (get_arg_unsigned(&request, "brightness", &brightness, 100) != 0 ||
+                     brightness < 1U))
+                    return send_response(fd, request.id, 0, NULL,
+                                         "ambient brightness must be 1-100");
+                if (json_object_has(request.args, "seconds") &&
+                    get_arg_unsigned(&request, "seconds", &seconds,
+                                     AMBIENT_SECONDS_MAX) != 0)
+                    return send_response(fd, request.id, 0, NULL,
+                                         "ambient seconds must be 0-86400");
+                if (json_object_has(request.args, "effect") &&
+                    (json_get_string(request.args, "effect", effect,
+                                     sizeof(effect)) != 0 ||
+                     (strcmp(effect, "solid") && strcmp(effect, "breathe"))))
+                    return send_response(fd, request.id, 0, NULL,
+                                         "ambient effect must be solid or breathe");
+                if (slot == AMBIENT_SLOTS)
+                    for (i = 0; i < AMBIENT_SLOTS && slot == AMBIENT_SLOTS; i++)
+                        if (!ctx->ambient[i].id[0])
+                            slot = i;
+                if (slot == AMBIENT_SLOTS)
+                    return send_response(fd, request.id, 0, NULL,
+                                         "ambient already shows 4 glances; clear one first");
+                if (!ambient_count(ctx))
+                    ctx->ambient_started = now;
+                /* ambient_id_valid() bounded id below AMBIENT_ID_MAX. */
+                memcpy(ctx->ambient[slot].id, id, strlen(id) + 1U);
+                ctx->ambient[slot].colour = (struct led_rgb){r, g, b};
+                ctx->ambient[slot].brightness = brightness;
+                ctx->ambient[slot].breathe = !strcmp(effect, "breathe");
+                ctx->ambient[slot].expires = seconds ? now + (double)seconds : 0.0;
+            } else {
+                return send_response(fd, request.id, 0, NULL,
+                                     "ambient action must be set, clear or clear_all");
+            }
+        }
+        if ((was_visible || ambient_visible(ctx)) &&
+            !ctx->startup_animation_active && base_layer_visible(ctx))
+            apply_base_state(ctx, now);
+        data[0] = '{';
+        {
+            int n = ambient_json(ctx, now, data + 1, sizeof(data) - 2);
+
+            if (n < 0)
+                return send_response(fd, request.id, 0, NULL,
+                                     "ambient reply too long");
+            data[1 + n] = '}';
+            data[2 + n] = '\0';
+        }
+        return send_response(fd, request.id, 1, data, NULL);
     }
 
     if (strcmp(request.command, "sunrise") == 0) {
@@ -4260,6 +5293,8 @@ int main(int argc, char **argv)
     default_state(&ctx.state);
     load_state(&ctx.state);
     finish_idle_policy_upgrade(&ctx.state);
+    dnd_migrate(&ctx.state);
+    dnd_tick(&ctx, monotonic_seconds(), 1);
     /* Sleep light persists its settings but starts off unless the owner
        explicitly opted into restoring it.  Boot diagnostics remain higher
        priority: the base layer is the lowest owner. */
@@ -4323,7 +5358,7 @@ int main(int argc, char **argv)
         double now = monotonic_seconds();
         size_t j;
 
-        night_schedule_tick(&ctx, now);
+        dnd_tick(&ctx, now, 0);
         idle_auto_off_tick(&ctx, now);
         fds[0].fd = ctx.listen_fd;
         fds[0].events = POLLIN;
@@ -4332,10 +5367,9 @@ int main(int argc, char **argv)
         if (ctx.startup_animation_active)
             timeout = STARTUP_FRAME_MS;
         else if (ctx.test_active || ctx.animation_active || ctx.pattern_active ||
-                 ctx.visualizer_active || ctx.meter_active)
+                 ctx.visualizer_active || ctx.meter_active || ctx.timer_active)
             timeout = FRAME_MS;
-        else if (ctx.sleep_active &&
-                 ctx.state.sleep_mode == SLEEP_MODE_PULSE)
+        else if (base_pulsing(&ctx))
             timeout = FRAME_MS;
         else if (ctx.sleep_active && ctx.sleep_expires > 0.0) {
             double remaining = (ctx.sleep_expires - now) * 1000.0;
@@ -4344,8 +5378,19 @@ int main(int argc, char **argv)
             /* Wake for the owed sleep-state write instead of blocking. */
             double remaining = (ctx.sleep_persist_next - now) * 1000.0;
             timeout = remaining <= 1.0 ? 1 : (int)remaining;
-        } else if (ctx.state.night_enabled)
-            timeout = night_schedule_timeout(&ctx, now);
+        }
+        {
+            int ambient_wait = ambient_timeout(&ctx, now);
+
+            if (ambient_wait >= 0 && (timeout < 0 || ambient_wait < timeout))
+                timeout = ambient_wait;
+        }
+        {
+            int dnd_wait = dnd_timeout(&ctx, now);
+
+            if (timeout < 0 || dnd_wait < timeout)
+                timeout = dnd_wait;
+        }
         {
             int flush_timeout = output_flush_timeout(&ctx, now);
             int auto_off_timeout = idle_auto_off_timeout(&ctx, now);
@@ -4390,13 +5435,11 @@ int main(int argc, char **argv)
         now = monotonic_seconds();
         if (ctx.startup_animation_active || ctx.test_active ||
             ctx.animation_active || ctx.pattern_active ||
-            ctx.visualizer_active || ctx.meter_active ||
-            (ctx.sleep_active &&
-             ctx.state.sleep_mode == SLEEP_MODE_PULSE))
+            ctx.visualizer_active || ctx.meter_active || ctx.timer_active || base_pulsing(&ctx))
             update_animation(&ctx, now);
         sleep_tick(&ctx, now);
         sunrise_tick(&ctx, now);
-        night_schedule_tick(&ctx, now);
+        dnd_tick(&ctx, now, 0);
         (void)output_flush(&ctx, monotonic_seconds(), 0);
     }
 

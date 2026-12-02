@@ -30,7 +30,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 from test_waked_subscriber_slots import call  # noqa: E402
-from test_waked_clap import ScriptedMic, room_noise  # noqa: E402
+from waked_wire import ScriptedMic, room_noise  # noqa: E402
 
 WAKED = os.environ.get('WAKED_BIN', str(ROOT / 'build' / 'libreecho-waked'))
 RATE = 16000
@@ -158,7 +158,7 @@ class SmokeAlarmWire(unittest.TestCase):
         self.assertEqual([event['pulses'] for event in events], [3],
                          'expected one T3 event with pulses=3, got %r' % events)
         self.assertEqual(self.command('status')['data']['smoke_alarm_count'], 1)
-        self.assertFalse(self.command('status')['data']['clap_enabled'])
+        self.assertNotIn('clap_enabled', self.command('status')['data'])
 
     def test_malformed_enabled_is_rejected(self):
         self.start(t3_signal(2.0, 5.0, seed=3))

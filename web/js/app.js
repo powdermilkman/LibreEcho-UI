@@ -1,8 +1,8 @@
 'use strict';
 const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
 const state={page:'Overview',csrf:'',token:sessionStorage.getItem('libreecho-token')||'',username:sessionStorage.getItem('libreecho-username')||'',authMode:'development-disabled',timer:null,data:{},busy:false,features:{simulation:false},renderGeneration:0,timerViewReady:false};
-const items=[['Overview','home'],['Device','device'],['Users','shield'],['Audio','audio'],['Timers','info'],['Nursery','mic'],['Wake Word','mic'],['Simulation','mic'],['LED & Buttons','sun'],['Network','wifi'],['Bluetooth','bluetooth'],['Privacy','shield'],['Integrations','puzzle'],['System','gear'],['Logs','log'],['About','info']];
-const descriptions={Timers:'View and manage timers and alarms',Overview:'Your LibreEcho at a glance',Device:'Identity, hardware and power controls',Users:'Manage local accounts and access',Audio:'Playback, microphone and volume controls',Nursery:'Listen in on the room and play settling sounds','Wake Word':'Configure local wake-word detection',Simulation:'Speak test phrases into the microphone path','LED & Buttons':'Customise light-ring behaviour and controls',Network:'Wi-Fi, addressing and connectivity',Bluetooth:'Scan, pair and manage nearby devices',Privacy:'Local processing and data retention controls',Integrations:'Connect services and home automation',System:'Updates, backup and advanced settings',Logs:'Diagnostics and troubleshooting',About:'Project, licences and version information'};
+const items=[['Overview','home'],['Device','device'],['Users','shield'],['Audio','audio'],['Timers','info'],['Wake Word','mic'],['Simulation','mic'],['LED & Buttons','sun'],['Network','wifi'],['Bluetooth','bluetooth'],['Privacy','shield'],['Integrations','puzzle'],['System','gear'],['Logs','log'],['About','info']];
+const descriptions={Timers:'View and manage timers and alarms',Overview:'Your LibreEcho at a glance',Device:'Identity, hardware and power controls',Users:'Manage local accounts and access',Audio:'Playback, microphone and volume controls','Wake Word':'Configure local wake-word detection',Simulation:'Speak test phrases into the microphone path','LED & Buttons':'Customise light-ring behaviour and controls',Network:'Wi-Fi, addressing and connectivity',Bluetooth:'Scan, pair and manage nearby devices',Privacy:'Local processing and data retention controls',Integrations:'Connect services and home automation',System:'Updates, backup and advanced settings',Logs:'Diagnostics and troubleshooting',About:'Project, licences and version information'};
 const nav=$('#nav'),content=$('#content');
 /* Translated label with the English name as fallback (see i18n.js). */
 function tr(key,fallback){const v=window.LeI18n?window.LeI18n.t(key):key;return v===key?fallback:v}
@@ -48,7 +48,7 @@ function bytes(v){const n=Number(v);if(!Number.isFinite(n)||n<0)return '—';
 function storageValue(s){const total=Number(s?.storage_total_mb);if(!Number.isFinite(total)||total<=0)return'Unavailable';if(s.storage_available&&Number.isFinite(Number(s.storage_used_mb)))return`${Number(s.storage_used_mb)} / ${total} MB`;return`${total} MB capacity · usage unavailable`}
 function metric(icon,label,value,percent,connected=false,powerLed=false){if(label==='Storage')value=storageDisplay(value);const numericPercent=Number(percent),hasPercent=Number.isFinite(numericPercent);return `<div class="metric ${powerLed?'binary-metric':''}"><svg><use href="#${icon}"></use></svg><span>${label}</span><span class="value ${connected?'connected':''}">${esc(value)}</span>${powerLed?`<span class="power-led ${connected?'on':'off'}" role="img" aria-label="${connected?'Available':'Unavailable'}"></span>`:hasPercent?`<progress class="bar" max="100" value="${Math.max(0,Math.min(100,numericPercent))}" aria-label="${esc(label)}: ${esc(value)}"></progress>`:''}</div>`}
 function cpuDashboard(s){const cores=Array.isArray(s.cpus)?s.cpus:(Array.isArray(s.cpus?.cores)?s.cpus.cores:[]);return `<section class="panel cpu-panel" id="cpu-dashboard"><div class="cpu-heading"><h3>CPU cores</h3><span>${cores.filter(c=>c.online).length}/${cores.length} online</span></div><div class="cpu-core-grid">${cores.map(c=>`<article class="cpu-core ${c.online?'online':'offline'}"><div><strong>CPU${esc(c.id)}</strong><small>${c.online?'Up':'Down'} · ${c.frequency_khz?Math.round(c.frequency_khz/1000)+' MHz':'—'}</small></div><b>${c.online?Number(c.utilization_percent??c.utilization??0)+'%':'—'}</b><progress class="bar" max="100" value="${c.online?Math.max(0,Math.min(100,Number(c.utilization_percent??c.utilization??0))):0}" aria-label="CPU${c.id} utilization"></progress></article>`).join('')}</div></section>`}
-function playbackSource(source){return ({airplay2:'AirPlay 2',bluetooth:'Bluetooth',radio:'Internet radio',noise:'Sleep audio',media:'Media',system:'System',announcement:'Announcement',alarm:'Alarm'})[source]||source||'LibreEcho'}
+function playbackSource(source){return ({airplay2:'AirPlay 2',bluetooth:'Bluetooth',radio:'Internet radio',media:'Media',system:'System',announcement:'Announcement',alarm:'Alarm'})[source]||source||'LibreEcho'}
 /*
  * What is playing, and what can be done about it.
  *
@@ -183,8 +183,8 @@ function navItems(){return items.filter(([name])=>name!=='Simulation'||state.fea
 function renderNav(){nav.innerHTML='';navItems().forEach(([name,icon])=>{const b=document.createElement('button');b.className='nav-item'+(name===state.page?' active':'');b.dataset.page=name;b.innerHTML=`<svg><use href="#${icon}"></use></svg><span>${tr('nav.'+name,name)}</span>`;b.onclick=()=>showPage(name);nav.appendChild(b)})}
 function applyFeatures(f){state.features={simulation:!!(f&&f.simulation),https:!!(f&&f.https),https_active:!!(f&&f.https_active),https_port:f&&f.https_port,https_expires:f&&f.https_expires,https_fingerprint:f&&f.https_fingerprint};renderNav();if(!navItems().some(([n])=>n===state.page))showPage('Overview');return state.features}
 function pageSlug(name){return name.toLowerCase().replace(/ & /g,'-').replace(/ /g,'-')}
-/* Renamed pages keep their old address working: 0.14.1 folded Baby Monitor and the Audio page's nursery sounds into Nursery (issue LibreEcho-Platform#253). */
-const pageAliases={'baby-monitor':'Nursery'};
+/* Renamed pages keep their old address working. */
+const pageAliases={};
 function pageFromLocation(){const slug=decodeURIComponent(location.pathname.slice(1));const alias=pageAliases[slug];if(alias){history.replaceState(null,'','/'+pageSlug(alias));return alias}return items.find(([name])=>pageSlug(name)===slug)?.[0]||'Overview'}
 function updateVersionDisplay(d,ota=state.data.ota){const full=String(d.os_version||'LibreEcho OS'),version=full.replace(/^LibreEcho OS\s*/,'')||full,badge=$('#backend-badge'),available=ota?.check_status==='update-available'&&!ota.pending_reboot;$('#sidebar-version').textContent=full;badge.dataset.version=version;badge.title=full;badge.setAttribute('aria-label',full);$('#update-available').hidden=!available;state.data.ota=ota;state.data.otaCheckedAt=Date.now()}
 function provenanceDisplay(value,fallback='Unavailable'){return value===null||value===undefined||value===''||value==='unavailable'?'Unavailable':String(value)}
@@ -290,22 +290,15 @@ async function power(path,name,question){
  await Promise.race([fired,new Promise(r=>setTimeout(r,1500))]);
  if(refused){toast(refused.message,true);return}
  await waitForDevice('Restarting your LibreEcho');}
-/* LibreEcho News (#121): loaded on its own so a news failure never stops the dashboard. Links must stay on the project's own HTTPS sites. */
-const NEWS_TYPES={release:'Release',progress:'Progress',announcement:'Announcement',security:'Security'};
-function newsLink(url){try{const u=new URL(url);return u.protocol==='https:'&&['github.com','libreecho.org','dl.libreecho.org'].includes(u.hostname)?u.href:''}catch(_){return ''}}
-function newsDate(d){const t=Date.parse(d+'T00:00:00Z');return Number.isFinite(t)?new Date(t).toLocaleDateString(undefined,{dateStyle:'medium',timeZone:'UTC'}):esc(d)}
-function newsItem(i){const href=newsLink(i.url),title=esc(i.title);return `<li class="news-item"><span class="source-pill">${esc(NEWS_TYPES[i.type]||i.type)}</span> <small class="muted">${newsDate(i.date)}</small><div>${href?`<a href="${esc(href)}" target="_blank" rel="noopener noreferrer">${title}</a>`:title}</div>${i.summary?`<p class="muted">${esc(i.summary)}</p>`:''}</li>`}
-function newsHtml(n,all){if(!n)return panel('LibreEcho News','<p class="muted">News unavailable.</p>','wide');if(!n.enabled)return panel('LibreEcho News',`<p class="muted">Release and project news for LibreEcho, shown here. Turning it on fetches a small public file from dl.libreecho.org (or GitHub) about twice a day while you use this page; nothing about this device is sent.</p><div class="button-row">${action('Turn on news','news-on')}</div>`,'wide');
- const items=n.items||[],shown=all?items:items.slice(0,3),updated=n.last_success_epoch?new Date(n.last_success_epoch*1000).toLocaleDateString():'';
- const note=n.state==='refreshing'&&!items.length?'Fetching news…':n.state==='stale'?`Updated ${esc(updated)} · couldn't refresh`:n.state==='never'?'No news yet.':n.state==='unsupported'?'This image cannot fetch news.':'';
- return panel('LibreEcho News',`${note?`<p class="muted">${note}</p>`:''}<ul class="news-list">${shown.map(newsItem).join('')}</ul><div class="button-row">${items.length>3&&!all?action('Show all','news-more'):''}${linkAction('All releases →','https://github.com/aslater3/LibreEcho/releases')}${action('Refresh','news-refresh')}${action('Turn off','news-off')}</div>`,'wide')}
-async function loadNews(generation,page,all=false){const box=$('#news-panel');if(!box)return;let n=null;try{n=await api('/news')}catch(_){n=null}if(generation!==state.renderGeneration||page!==state.page)return;box.innerHTML=newsHtml(n,all);
- if($('#news-on'))$('#news-on').onclick=async()=>{try{await api('/news',{method:'PUT',body:JSON.stringify({enabled:true})})}catch(e){toast(e.message,true)}loadNews(generation,page)};
- if($('#news-off'))$('#news-off').onclick=async()=>{try{await api('/news',{method:'PUT',body:JSON.stringify({enabled:false})});toast('News turned off')}catch(e){toast(e.message,true)}loadNews(generation,page)};
- if($('#news-more'))$('#news-more').onclick=()=>loadNews(generation,page,true);
- if($('#news-refresh'))$('#news-refresh').onclick=async()=>{try{await api('/news/refresh',{method:'POST',body:'{}'});toast('Refreshing news')}catch(e){toast(e.message,true)}};
- if(n&&n.enabled&&n.state==='refreshing')setTimeout(()=>loadNews(generation,page,all),3000)}
-async function overview(){const generation=state.renderGeneration,page=state.page;const [s,n,a,l,d,p,ota]=await Promise.all([api('/status'),api('/network'),api('/audio').catch(e=>({unsupported:e.message})),api('/led').catch(e=>({unsupported:e.message})),api('/device'),api('/playback').catch(()=>({state:'idle',source:null,metadata:{available:false}})),api('/system/update').catch(()=>({supported:false,check_status:'not-checked'}))]);if(generation!==state.renderGeneration||page!==state.page)return;state.data.status=s;state.data.playback=p;state.data.led=l;$('#backend-badge').textContent=s.backend+(s.simulated?' · simulated':'');$('#backend-badge').className='backend-badge '+s.backend;renderSidebarStatus(s);updateVersionDisplay(d,ota);setDeviceName(d);content.innerHTML=`<div class="grid-top"><div class="panel hero"><div class="sim-label" id="hero-device-label">${esc(d.hostname||d.name||'LibreEcho')}</div><h2>LibreEcho</h2><p>Open source voice assistant<br>built for privacy and freedom.</p><img class="device-img" src="/assets/device.png" alt="Amazon Echo device"><div class="hero-actions">${action('Device details','device-details','primary-btn')}${linkAction('API','/api/v1')}${linkAction('Swagger','/swagger.html')}</div></div><div class="panel status-panel"><h3>System Status</h3>${metric('device','CPU Load',s.cpu_percent+'%',s.cpu_percent)}${metric('device','Memory',`${s.memory_used_mb} / ${s.memory_total_mb} MB`,s.memory_percent)}${metric('device','Storage',storageValue(s),s.storage_available?s.storage_percent:null)}${metric('sun','Temperature',s.temperature_c+' °C',s.temperature_c)}${lightMetric(s)}${metric('wifi','Wi-Fi',networkLabel(n),n.signal,n.state==='connected',true)}${metric('info','Internet',n.internet?'Reachable':'Unavailable',0,n.internet,true)+(a.unsupported?'':metric('mic','Microphone',a.microphone_muted?'Muted':'Live',0,!a.microphone_muted,true))}</div></div>${nowPlaying(p,l)}${cpuDashboard(s)}<div class="cards">${items.slice(2,10).map(([name,icon],i)=>`<button class="panel shortcut" data-page="${name}"><svg class="${['green','purple','blue','sky','green','orange','grey','orange'][i]}"><use href="#${icon}"></use></svg><span><strong>${name}</strong><small>${descriptions[name]}</small></span><span class="arrow">›</span></button>`).join('')}</div><div id="news-panel"></div><div class="panel community"><img src="/assets/mark.svg" alt="" class="community-mark"><div><h3>Open Source. Community Driven.</h3><p>Configuration stays on your device. ${s.simulated?'This development session uses deterministic mock-capable hardware state.':'Values shown come from the Linux backend.'}</p></div></div>`;$$('[data-page]').forEach(b=>b.onclick=()=>showPage(b.dataset.page));$('#device-details').onclick=()=>showPage('Device');bindNowPlaying();loadNews(generation,page)}
+/* Home Assistant first: the overview says whether HA is connected and, until it is, how to add this device (ESPHome native API, port 6053). */
+function haConnected(vp){return !!(vp&&vp.home_assistant&&vp.home_assistant.connected)}
+/* One Home Assistant state for the whole UI: Not added yet, Connected or Lost. Lost means HA was connected before
+   (last_connected, kept on /data) and has stayed away for ten minutes, so a reboot or an HA restart does not trip it;
+   the overview and the Integrations page both use this rule. */
+function haLost(ha,now){const last=Number(ha&&ha.last_connected||0);return !!ha&&ha.ready===true&&ha.connected===false&&last>0&&(now??Date.now()/1000)-last>=600}
+function haStatusLabel(vp,now){if(!vp||!vp.home_assistant)return 'Unknown';if(vp.mode==='off')return 'Voice off';if(vp.home_assistant.connected)return 'Connected';if(haLost(vp.home_assistant,now))return 'Lost';return vp.home_assistant.ready?'Not added yet':'Starting'}
+function haAddHint(vp,d,n){if(!vp||!vp.home_assistant||vp.home_assistant.connected||vp.mode==='off')return '';if(haLost(vp.home_assistant))return `<div class="panel ha-add"><h3>Home Assistant lost this device</h3><p>Home Assistant was connected before but has not reconnected. If the device was updated or reinstalled, or Home Assistant was replaced, set it up again on the Integrations page: remove the old LibreEcho device in Home Assistant, then add it again with the encryption key.</p><button type="button" class="secondary-btn" data-page="Integrations">Open Integrations</button></div>`;const host=(d&&d.hostname?d.hostname+'.local':'')||(n&&n.ip)||'this device',port=vp.home_assistant.port||6053;return `<div class="panel ha-add"><h3>Add this device to Home Assistant</h3><p>Home Assistant usually finds it on its own: open <strong>Settings › Devices &amp; services</strong> and look for a discovered <strong>ESPHome</strong> device, then select <strong>Add</strong>. If it is not listed, add the ESPHome integration with host <code>${esc(host)}</code>${n&&n.ip&&host!==n.ip?` (or <code>${esc(n.ip)}</code>)`:''} and port <code>${esc(String(port))}</code>. Then pick an Assist pipeline for it in Home Assistant.</p></div>`}
+async function overview(){const generation=state.renderGeneration,page=state.page;const [s,n,a,l,d,p,ota,vp]=await Promise.all([api('/status'),api('/network'),api('/audio').catch(e=>({unsupported:e.message})),api('/led').catch(e=>({unsupported:e.message})),api('/device'),api('/playback').catch(()=>({state:'idle',source:null,metadata:{available:false}})),api('/system/update').catch(()=>({supported:false,check_status:'not-checked'})),api('/voice-pipeline').catch(()=>null)]);if(generation!==state.renderGeneration||page!==state.page)return;state.data.status=s;state.data.playback=p;state.data.led=l;$('#backend-badge').textContent=s.backend+(s.simulated?' · simulated':'');$('#backend-badge').className='backend-badge '+s.backend;renderSidebarStatus(s);updateVersionDisplay(d,ota);setDeviceName(d);content.innerHTML=`<div class="grid-top"><div class="panel hero"><div class="sim-label" id="hero-device-label">${esc(d.hostname||d.name||'LibreEcho')}</div><h2>LibreEcho</h2><p>Open source voice assistant<br>built for privacy and freedom.</p><img class="device-img" src="/assets/device.png" alt="Amazon Echo device"><div class="hero-actions">${action('Device details','device-details','primary-btn')}${linkAction('API','/api/v1')}${linkAction('Swagger','/swagger.html')}</div></div><div class="panel status-panel"><h3>System Status</h3>${metric('device','CPU Load',s.cpu_percent+'%',s.cpu_percent)}${metric('device','Memory',`${s.memory_used_mb} / ${s.memory_total_mb} MB`,s.memory_percent)}${metric('device','Storage',storageValue(s),s.storage_available?s.storage_percent:null)}${metric('sun','Temperature',s.temperature_c+' °C',s.temperature_c)}${lightMetric(s)}${metric('wifi','Wi-Fi',networkLabel(n),n.signal,n.state==='connected',true)}${metric('info','Internet',n.internet?'Reachable':'Unavailable',0,n.internet,true)+(a.unsupported?'':metric('mic','Microphone',a.microphone_muted?'Muted':'Live',0,!a.microphone_muted,true))+metric('home','Home Assistant',haStatusLabel(vp),0,haConnected(vp),true)}</div></div>${haAddHint(vp,d,n)}${nowPlaying(p,l)}${cpuDashboard(s)}<div class="cards">${items.slice(2,10).map(([name,icon],i)=>`<button class="panel shortcut" data-page="${name}"><svg class="${['green','purple','blue','sky','green','orange','grey','orange'][i]}"><use href="#${icon}"></use></svg><span><strong>${name}</strong><small>${descriptions[name]}</small></span><span class="arrow">›</span></button>`).join('')}</div><div class="panel community"><img src="/assets/mark.svg" alt="" class="community-mark"><div><h3>Open Source. Community Driven.</h3><p>Configuration stays on your device. ${s.simulated?'This development session uses deterministic mock-capable hardware state.':'Values shown come from the Linux backend.'}</p></div></div>`;$$('[data-page]').forEach(b=>b.onclick=()=>showPage(b.dataset.page));$('#device-details').onclick=()=>showPage('Device');bindNowPlaying()}
 function updateOverviewMetric(label,value,percent,connected){const row=$$('.status-panel .metric').find(x=>x.querySelector('span')?.textContent===label);if(!row)return;if(label==='Storage')value=storageDisplay(value);const output=row.querySelector('.value');output.textContent=value;if(connected!==undefined)output.classList.toggle('connected',connected);const bar=row.querySelector('progress');if(bar)bar.value=Math.max(0,Math.min(100,percent));const led=row.querySelector('.power-led');if(led){led.classList.toggle('on',!!connected);led.classList.toggle('off',!connected);led.setAttribute('aria-label',connected?'Available':'Unavailable')}}
 function updateOverviewAmbientLight(s){
  const panel=$('.status-panel');
@@ -353,7 +346,7 @@ function formatText(c){
  const f=c.format,bits=Number(c.valid_bits);
  if(!f)return null;
  return Number.isFinite(bits)?`${f} (${bits} valid bits)`:f;}
-const AUDIO_TRANSPORTS={'airplay2':'AirPlay 2','bluetooth-a2dp':'Bluetooth A2DP','bluetooth':'Bluetooth'};
+const AUDIO_TRANSPORTS={'sendspin':'Sendspin','bluetooth-a2dp':'Bluetooth A2DP','bluetooth':'Bluetooth'};
 function transportName(id){return AUDIO_TRANSPORTS[id]||id}
 /*
  * "Can it play a stream URL?" is a question people actually ask, so answer it
@@ -410,9 +403,6 @@ function bindNtp(n){const input=$('#ntp-servers'),save=$('#save-ntp');if(!n||!in
 function bindTimezone(tz){const select=$('#timezone-name'),follow=$('#timezone-ha'),save=$('#save-timezone');if(!tz||!select||!follow||!save||!window.LETimezone)return;const dirty=()=>{save.disabled=false};select.onchange=dirty;follow.onchange=()=>{select.disabled=follow.checked;dirty()};const browser=$('#timezone-browser');if(browser)browser.onclick=()=>{select.value=window.LETimezone.browserName();dirty()};
   save.onclick=()=>{if(follow.checked)return mutate('/system/timezone',{source:'home_assistant'},'Time zone now follows Home Assistant');const name=select.value,posix=window.LETimezone.posixFor(name);if(!posix){toast('Choose a time zone from the list.',true);return}return mutate('/system/timezone',{timezone:posix,name,source:'manual'},'Time zone saved')}}
 async function devicePage(){const generation=state.renderGeneration,page=state.page;const d=await api('/device');setDeviceName(d);const light=await api('/light').catch(()=>null);const tz=await api('/system/timezone').catch(()=>null);const ntp=await api('/system/ntp').catch(()=>null);if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Device identity',field('Device name',d.name,'device-name','text','disabled')+field('Hostname',d.hostname,'hostname')+field('Model',d.model,'model','text','disabled')+field('Serial / development ID',d.serial,'serial','text','disabled')+saveButton('save-device'))}${panel('Room',field('Room (optional)',d.room||'','room','text','maxlength="48" placeholder="e.g. Kitchen"')+`<p class="muted">Lets the assistant answer &ldquo;what room am I in?&rdquo;. In Home Assistant mode it is offered as this device&rsquo;s area when Home Assistant adds it. Leave blank if you have one speaker.</p>`+saveButton('save-room'))}${timezonePanel(tz)}${ntpPanel(ntp)}${panel('Platform',`<dl class="facts"><dt>OS version</dt><dd>${esc(d.os_version)}</dd><dt>Kernel</dt><dd>${esc(d.kernel)}</dd><dt>Hardware revision</dt><dd>${esc(d.hardware_revision)}</dd><dt>Backend</dt><dd>${esc(d.backend)}</dd></dl>`)}${hardwareCard(d)}${panel('Power controls',`<p class="muted">These actions require a confirmation token and are rate limited.</p><div class="button-row">${action('Reboot','power-reboot','outline-btn')}${action('Shut down','power-shutdown','danger-btn')}${action('Factory reset','power-reset','danger-btn')}</div>`,'wide')}${recoveryModePanel()}${lightPanel(light)}</div>`;bindDirty(['#hostname'],'#save-device');bindDirty(['#room'],'#save-room');bindTimezone(tz);bindNtp(ntp);$('#save-room').onclick=()=>{const room=$('#room').value.trim();if(new TextEncoder().encode(room).length>48||/[\u0000-\u001f\u007f"\\]/.test(room)){toast('Room must be at most 48 characters on one line, without quotes or backslashes.',true);return}return mutate('/device',{room},room?'Room saved':'Room cleared')};$('#save-device').onclick=()=>mutate('/network',{hostname:$('#hostname').value},'Device changes saved');$('#power-reboot').onclick=()=>power('reboot','Reboot');$('#power-bootloader').onclick=()=>power('reboot-bootloader','Restart to installer');$('#power-shutdown').onclick=()=>power('shutdown','Shut down');$('#power-reset').onclick=()=>power('factory-reset','Factory reset')}
-const NOISE_COLOURS=[['white','White'],['pink','Pink'],['brown','Brown']];
-const NOISE_TIMERS=[[0,'No timer'],[15,'15 minutes'],[30,'30 minutes'],[45,'45 minutes'],[60,'1 hour'],[90,'1.5 hours'],[120,'2 hours'],[480,'8 hours']];
-/* Nursery sounds (Sleep sounds on the Nursery page) live in the feature-batch block near the end of this file. */
 /*
  * The mute button's lamp is wired to the kernel's hardware privacy latch. An
  * image whose kernel also exposes the mute_lamp control lets software light it
@@ -555,6 +545,11 @@ function bindReplyVolume(){const t=$('#reply-volume-custom'),r=$('#reply-volume'
 /* Only what changed is sent, so an older audio service without the setting
    still saves the other output controls. */
 function replyVolumeBody(a){const custom=$('#reply-volume-custom').checked,level=+$('#reply-volume').value,was=a.reply_volume_custom===true;if(custom&&(!was||level!==a.reply_volume))return {reply_volume:level};if(!custom&&was)return {reply_volume_custom:false};return {}}
+/* Media duck level: how loud music stays under a voice turn or announcement,
+   as a percentage of its level. Off: the audio engine's own default applies. */
+function duckPercentControls(a){const custom=a.duck_percent_custom===true,level=Number.isInteger(a.duck_percent)?a.duck_percent:25;return toggle('Custom media duck level',custom,'duck-percent-custom')+`<label class="field range-field"><span>Media level while ducked: <output>${level}%</output></span><input id="duck-percent" type="range" min="0" max="100" value="${level}"${custom?'':' disabled'}></label>`+`<p class="muted">How loud music stays while the device listens, thinks or speaks. 0% mutes it completely. Music stays ducked for a whole Home Assistant voice request, from the wake word to the end of the reply, and fades down and back up. Off: the audio engine's own default level applies.</p>`}
+function bindDuck(){const t=$('#duck-percent-custom'),r=$('#duck-percent');if(t&&r)t.onchange=()=>{r.disabled=!t.checked}}
+function duckPercentBody(a){const custom=$('#duck-percent-custom').checked,level=+$('#duck-percent').value,was=a.duck_percent_custom===true;if(custom&&(!was||level!==a.duck_percent))return {duck_percent:level};if(!custom&&was)return {duck_percent_custom:false};return {}}
 /* Owner four-band equaliser and speaker boost. Choosing a preset moves the
    sliders to its values; moving a slider makes it Custom. Changes apply live:
    sliders after 250 ms without movement, the selects at once. Requests go out
@@ -563,12 +558,12 @@ function replyVolumeBody(a){const custom=$('#reply-volume-custom').checked,level
 const EQ_PRESETS=[['flat','Flat',[0,0,0,0]],['bass_boost','Bass boost',[5,1,0,0]],['treble_boost','Treble boost',[0,0,2,5]],['vocal','Vocal',[-2,1,4,1]],['loudness','Loudness',[4,-1,1,4]],['late_night','Late night',[-4,0,2,0]],['warm','Warm',[3,1,-1,-3]]];
 const EQ_BANDS=[['bass','Bass','120 Hz'],['low_mid','Low mid','400 Hz'],['high_mid','High mid','2.5 kHz'],['treble','Treble','6 kHz']];
 function eqDb(v){const n=Number(v)||0;return (n>0?'+':n<0?'−':'')+(Math.abs(n)%1?Math.abs(n).toFixed(1):String(Math.abs(n)))+' dB'}
-function eqPanel(a){const eq=a&&a.eq&&typeof a.eq==='object'?a.eq:null;if(!eq)return '';const preset=EQ_PRESETS.some(p=>p[0]===eq.preset)?eq.preset:'custom',boost=[0,3,6].includes(a.boost_db)?a.boost_db:0;const presets=[...EQ_PRESETS.map(([id,name])=>[id,name]),['custom','Custom']].map(([id,name])=>`<option value="${id}" ${id===preset?'selected':''}>${esc(tr('audio.eq.preset.'+id,name))}</option>`).join(''),bands=EQ_BANDS.map(([id,name,freq])=>{const v=Number.isFinite(eq[id])?Math.max(-6,Math.min(6,eq[id])):0;return `<label class="field eq-band"><span><span class="eq-band-name">${esc(tr('audio.eq.'+id,name))}</span> <small class="muted">${freq}</small> <output id="eq-${id}-out">${eqDb(v)}</output></span><input id="eq-${id}" class="eq-slider" type="range" min="-6" max="6" step="0.5" value="${v}" aria-valuetext="${eqDb(v)}"></label>`}).join(''),boosts=[[0,tr('audio.boost.off','Off')],[3,'+3 dB'],[6,'+6 dB']].map(([v,name])=>`<option value="${v}" ${v===boost?'selected':''}>${esc(name)}</option>`).join('');return panel(esc(tr('audio.eq.title','Equaliser')),`<label class="field"><span>${esc(tr('audio.eq.preset','Preset'))}</span><select id="eq-preset">${presets}</select></label><div class="eq-bands">${bands}</div><p class="muted">${esc(tr('audio.eq.help','Shapes music and other sound from the speaker. A preset moves the sliders; moving a slider makes it Custom. Changes apply as you make them.'))}</p><label class="field"><span>${esc(tr('audio.boost.title','Speaker boost'))}</span><select id="eq-boost">${boosts}</select></label><p class="muted">${esc(tr('audio.boost.note','Makes the speaker louder. The speaker protection still limits loud passages.'))}</p>`,'eq-panel')}
+function eqPanel(a){const eq=a&&a.eq&&typeof a.eq==='object'?a.eq:null;if(!eq)return '';const preset=EQ_PRESETS.some(p=>p[0]===eq.preset)?eq.preset:'custom',boost=[0,3,6].includes(a.boost_db)?a.boost_db:0;const presets=[...EQ_PRESETS.map(([id,name])=>[id,name]),['custom','Custom']].map(([id,name])=>`<option value="${id}" ${id===preset?'selected':''}>${esc(tr('audio.eq.preset.'+id,name))}</option>`).join(''),bands=EQ_BANDS.map(([id,name,freq])=>{const v=Number.isFinite(eq[id])?Math.max(-6,Math.min(6,eq[id])):0;return `<label class="field eq-band"><span><span class="eq-band-name">${esc(tr('audio.eq.'+id,name))}</span> <small class="muted">${freq}</small> <output id="eq-${id}-out">${eqDb(v)}</output></span><input id="eq-${id}" class="eq-slider" type="range" min="-6" max="6" step="0.5" value="${v}" aria-valuetext="${eqDb(v)}"></label>`}).join(''),boosts=[[0,tr('audio.boost.off','Off')],[3,'+3 dB'],[6,'+6 dB']].map(([v,name])=>`<option value="${v}" ${v===boost?'selected':''}>${esc(name)}</option>`).join('');return panel(esc(tr('audio.eq.title','Equaliser')),`<label class="field"><span>${esc(tr('audio.eq.preset','Preset'))}</span><select id="eq-preset">${presets}</select></label><div class="eq-bands">${bands}</div><p class="muted">${esc(tr('audio.eq.help','Shapes music and other sound from the speaker. A preset moves the sliders; moving a slider makes it Custom. Changes apply as you make them.'))}</p><label class="field"><span>${esc(tr('audio.boost.title','Speaker boost'))}</span><select id="eq-boost">${boosts}</select></label><p class="muted">${esc(tr('audio.boost.note','Makes the speaker louder. The speaker protection still limits loud passages.'))}</p><p class="muted"><a href="/room-eq.html" id="room-eq-link">${esc(tr('audio.room.link','Room tuning'))}</a> ${esc(tr('audio.room.help','uses your phone\'s microphone to find the bass notes your room makes boom and turns them down.'))}</p>`,'eq-panel')}
 function bindEq(){const sel=$('#eq-preset'),boost=$('#eq-boost');if(!sel||!boost)return;let timer=0,pending=null,sending=false;const slider=id=>$('#eq-'+id);const body=()=>{const eq={preset:sel.value};EQ_BANDS.forEach(([id])=>{eq[id]=Number(slider(id).value)});return {eq}};const show=()=>EQ_BANDS.forEach(([id])=>{const el=slider(id),text=eqDb(el.value),out=$('#eq-'+id+'-out');if(out)out.textContent=text;el.setAttribute('aria-valuetext',text)});const flush=async()=>{if(sending)return;sending=true;try{while(pending){const next=pending;pending=null;try{await api('/audio',{method:'PUT',body:JSON.stringify(next)})}catch(e){toast(e.message,true)}}}finally{sending=false}};const push=change=>{pending=Object.assign(pending||{},change);flush()};
  sel.onchange=()=>{const p=EQ_PRESETS.find(x=>x[0]===sel.value);if(p){EQ_BANDS.forEach(([id],i)=>{slider(id).value=String(p[2][i])});show()}clearTimeout(timer);push(body())};
  EQ_BANDS.forEach(([id])=>{slider(id).addEventListener('input',()=>{sel.value='custom';show();clearTimeout(timer);timer=setTimeout(()=>push(body()),250)})});
  boost.onchange=()=>push({boost_db:Number(boost.value)})}
-async function audioPage(){const generation=state.renderGeneration,page=state.page;const [a,buttons,sounds,vp]=await Promise.all([api('/audio'),api('/buttons').catch(()=>({})),api('/sounds').catch(()=>null),api('/voice-pipeline').catch(()=>null)]),noiseSuppression=vp&&vp.listening&&typeof vp.listening.noise_suppression==='boolean'?vp.listening.noise_suppression:null,voices=a.tts_voices||[{id:'southern-female',name:'Southern English — female'},{id:'northern-male',name:'Northern English — male'}],voiceOptions=voices.map(v=>`<option value="${esc(v.id)}" ${v.id===a.tts_voice?'selected':''}>${esc(v.name)}</option>`).join(''),mixChoice=a.microphone_mix==='single'&&a.microphone_lane>=0?'lane:'+a.microphone_lane:(a.microphone_mix||'beamformer'),mixOptions=[['beamformer','Beamformer (follows the talker)'],['average','Average of the four microphones'],['single','Single microphone (automatic)'],...[0,1,2,3,4,5,6].map(n=>['lane:'+n,'Single: array microphone '+(n+1)])].map(([id,name])=>`<option value="${id}" ${id===mixChoice?'selected':''}>${name}</option>`).join('');if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Output',range('Master volume',a.volume,'volume')+replyVolumeControls(a)+toggle('Startup sound',a.startup_sound,'startup-sound',true)+toggle('Volume leveling (experimental)',a.volume_leveling===true,'volume-leveling')+`<p class="muted">Evens out quiet and loud music like the stock Echo, lifting quiet passages at low and medium volume. Experimental: it can make loudness surge on some music. Music only; announcements and alarms are unaffected.</p>`+`<dl class="facts"><dt>Output</dt><dd class="${a.output_available?'connected':''}">${a.output_available?'Available':'Unavailable'}</dd><dt>Amplifier</dt><dd>${a.amplifier_on?'On':'Off'}</dd></dl><div class="button-row">${saveButton('save-output')}${action('Play test tone','test-tone')}</div>`)}${eqPanel(a)}${panel('Announcements',`<label class="field"><span>Voice</span><select id="tts-voice">${voiceOptions}</select></label><p class="muted">The selected British voice stays loaded for low-latency streamed announcements. Changing voice restarts the speech service.</p>${saveButton('save-voice')}`)}${panel('Microphones',range('Microphone gain',a.microphone_gain,'mic-gain')+toggle('Microphone muted',a.microphone_muted,'mic-muted')+`<label class="field"><span>Microphone mixing</span><select id="mic-mix">${mixOptions}</select></label><p class="muted">How the four speech microphones are combined for voice and wake word. Beamformer follows the talker across fixed beams. Average is the mean of the four. Single uses one microphone: automatic picks the lowest selected array microphone, or choose one of the seven. Applies at once.</p>`+toggle('Acoustic echo cancellation',true,'aec',true)+`<p class="muted">Echo cancellation is reported by the future audio adapter and cannot yet be changed.</p>`+muteLampNote(a,buttons)+saveButton('save-microphones'))}${ownSoundsPanel(sounds)}${noiseSuppression===null?'':panel('Voice requests',toggle('Noise suppression (experimental)',noiseSuppression,'voice-ns')+`<p class="muted">Takes steady background noise, such as a fan or hum, out of the speech sent to the assistant (Home Assistant or the on-device assistant). The wake word hears the microphones as before. Saving restarts the voice assistant.</p>`+saveButton('save-voice-ns'))}${doaPanel()}</div>`;bindRange();bindOwnSounds(sounds);bindDirty(['#volume','#volume-leveling','#reply-volume','#reply-volume-custom'],'#save-output');bindReplyVolume();bindEq();bindDirty(['#tts-voice'],'#save-voice');bindDirty(['#mic-gain','#mic-muted','#mic-mix'],'#save-microphones');$('#save-output').onclick=()=>mutate('/audio',Object.assign({volume:+$('#volume').value,volume_leveling:$('#volume-leveling').checked},replyVolumeBody(a)),'Output changes saved');$('#save-voice').onclick=()=>mutate('/audio',{tts_voice:$('#tts-voice').value},'Announcement voice changed');$('#save-microphones').onclick=()=>mutate('/audio',{microphone_gain:+$('#mic-gain').value,microphone_muted:$('#mic-muted').checked,...micMixPayload($('#mic-mix').value)},'Microphone changes saved');if(noiseSuppression!==null){bindDirty(['#voice-ns'],'#save-voice-ns');$('#save-voice-ns').onclick=()=>mutate('/voice-pipeline',{noise_suppression:$('#voice-ns').checked},'Noise suppression saved')}$('#test-tone').onclick=()=>post('/audio/test',{},'Test tone playing');startDoa(generation,page)}
+async function audioPage(){const generation=state.renderGeneration,page=state.page;const [a,buttons,sounds,vp,voiceSounds]=await Promise.all([api('/audio'),api('/buttons').catch(()=>({})),api('/sounds').catch(()=>null),api('/voice-pipeline').catch(()=>null),api('/voice-sounds').catch(()=>null)]),noiseSuppression=vp&&vp.listening&&typeof vp.listening.noise_suppression==='boolean'?vp.listening.noise_suppression:null,voices=a.tts_voices||[{id:'southern-female',name:'Southern English — female'},{id:'northern-male',name:'Northern English — male'}],voiceOptions=voices.map(v=>`<option value="${esc(v.id)}" ${v.id===a.tts_voice?'selected':''}>${esc(v.name)}</option>`).join(''),mixChoice=a.microphone_mix==='single'&&a.microphone_lane>=0?'lane:'+a.microphone_lane:(a.microphone_mix||'beamformer'),mixOptions=[['beamformer','Beamformer (follows the talker)'],['average','Average of the four microphones'],['single','Single microphone (automatic)'],...[0,1,2,3,4,5,6].map(n=>['lane:'+n,'Single: array microphone '+(n+1)])].map(([id,name])=>`<option value="${id}" ${id===mixChoice?'selected':''}>${name}</option>`).join('');if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Output',range('Master volume',a.volume,'volume')+replyVolumeControls(a)+duckPercentControls(a)+toggle('Volume leveling (experimental)',a.volume_leveling===true,'volume-leveling')+`<p class="muted">Evens out quiet and loud music like the stock Echo, lifting quiet passages at low and medium volume. Experimental: it can make loudness surge on some music. Music only; announcements and alarms are unaffected.</p>`+`<dl class="facts"><dt>Output</dt><dd class="${a.output_available?'connected':''}">${a.output_available?'Available':'Unavailable'}</dd><dt>Amplifier</dt><dd>${a.amplifier_on?'On':'Off'}</dd></dl><div class="button-row">${saveButton('save-output')}${action('Play test tone','test-tone')}</div>`)}${eqPanel(a)}${panel('Announcements',`<label class="field"><span>Voice</span><select id="tts-voice">${voiceOptions}</select></label><p class="muted">The selected British voice stays loaded for low-latency streamed announcements. Changing voice restarts the speech service.</p>${saveButton('save-voice')}`)}${panel('Microphones',range('Microphone gain',a.microphone_gain,'mic-gain')+toggle('Microphone muted',a.microphone_muted,'mic-muted')+`<label class="field"><span>Microphone mixing</span><select id="mic-mix">${mixOptions}</select></label><p class="muted">How the four speech microphones are combined for voice and wake word. Beamformer follows the talker across fixed beams. Average is the mean of the four. Single uses one microphone: automatic picks the lowest selected array microphone, or choose one of the seven. Applies at once.</p>`+toggle('Acoustic echo cancellation',true,'aec',true)+`<p class="muted">Echo cancellation is reported by the future audio adapter and cannot yet be changed.</p>`+muteLampNote(a,buttons)+saveButton('save-microphones'))}${soundsPanel(a,voiceSounds,sounds)}${noiseSuppression===null?'':panel('Voice requests',toggle('Noise suppression (experimental)',noiseSuppression,'voice-ns')+`<p class="muted">Takes steady background noise, such as a fan or hum, out of the speech sent to the assistant (Home Assistant or the on-device assistant). The wake word hears the microphones as before. Saving restarts the voice assistant.</p>`+saveButton('save-voice-ns'))}${doaPanel()}</div>`;bindRange();bindVoiceSounds(voiceSounds);bindOwnSounds(sounds);$$('#content [data-goto]').forEach(x=>x.onclick=e=>{e.preventDefault();showPage(x.dataset.goto)});bindDirty(['#volume','#volume-leveling','#reply-volume','#reply-volume-custom','#duck-percent','#duck-percent-custom'],'#save-output');bindReplyVolume();bindDuck();bindEq();bindDirty(['#tts-voice'],'#save-voice');bindDirty(['#mic-gain','#mic-muted','#mic-mix'],'#save-microphones');$('#save-output').onclick=()=>mutate('/audio',Object.assign({volume:+$('#volume').value,volume_leveling:$('#volume-leveling').checked},replyVolumeBody(a),duckPercentBody(a)),'Output changes saved');$('#save-voice').onclick=()=>mutate('/audio',{tts_voice:$('#tts-voice').value},'Announcement voice changed');$('#save-microphones').onclick=()=>mutate('/audio',{microphone_gain:+$('#mic-gain').value,microphone_muted:$('#mic-muted').checked,...micMixPayload($('#mic-mix').value)},'Microphone changes saved');if(noiseSuppression!==null){bindDirty(['#voice-ns'],'#save-voice-ns');$('#save-voice-ns').onclick=()=>mutate('/voice-pipeline',{noise_suppression:$('#voice-ns').checked},'Noise suppression saved')}$('#test-tone').onclick=()=>post('/audio/test',{},'Test tone playing');startDoa(generation,page)}
 /*
  * Owner sounds (#410): the owner's own listening chime, finished-listening
  * chime and timer ring. The device stores 48 kHz mono and its API takes WAV,
@@ -577,10 +572,22 @@ async function audioPage(){const generation=state.renderGeneration,page=state.pa
  * 16-bit WAV before upload. The device still validates what arrives.
  */
 const OWN_SOUND_RATE=48000;
-const OWN_SOUND_HINTS={wake:'Plays when the on-device assistant starts listening. Home Assistant voice stays silent, as before.',end:'Plays when the on-device assistant stops listening. There is no built-in sound, so nothing plays until you add one.',timer:'Plays while a timer or alarm rings, repeating until it is dismissed.'};
+const OWN_SOUND_HINTS={wake:'Replaces the listening sound when the wake word is heard. A follow-up question keeps its own sound.',end:'Replaces the stopped-listening sound, which only plays when it is switched on under Voice sounds.',timer:'Plays while a timer or alarm rings, repeating until it is dismissed.'};
+/*
+ * Voice sounds (Home Assistant satellite): short built-in tones for listening,
+ * follow-up questions, stopped listening and errors. Each switch saves at once
+ * through PUT /voice-sounds; the satellite picks the change up within seconds.
+ */
+const VOICE_SOUNDS=[['listen','Listening','Two rising notes when the wake word is heard.'],['followup','Follow-up question','One short lifted note when the reply asks you something and the microphone opens again.'],['end','Stopped listening','Two falling notes when the microphone closes. Off by default.'],['error','Something went wrong','Two low notes when a request fails. Cancelling or not answering a follow-up stays silent.']];
+function voiceSoundsPanel(v){if(!v||typeof v!=='object')return '';const secs=[3,4,5,6,8,10,15].includes(v.followup_seconds)?v.followup_seconds:6;return soundsSection('Voice sounds',`${toggle('Voice sounds',v.enabled===true,'voice-sounds-enabled')}<p class="muted">Also a switch in Home Assistant.</p>${VOICE_SOUNDS.map(([id,label,help])=>`${toggle(label,v[id]===true,'voice-sound-'+id,v.enabled!==true)}<p class="muted">${esc(help)}</p>`).join('')}<label class="field"><span>Wait for an answer to a follow-up</span><select id="voice-followup-seconds">${[3,4,5,6,8,10,15].map(n=>`<option value="${n}" ${n===secs?'selected':''}>${n} seconds</option>`).join('')}</select></label><p class="muted">If you say nothing in this time the question ends quietly.</p>${toggle('Whisper replies',v.whisper!==false,'voice-whisper')}<p class="muted">Whisper a request and the answer comes back quietly. Also a switch in Home Assistant.</p><label class="field"><span>Whisper reply volume</span><select id="voice-whisper-volume" ${v.whisper===false?'disabled':''}>${[10,15,25,35,50].map(n=>`<option value="${n}" ${n===(v.whisper_volume||25)?'selected':''}>${n}% of the normal reply</option>`).join('')}</select></label>`)}
+function bindVoiceSounds(v){if(!v||typeof v!=='object')return;const enabled=$('#voice-sounds-enabled');if(enabled)enabled.onchange=()=>mutate('/voice-sounds',{enabled:enabled.checked===true},enabled.checked?'Voice sounds turned on':'Voice sounds turned off');for(const [id,label] of VOICE_SOUNDS){const input=$('#voice-sound-'+id);if(input)input.onchange=()=>mutate('/voice-sounds',{[id]:input.checked===true},label+(input.checked?' sound on':' sound off'))}const wait=$('#voice-followup-seconds');if(wait)wait.onchange=()=>mutate('/voice-sounds',{followup_seconds:Number(wait.value)},'Follow-up wait saved');const whisper=$('#voice-whisper');if(whisper)whisper.onchange=()=>mutate('/voice-sounds',{whisper:whisper.checked===true},whisper.checked?'Whisper replies on':'Whisper replies off');const wvol=$('#voice-whisper-volume');if(wvol)wvol.onchange=()=>mutate('/voice-sounds',{whisper_volume:Number(wvol.value)},'Whisper reply volume saved')}
 function soundPcmToWav(samples,rate=OWN_SOUND_RATE){const n=samples.length,bytes=new Uint8Array(44+n*2),view=new DataView(bytes.buffer);const text=(at,s)=>{for(let i=0;i<s.length;i++)bytes[at+i]=s.charCodeAt(i)};text(0,'RIFF');view.setUint32(4,36+n*2,true);text(8,'WAVE');text(12,'fmt ');view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,1,true);view.setUint32(24,rate,true);view.setUint32(28,rate*2,true);view.setUint16(32,2,true);view.setUint16(34,16,true);text(36,'data');view.setUint32(40,n*2,true);for(let i=0;i<n;i++){const v=Math.max(-1,Math.min(1,Number(samples[i])||0));view.setInt16(44+i*2,v<0?Math.round(v*32768):Math.round(v*32767),true)}return bytes}
 async function soundFileToWav(file,maxMs){const Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;if(!Offline)throw new Error('This browser cannot convert sounds; upload a 16-bit WAV file instead');const data=await file.arrayBuffer();let decoded;try{decoded=await new Offline(1,1,OWN_SOUND_RATE).decodeAudioData(data)}catch(_){throw new Error('This file could not be read as audio')}if(!decoded||!decoded.length)throw new Error('This file holds no audio');const ms=decoded.duration*1000;if(ms>maxMs)throw new Error(`This sound is ${(ms/1000).toFixed(1)} s; this event allows at most ${(maxMs/1000).toFixed(1)} s`);const frames=Math.max(1,Math.min(Math.round(maxMs*OWN_SOUND_RATE/1000),Math.ceil(decoded.duration*OWN_SOUND_RATE))),mix=new Offline(1,frames,OWN_SOUND_RATE),source=mix.createBufferSource();source.buffer=decoded;source.connect(mix.destination);source.start(0);const rendered=await mix.startRendering();return new Blob([soundPcmToWav(rendered.getChannelData(0))],{type:'audio/wav'})}
-function ownSoundsPanel(s){if(!s||!Array.isArray(s.sounds))return '';const rows=s.sounds.map(x=>{const id=esc(x.id),mine=x.selected==='custom',secs=v=>(Number(v||0)/1000).toFixed(1)+' s',builtin=x.default==='none'?'No sound':'Built-in sound',status=mine?`Your sound (${secs(x.duration_ms)})`:x.uploaded?`${builtin} · your sound (${secs(x.duration_ms)}) is kept`:builtin;return `<div class="own-sound" data-own-sound="${id}"><div class="status-line"><strong>${esc(x.name)}</strong><span class="muted" data-own-sound-status="${id}">${esc(status)}</span></div><p class="muted">${esc(OWN_SOUND_HINTS[x.id]||'')} At most ${secs(x.max_ms)}.</p><label class="field"><span>Sound file</span><input type="file" accept="audio/*,.wav,.opus,.ogg,.oga,.mp3" data-own-sound-file="${id}"></label><div class="button-row"><button class="secondary-btn" data-own-sound-listen="${id}" disabled>Listen here</button><button class="primary-btn" data-own-sound-upload="${id}" disabled>Upload</button>${x.uploaded?`<button class="secondary-btn" data-own-sound-preview="${id}">Play on device</button><button class="secondary-btn" data-own-sound-select="${id}" data-selected="${mine?'default':'custom'}">${mine?'Use built-in':'Use mine'}</button><button class="secondary-btn" data-own-sound-remove="${id}">Remove</button>`:''}</div></div>`}).join('');return panel('Your own sounds',`<p class="muted">Replace the listening chimes and the timer ring with your own sound. Choose a WAV, Opus, Ogg or MP3 file; it is converted to the device's format before upload. Nothing changes until you upload one.</p>${rows}`,'own-sounds-panel')}
+function ownSoundsPanel(s){if(!s||!Array.isArray(s.sounds))return '';const rows=s.sounds.map(x=>{const id=esc(x.id),mine=x.selected==='custom',secs=v=>(Number(v||0)/1000).toFixed(1)+' s',builtin=x.default==='none'?'No sound':'Built-in sound',status=mine?`Your sound (${secs(x.duration_ms)})`:x.uploaded?`${builtin} · your sound (${secs(x.duration_ms)}) is kept`:builtin;return `<div class="own-sound" data-own-sound="${id}"><div class="status-line"><strong>${esc(x.name)}</strong><span class="muted" data-own-sound-status="${id}">${esc(status)}</span></div><p class="muted">${esc(OWN_SOUND_HINTS[x.id]||'')} At most ${secs(x.max_ms)}.</p><label class="field"><span>Sound file</span><input type="file" accept="audio/*,.wav,.opus,.ogg,.oga,.mp3" data-own-sound-file="${id}"></label><div class="button-row"><button class="secondary-btn" data-own-sound-listen="${id}" disabled>Listen here</button><button class="primary-btn" data-own-sound-upload="${id}" disabled>Upload</button>${x.uploaded?`<button class="secondary-btn" data-own-sound-preview="${id}">Play on device</button><button class="secondary-btn" data-own-sound-select="${id}" data-selected="${mine?'default':'custom'}">${mine?'Use built-in':'Use mine'}</button><button class="secondary-btn" data-own-sound-remove="${id}">Remove</button>`:''}</div></div>`}).join('');return soundsSection('Your own sounds',`<p class="muted">Replace the listening chimes and the timer ring with your own sound. Choose a WAV, Opus, Ogg or MP3 file; it is converted to the device's format before upload. Nothing changes until you upload one.</p>${rows}`,'own-sounds-panel')}
+/* One Sounds panel on the Audio page: everything the device plays on its own, with Do not disturb named once as the
+   gate over all of it. Press tones and the action button's sounds are set with the buttons they belong to. */
+function soundsSection(title,body,id=''){return `<div class="sounds-section"${id?` id="${id}"`:''}><h4>${title}</h4>${body}</div>`}
+function soundsPanel(a,voiceSounds,sounds){return panel('Sounds',`<p class="muted">While Do not disturb is on it silences these sounds, the press tones and the action button sounds. Timer and alarm rings still play.</p>`+toggle('Startup sound',a.startup_sound,'startup-sound',true)+voiceSoundsPanel(voiceSounds)+ownSoundsPanel(sounds)+`<p class="muted">Press tones and the action button's sounds are on the <a href="#" data-goto="LED &amp; Buttons">LED &amp; Buttons</a> page, next to the buttons.</p>`,'wide')}
 function bindOwnSounds(s){if(!s||!Array.isArray(s.sounds))return;const limits={};s.sounds.forEach(x=>limits[x.id]=Number(x.max_ms)||1000);const picked=id=>{const input=$$('#content input[data-own-sound-file]').find(x=>x.dataset.ownSoundFile===id);return input&&input.files&&input.files[0]};const run=async(work,message)=>{if(state.busy)return;setBusy(true);try{await work();toast(message);await render()}catch(e){toast(e.message,true)}finally{setBusy(false)}};
  $$('#content input[data-own-sound-file]').forEach(x=>x.onchange=()=>{const id=x.dataset.ownSoundFile,has=!!(x.files&&x.files[0]);$$('#content [data-own-sound-upload],#content [data-own-sound-listen]').forEach(b=>{if(b.dataset.ownSoundUpload===id||b.dataset.ownSoundListen===id)b.disabled=!has})});
  $$('#content [data-own-sound-listen]').forEach(b=>b.onclick=e=>{e.preventDefault();const file=picked(b.dataset.ownSoundListen);if(!file)return;const url=URL.createObjectURL(file),player=new Audio(url);player.onended=()=>URL.revokeObjectURL(url);player.play().catch(()=>toast('This browser cannot play that file',true))});
@@ -589,228 +596,6 @@ function bindOwnSounds(s){if(!s||!Array.isArray(s.sounds))return;const limits={}
  $$('#content [data-own-sound-select]').forEach(b=>b.onclick=e=>{e.preventDefault();run(()=>api('/sounds/'+encodeURIComponent(b.dataset.ownSoundSelect)+'/select',{method:'POST',body:JSON.stringify({selected:b.dataset.selected})}),b.dataset.selected==='custom'?'Your sound is in use':'Built-in sound is in use')});
  $$('#content [data-own-sound-remove]').forEach(b=>b.onclick=e=>{e.preventDefault();if(!confirm('Remove your sound? The built-in sound will be used again.'))return;run(()=>api('/sounds/'+encodeURIComponent(b.dataset.ownSoundRemove),{method:'DELETE'}),'Your sound was removed')});
 }
-const BABY_START_LEAD=0.05,BABY_RESYNC_OFFSET=0.02,BABY_SCHEDULE_LEAD=0.75,BABY_RESUME_DEADLINE=800,BABY_RESUME_POLL=100,BABY_DRAIN_GRACE=120,BABY_DRAIN_POLL=25,BABY_DRAIN_LIMIT=5000,BABY_MAX_NODES=256;
-/* iOS Safari opens its media session more reliably when the gesture starts a
-   real media element as well as a Web Audio source. Keep this finite silent WAV
-   alive only for the current stream; it carries no microphone data. */
-const BABY_SILENCE_WAV='data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEAgD4AAAB9AAACABAAZGF0YQIAAAAAAA==';
-const babyStream={controller:null,context:null,gain:null,media:null,nextTime:0,generation:0,nodes:new Set(),diagnostics:{context:'idle',http:'—',received:0,frames:0,scheduled:0,playback:'idle',error:'none'}};
-const babyDiagnosticFields=[['#baby-diag-context','context'],['#baby-diag-http','http'],['#baby-diag-received','received'],['#baby-diag-frames','frames'],['#baby-diag-scheduled','scheduled'],['#baby-diag-playback','playback'],['#baby-diag-error','error']];
-function babyDiag(update={}){const d=Object.assign(babyStream.diagnostics,update),text=key=>key==='received'?d.received+' bytes':key==='frames'?d.frames+' frames':key==='scheduled'?d.scheduled.toFixed(3)+' s':String(d[key]);babyDiagnosticFields.forEach(([selector,key])=>{const el=$(selector);if(el)el.textContent=text(key)});return d}
-function babyContextState(context){babyDiag({context:context&&context.state?context.state:'unavailable'})}
-function babySilentUnlock(context,gain){const source=context.createBufferSource();source.buffer=context.createBuffer(1,1,context.sampleRate||16000);source.connect(gain);source.onended=()=>babyStream.nodes.delete(source);babyStream.nodes.add(source);source.start(0);return source}
-function babyMediaUnlock(){const media=document.createElement('audio');if(!media||typeof media.play!=='function')return null;media.src=BABY_SILENCE_WAV;media.loop=true;media.autoplay=true;media.playsInline=true;media.muted=false;media.volume=0;media.setAttribute('aria-hidden','true');media.style.display='none';if(document.body)document.body.appendChild(media);const playing=media.play();if(playing&&typeof playing.catch==='function')playing.catch(()=>{});return media}
-/* Safari can leave resume() pending indefinitely, so one attempt must never
-   outlive the deadline: race each attempt against the remaining budget so the
-   page always reaches the actionable blocked-playback error instead of sitting
-   on "Connecting…" for good. */
-function babyWithinDeadline(promise,ms){return new Promise(resolve=>{let settled=false;const finish=()=>{if(settled)return;settled=true;clearTimeout(timer);resolve()};const timer=setTimeout(finish,Math.max(0,ms));Promise.resolve(promise).then(finish,finish)})}
-async function babyEnsureRunning(context,generation){const deadline=Date.now()+BABY_RESUME_DEADLINE;for(;;){if(generation!==babyStream.generation)return false;babyContextState(context);if(context.state==='running')return true;const budget=deadline-Date.now();if(budget<=0)return false;try{await babyWithinDeadline(context.resume(),budget)}catch(_){}if(generation!==babyStream.generation)return false;babyContextState(context);if(context.state==='running')return true;const wait=Math.min(BABY_RESUME_POLL,deadline-Date.now());if(wait<=0)return false;await new Promise(resolve=>setTimeout(resolve,wait))}}
-/* Playback has run past the look-ahead window, so the sources still queued for the
-   future are dropped and the cursor restarts where the buffer that is actually
-   playing ends. Moving the timestamp alone would leave the dropped-for-latency
-   sources queued on top of the audio that follows, and would leave the retained
-   backlog unbounded. */
-function babyResyncQueue(current){babyStream.nodes.forEach(node=>{if(node.babyStart===undefined||node.babyStart<=current)return;node.onended=null;try{node.stop()}catch(_){}babyStream.nodes.delete(node)})}
-/* The look-ahead bound is a duration, so a stream fragmented into very small
-   chunks could still create thousands of sources inside the window. Keep a hard
-   ceiling on retained sources by skipping the oldest queued ones, so neither the
-   node set nor the buffer count can grow with the fragment count. */
-function babyEnforceNodeLimit(current){while(babyStream.nodes.size>=BABY_MAX_NODES){let oldest=null;babyStream.nodes.forEach(node=>{if(node.babyStart===undefined||node.babyStart<=current)return;if(!oldest||node.babyStart<oldest.babyStart)oldest=node});if(!oldest)break;oldest.onended=null;try{oldest.stop()}catch(_){}babyStream.nodes.delete(oldest)}}
-function babyScheduleStart(context){const current=context.currentTime;if(babyStream.nextTime-current<=BABY_SCHEDULE_LEAD)return Math.max(babyStream.nextTime,current+BABY_RESYNC_OFFSET);let start=current+BABY_RESYNC_OFFSET;babyStream.nodes.forEach(node=>{if(node.babyStart!==undefined&&node.babyStart<=current&&node.babyEnd>start)start=node.babyEnd});babyResyncQueue(current);return start}
-/* A coalesced chunk can carry far more audio than the look-ahead window, so each
-   quantum waits for playback to catch up before it is queued instead of being
-   pushed into the future. The wait is bounded by the excess itself, so a clock
-   that does not advance (blocked or interrupted context) falls through to the
-   resync/drop policy rather than hanging. */
-async function babyPaceToHorizon(context,generation,start){
-  if(context.state!=='running'||start-context.currentTime<=BABY_SCHEDULE_LEAD)return false;
-  const deadline=Date.now()+(start-context.currentTime-BABY_SCHEDULE_LEAD)*1000;
-  for(;;){
-    if(generation!==babyStream.generation||context.state!=='running')return false;
-    if(start-context.currentTime<=BABY_SCHEDULE_LEAD)return true;
-    const remaining=deadline-Date.now();
-    if(remaining<=0)return false;
-    await new Promise(resolve=>setTimeout(resolve,Math.min(BABY_DRAIN_POLL,remaining)))
-  }
-}
-/* The final chunk is scheduled slightly ahead of the clock, so a stream that ends
-   cleanly still has audio queued: closing the graph immediately would discard it.
-   Wait for the retained sources to end using their real scheduled end time (a
-   coalesced chunk can hold far more than the look-ahead window), bounded by a hard
-   safety limit so teardown can never hang. Manual stops and errors still release
-   immediately. */
-async function babyDrainScheduled(context,generation){babyDiag({playback:'draining'});let end=context.currentTime;babyStream.nodes.forEach(node=>{if(node.babyEnd!==undefined&&node.babyEnd>end)end=node.babyEnd});if(babyStream.nextTime>end)end=babyStream.nextTime;const deadline=Date.now()+Math.min(Math.max(0,(end-context.currentTime)*1000),BABY_DRAIN_LIMIT)+BABY_DRAIN_GRACE;while(generation===babyStream.generation&&babyStream.nodes.size&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,BABY_DRAIN_POLL))}
-function stopBabyStream(reason='stopped'){const controller=babyStream.controller,context=babyStream.context,media=babyStream.media;babyStream.generation++;babyStream.controller=null;babyStream.context=null;babyStream.gain=null;babyStream.media=null;babyStream.nextTime=0;babyStream.nodes.clear();if(controller)controller.abort();if(media){media.pause();media.removeAttribute('src');media.load();if(media.parentNode)media.parentNode.removeChild(media)}if(context&&context.state!=='closed')context.close().catch(()=>{});const status=$('#baby-status');if(status)status.textContent='Stopped';babyDiag({playback:reason})}
-function babyAudioContract(response,source,channel){const header=response.headers.get('X-LibreEcho-Audio')||'',fields=header.split(';'),format=fields[0]||'',value=key=>{const field=fields.find(x=>x.startsWith(key+'='));return field?field.slice(key.length+1):''},bits=format==='pcm_s24_3le'?24:format==='pcm_s16_le'?16:Number(source.bits)||16,validBits=Math.max(2,Math.min(bits,Number(value('valid-bits'))||Number(source.valid_bits)||bits)),channels=Math.max(1,Number(value('channels'))||Number(source.channels)||1),rate=Number(value('rate'))||Number(source.rate)||16000,selected=Number(value('selected-channel')),selectedChannel=Number.isFinite(selected)?selected:channels===1?0:channel;return{bits,validBits,channels,rate,channel:Math.max(0,Math.min(channels-1,selectedChannel))}}
-async function nurseryPage(){const generation=state.renderGeneration,page=state.page;
-  /* Sleep sounds ride along: a failed /audio read costs that panel only, never the monitor. */
-  const [d,a]=await Promise.all([api('/baby-monitor'),api('/audio').catch(e=>({noise_error:e.message}))]);
-  const sounds=a.noise_error?panel('Sleep sounds',`<p class="error-text">${esc(a.noise_error)}</p>`,'nursery-sounds'):noisePanel(a.noise||{});
-  if(!d.sources.length){
-    if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML='<div class="settings-grid">'+panel('Listen in',unsupported('No Echo microphone array is currently available.'))+
-      panel('Privacy','<p class="muted">Audio is streamed directly from this browser and is not recorded by LibreEcho.</p>')+sounds+'</div>';
-    if(!a.noise_error)bindNoise(a.noise||{});
-    return;
-  }
-  const options=d.sources.map(x=>'<option value="'+esc(x.id)+'">'+esc(x.name)+' · card '+x.card+', device '+x.device+'</option>').join('');
-  const first=d.sources[0];
-  const microphoneOptions=source=> (source.microphones||[{channel:0,name:'Microphone 1'}])
-    .map(x=>'<option value="'+x.channel+'">'+esc(x.name)+'</option>').join('');
-  if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML='<div class="settings-grid">'+
-    panel('Microphone source','<label class="field"><span>Capture endpoint</span><select id="baby-source">'+options+
-      '</select></label><label class="field"><span>Microphone</span><select id="baby-channel">'+microphoneOptions(first)+
-      '</select></label><p class="muted">The Echo array transports nine packed 24-bit lanes at 16 kHz. Hardware testing confirms that lanes 1–7 carry the seven microphones; lanes 8–9 are inactive or reserved.</p>'+
-      '<div class="notice unsupported"><strong>Stock calibration</strong><span>'+(d.calibration&&d.calibration.complete?'Seven logical mic gains were found in '+esc(d.calibration.source)+'. Raw monitoring remains uncalibrated until the microphones’ logical geometry order is verified.':'No complete seven-entry miccal set is available; using the stock fallback value 16384 for metadata only.')+'</span></div>'+
-      (d.simulated?'<div class="notice unsupported"><strong>Preview only</strong><span>The mock backend exposes a source list but cannot produce live microphone audio.</span></div>':''))+
-    panel('Listen in',range('Browser playback volume',35,'baby-volume')+
-      '<div class="status-line"><span class="status-dot" id="baby-dot"></span><span id="baby-status" aria-live="polite">Stopped</span></div>'+
-      '<div class="button-row">'+action('Start listening','baby-start','primary-btn')+action('Stop','baby-stop')+'</div>'+
-      '<details class="baby-diagnostics"><summary>Playback diagnostics</summary><dl class="facts">'+
-      '<dt>Audio context</dt><dd id="baby-diag-context">idle</dd>'+
-      '<dt>Stream</dt><dd id="baby-diag-http">—</dd>'+
-      '<dt>Received</dt><dd id="baby-diag-received">0 bytes</dd>'+
-      '<dt>Frames</dt><dd id="baby-diag-frames">0 frames</dd>'+
-      '<dt>Scheduled</dt><dd id="baby-diag-scheduled">0.000 s</dd>'+
-      '<dt>Playback</dt><dd id="baby-diag-playback">idle</dd>'+
-      '<dt>Last error</dt><dd id="baby-diag-error">none</dd>'+
-      '</dl><p class="muted">State and counters only; microphone samples are never displayed or logged.</p></details>'+
-      '<p class="muted">Listening starts only when you press the button. Closing this page stops capture.</p>')+
-    sounds+'</div>';
-  bindRange();
-  if(!a.noise_error)bindNoise(a.noise||{});
-  const sourceSelect=$('#baby-source');
-  const channelSelect=$('#baby-channel');
-  const updateChannels=()=>{
-    const source=d.sources.find(x=>x.id===sourceSelect.value)||first;
-    channelSelect.innerHTML=microphoneOptions(source);
-  };
-  sourceSelect.onchange=updateChannels;
-  $('#baby-volume').oninput=()=>{
-    const value=Number($('#baby-volume').value)/100;
-    $('#baby-volume').parentElement.querySelector('output').textContent=$('#baby-volume').value+'%';
-    if(babyStream.gain)babyStream.gain.gain.value=value;
-  };
-  $('#baby-start').onclick=async()=>{
-    stopBabyStream();
-    if(d.simulated){toast('Live microphone streaming is unavailable in the mock backend',true);return}
-    const source=d.sources.find(x=>x.id===sourceSelect.value)||first;
-    const channel=Number(channelSelect.value)||0;
-    const context=new(window.AudioContext||window.webkitAudioContext)();
-    const controller=new AbortController();
-    const generation=babyStream.generation;
-    babyStream.context=context;
-    babyStream.controller=controller;
-    babyStream.nextTime=context.currentTime+BABY_START_LEAD;
-    const gain=context.createGain();
-    gain.gain.value=Number($('#baby-volume').value)/100;
-    gain.connect(context.destination);
-    babyStream.gain=gain;
-    babyDiag({context:context.state||'unknown',http:'—',received:0,frames:0,scheduled:0,playback:'unlocking',error:'none'});
-    $('#baby-status').textContent='Connecting…';
-    $('#baby-dot').classList.add('ok');
-    try{
-      /* Safari only unlocks Web Audio output when a source is started inside the
-         synchronous user gesture, so emit one silent frame before any await and
-         wait for a running context only afterwards. */
-      babyStream.media=babyMediaUnlock();
-      babySilentUnlock(context,gain);
-      context.onstatechange=()=>{
-        if(generation!==babyStream.generation)return;
-        babyContextState(context);
-        if(context.state==='running'||context.state==='closed')return;
-        Promise.resolve(context.resume()).then(()=>{if(generation===babyStream.generation)babyContextState(context)}).catch(()=>{});
-      };
-      const running=await babyEnsureRunning(context,generation);
-      if(generation!==babyStream.generation)return;
-      if(!running)throw new Error('Audio playback is blocked ('+(context.state||'unknown')+'); tap Start listening again');
-      const response=await fetch('/api/v1/baby-monitor/stream?source='+encodeURIComponent(source.id)+'&channel='+channel,{
-        headers:{Accept:'application/octet-stream',...(state.token?{Authorization:'Bearer '+state.token}:{})},
-        signal:controller.signal
-      });
-      if(!response.ok){babyDiag({http:'HTTP '+response.status});throw new Error('Microphone stream failed ('+response.status+')')}
-      if(generation!==babyStream.generation)return;
-      babyDiag({http:'HTTP '+response.status});
-      if(!response.body)throw new Error('Microphone stream returned no audio body');
-      const contract=babyAudioContract(response,source,channel);
-      const bytesPerSample=contract.bits===24?3:2;
-      const frameBytes=contract.channels*bytesPerSample;
-      const sampleScale=2**(contract.validBits-1);
-      let received=0,decoded=0,scheduled=0;
-      $('#baby-status').textContent='Listening';
-      const reader=response.body.getReader();
-      let carry=new Uint8Array(0);
-      while(true){
-        const chunk=await reader.read();
-        if(generation!==babyStream.generation)return;
-        if(chunk.done)break;
-        received+=chunk.value.length;
-        const bytes=new Uint8Array(carry.length+chunk.value.length);
-        bytes.set(carry);
-        bytes.set(chunk.value,carry.length);
-        const frames=Math.floor(bytes.length/frameBytes);
-        const used=frames*frameBytes;
-        if(!frames){carry=bytes;babyDiag({received});continue}
-        carry=bytes.slice(used);
-        /* Fetch chunk boundaries are not the server's write boundaries, so one
-           chunk can carry far more than the look-ahead window. Enforce the
-           horizon for every quantum, not only the first one of a chunk: each
-           quantum is paced to the clock and the excess falls through to the
-           resync/drop policy, so neither the queued audio nor the retained node
-           set grows with the chunk size. */
-        const quantum=Math.max(1,Math.floor(contract.rate*BABY_SCHEDULE_LEAD));
-        let start=babyStream.nextTime;
-        for(let from=0;from<frames;from+=quantum){
-          await babyPaceToHorizon(context,generation,start);
-          if(generation!==babyStream.generation)return;
-          start=babyScheduleStart(context);
-          babyEnforceNodeLimit(context.currentTime);
-          if(babyStream.nodes.size>=BABY_MAX_NODES)continue;
-          const count=Math.min(quantum,frames-from);
-          const audio=context.createBuffer(1,count,contract.rate);
-          const samples=audio.getChannelData(0);
-          for(let i=0;i<count;i++){
-            const offset=(from+i)*frameBytes+contract.channel*bytesPerSample;
-            let value;
-            if(contract.bits===24){
-              value=bytes[offset]|(bytes[offset+1]<<8)|(bytes[offset+2]<<16);
-              if(value&0x800000)value|=-16777216;
-              samples[i]=Math.max(-1,Math.min(1,value/sampleScale));
-            }else{
-              value=bytes[offset]|(bytes[offset+1]<<8);
-              if(value&0x8000)value|=-65536;
-              samples[i]=Math.max(-1,Math.min(1,value/sampleScale));
-            }
-          }
-          const node=context.createBufferSource();
-          node.buffer=audio;
-          node.connect(gain);
-          node.onended=()=>babyStream.nodes.delete(node);
-          babyStream.nodes.add(node);
-          node.babyStart=start;
-          node.babyEnd=start+audio.duration;
-          node.start(start);
-          babyStream.nextTime=start+audio.duration;
-          start=babyStream.nextTime;
-          scheduled+=audio.duration;
-        }
-        decoded+=frames;
-        babyDiag({received,frames:decoded,scheduled,playback:'playing'});
-      }
-      if(generation===babyStream.generation){
-        await babyDrainScheduled(context,generation);
-        if(generation===babyStream.generation)stopBabyStream('ended');
-      }
-    }catch(e){
-      if(generation===babyStream.generation){
-        if(e.name!=='AbortError'){console.error(e);toast(e.message,true);babyDiag({error:e.message})}
-        stopBabyStream();
-      }
-    }
-  };
-  $('#baby-stop').onclick=()=>stopBabyStream();
-}
-
 /*
  * Simulation: render a phrase with the device's own TTS and play it into the
  * capture path, so wake, STT and the assistant see it exactly as if it had
@@ -910,26 +695,12 @@ function simDeviceRow(t){
   audio_ms:t.stt_audio_ms,processing_ms:t.stt_processing_ms,
   queue_to_first_audio_ms:t.first_pcm_ms};}
 async function simHistoryLoad(){
- try{
-  const h=await api('/assistant/latency');
-  const turns=Array.isArray(h&&h.turns)?h.turns:[];
-  const generation=Number(h&&h.history_generation);
-  const previousGeneration=Number(localStorage.getItem(SIM_DEVICE_GENERATION_KEY)||0);
-  const remotelyCleared=Number.isFinite(generation)&&generation>0&&previousGeneration>0&&generation!==previousGeneration;
-  simDeviceTurns=turns.map(simDeviceRow).filter(Boolean);
-  if(Number.isFinite(generation)&&generation>0){try{localStorage.setItem(SIM_DEVICE_GENERATION_KEY,String(generation))}catch(_){/* private mode, quota */}}
-  if(remotelyCleared){try{localStorage.removeItem(SIM_DEVICE_KEY)}catch(_){/* private mode, quota */}}
-  else if(simDeviceTurns.length){try{localStorage.setItem(SIM_DEVICE_KEY,JSON.stringify(simDeviceTurns))}catch(_){/* private mode, quota */}}
-  else {try{const raw=localStorage.getItem(SIM_DEVICE_KEY);const v=raw?JSON.parse(raw):[];if(Array.isArray(v))simDeviceTurns=v}catch(_){} }
- }catch(_){
-  /* Unreachable, or an image whose agentd predates /assistant/history: show the
-     last copy fetched rather than nothing. */
-  try{const raw=localStorage.getItem(SIM_DEVICE_KEY);const v=raw?JSON.parse(raw):[];
-      if(Array.isArray(v))simDeviceTurns=v}catch(_){}
- }
+ /* The device keeps no voice history in this build; rows cached by an older
+    build are still shown when this browser has no runs of its own. */
+ try{const raw=localStorage.getItem(SIM_DEVICE_KEY);const v=raw?JSON.parse(raw):[];
+     if(Array.isArray(v))simDeviceTurns=v}catch(_){}
  return simHistory();}
 async function simHistoryClear(){
- await api('/assistant/history/clear',{method:'POST',body:'{}'});
  simDeviceTurns=[];
  try{localStorage.removeItem(SIM_HISTORY_KEY);localStorage.removeItem(SIM_DEVICE_KEY);localStorage.removeItem('libreecho-simulation-device-history-cleared-at')}catch(_){} }
 function ms(v){return (v===null||v===undefined)?'—':(v>=1000?(v/1000).toFixed(2)+' s':Math.round(v)+' ms')}
@@ -1345,13 +1116,11 @@ async function simulationPage(){const generation=state.renderGeneration,page=sta
    </div>
    ${panel('History',`<div class="button-row"><span class="muted" id="sim-count-runs">0 of ${SIM_HISTORY_MAX}</span>`+
      action('Download JSON','sim-download')+action('Clear','sim-clear')+`</div><div id="sim-history"></div>`,'sim-history-panel')}
-   ${voiceHistoryPanel()}
    ${specSection()}`;
  const preset=$('#sim-preset'),text=$('#sim-text');
  preset.onchange=()=>{ if(preset.value!=='custom') text.value=SIM_PHRASES[+preset.value][1]; };
  text.oninput=()=>{ preset.value='custom'; };
  simRender();
- bindVoiceHistory();
  $('#sim-download').onclick=()=>{
   const blob=new Blob([JSON.stringify({exported:new Date().toISOString(),
     device:location.host,max_utterance_ms:cap,runs:simHistory()},null,2)],
@@ -1428,15 +1197,17 @@ async function simulationPage(){const generation=state.renderGeneration,page=sta
  if($('#sim-stop-all'))$('#sim-stop-all').onclick=()=>{state.simStop=true};
 
 }
-async function wakePage(){const generation=state.renderGeneration,page=state.page;let w;try{w=await api('/wake-word')}catch(e){if(/not available|not supported/i.test(e.message)){if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Wake-word engine',unsupported('The wake-word adapter is not installed in this image. No microphone processing is running.'))}</div>`;return}throw e}const current=String(w.wake_word||'');if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Wake-word engine',`<dl class="facts"><dt>Detection</dt><dd class="${w.enabled?'connected':''}">${w.enabled?'Enabled':'Disabled'}</dd></dl><p class="muted">Detection enablement is reported by the live wake-word adapter and is not configurable through this API.</p>`+`<dl class="facts"><dt>Adapter-reported wake word</dt><dd>${esc(current||'Unavailable')}</dd></dl><p class="muted">The installed on-device model determines the wake phrase. This image ships the Alexa model. An owner-staged model reports its own name here; manage staged models in Wake-word models below. Custom voice mode changes speech recognition and synthesis, not the wake model. In Home Assistant mode, select or disable the installed wake model in Home Assistant; that selection is stored separately from Local/Custom settings.</p>`+range('Detection sensitivity',w.sensitivity,'sensitivity')+`<dl class="facts"><dt>Detection cooldown</dt><dd>${w.cooldown_ms} ms</dd></dl>`+`<div class="button-row">${saveButton('save-wake')}${action('Simulate detection','wake-test')}</div>`)}${panel('Wake-word models','<div id="wake-models"><p class="muted">Loading installed models…</p></div>')}${panel('Local processing',`<div class="privacy-callout">✓ Audio remains on this device</div><dl class="facts"><dt>Model status</dt><dd class="connected">${esc(w.model_status)}</dd><dt>Detections</dt><dd>${w.detected_count}</dd><dt>Estimated CPU cost</dt><dd>${w.cpu_cost_percent}%</dd><dt>Estimated memory cost</dt><dd>${w.memory_cost_mb} MB</dd></dl>`)}</div>`;bindRange();bindDirty(['#sensitivity'],'#save-wake');$('#save-wake').onclick=()=>mutate('/wake-word',{sensitivity:+$('#sensitivity').value},'Wake sensitivity saved');$('#wake-test').onclick=()=>post('/wake-word/test',{},'Wake word detected');loadWakeModels()}
+async function wakePage(){const generation=state.renderGeneration,page=state.page;let w;try{w=await api('/wake-word')}catch(e){if(/not available|not supported/i.test(e.message)){if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Wake-word engine',unsupported('The wake-word adapter is not installed in this image. No microphone processing is running.'))}</div>`;return}throw e}const current=String(w.wake_word||'');if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Wake-word engine',`<dl class="facts"><dt>Detection</dt><dd class="${w.enabled?'connected':''}">${w.enabled?'Enabled':'Disabled'}</dd></dl><p class="muted">Detection enablement is reported by the live wake-word adapter and is not configurable through this API.</p>`+`<dl class="facts"><dt>Adapter-reported wake word</dt><dd>${esc(current||'Unavailable')}</dd></dl><p class="muted">The installed on-device model determines the wake phrase. This image ships the Alexa model. An owner-staged model reports its own name here; manage staged models in Wake-word models below. Selecting a model applies immediately by restarting the wake service. To select or disable the installed wake model in Home Assistant, use its voice integration.</p>`+`<dl class="facts"><dt>Detection sensitivity</dt><dd>${esc(String(w.sensitivity))}</dd><dt>Detection cooldown</dt><dd>${w.cooldown_ms} ms</dd></dl><p class="muted">Set the sensitivity with the wake word slider in the Threshold tuner below, or from Home Assistant.</p>`+`<div class="button-row">${action('Simulate detection','wake-test')}</div>`)}${panel('Threshold tuner','<p class="muted">The line is each detector\'s confidence over the last two minutes. Drag the slider to set the threshold: peaks that reach it light up, and the ▶ under a peak plays what was heard. Changes apply straight away. The wake word slider is the wake sensitivity that Home Assistant also shows; the stop word slider is set only here.</p><div id="threshold-tuner"></div>','wide')}${panel('Wake-word models','<div id="wake-models"><p class="muted">Loading installed models…</p></div>')}${panel('Local processing',`<div class="privacy-callout">✓ Audio remains on this device</div><dl class="facts"><dt>Model status</dt><dd class="connected">${esc(w.model_status)}</dd><dt>Detections</dt><dd>${w.detected_count}</dd><dt>Estimated CPU cost</dt><dd>${w.cpu_cost_percent}%</dd><dt>Estimated memory cost</dt><dd>${w.memory_cost_mb} MB</dd></dl>`)}</div>`;$('#wake-test').onclick=()=>post('/wake-word/test',{},'Wake word detected');loadWakeModels();mountThresholdTuner(generation,page)}
+/* The threshold tuner (threshold-tuner.js) polls while this page is shown. */
+function mountThresholdTuner(generation,page){const box=$('#threshold-tuner');if(!box||!window.LibreEchoTuner)return;window.LibreEchoTuner.mount(box,{load:()=>api('/tuner'),save:(name,threshold)=>api('/tuner/'+encodeURIComponent(name),{method:'PUT',body:JSON.stringify({threshold})}),clip:async id=>{const res=await fetch('/api/v1/tuner/clips/'+encodeURIComponent(id),{headers:state.token?{'Authorization':'Bearer '+state.token}:{}});if(!res.ok)throw new Error(`Clip could not be loaded (${res.status})`);return res.blob()},clear:()=>api('/tuner/clear',{method:'POST'}),keep:(id,kind)=>api('/tuner/clips/'+encodeURIComponent(id)+'/keep',{method:'POST',body:JSON.stringify({kind})}),active:()=>generation===state.renderGeneration&&page===state.page&&document.body.contains(box),notify:(text,error)=>toast(text,error)})}
 /* Owner-staged wake models. Listing is read-only. A model is uploaded in 8 KiB
    pieces because a request body is capped at 16 KiB, then committed, and the
-   device validates it before it is installed. Selection applies at the next
-   wake service start. */
+   device validates it before it is installed. Selecting a model applies it
+   now: the backend restarts the wake service once the selection is saved. */
 function wakeBase64(bytes){let text='';for(let i=0;i<bytes.length;i+=0x4000)text+=String.fromCharCode.apply(null,bytes.subarray(i,i+0x4000));return btoa(text)}
-function wakeModelsHtml(d){const rows=(d.models||[]).map(m=>`<tr><td>${esc(m.name)}</td><td class="${m.valid?'connected':''}">${m.valid?'Valid':esc(m.reason||'Rejected')}</td><td>${Math.round((m.bytes||0)/1024)} KiB</td><td>${m.selected?'<strong>Selected</strong>':`<button class="secondary-btn" data-wake-select="${esc(m.name)}" ${m.valid?'':'disabled'}>Use this model</button>`} <button class="secondary-btn" data-wake-delete="${esc(m.name)}" ${m.selected?'disabled':''}>Delete</button></td></tr>`).join('');const stockRow=`<tr><td>${esc(d.stock?.name||'alexa_v0.1')}</td><td class="connected">Stock</td><td>built in</td><td>${d.selected?'':'<strong>Selected</strong>'}${d.selected?`<button class="secondary-btn" data-wake-select="" >Use the stock model</button>`:''}</td></tr>`;const limit=d.limits?.file_bytes_max?Math.round(d.limits.file_bytes_max/1048576):8;return `<p class="muted">Each staged model is a folder of three files: melspectrogram.onnx, embedding_model.onnx and the classifier alexa_v0.1.onnx. Each file is at most ${limit} MiB.</p>${d.selection_error?'<p class="muted">The saved selection is not valid, so the stock model is in use.</p>':''}<table class="data-table"><thead><tr><th>Model</th><th>Check</th><th>Size</th><th></th></tr></thead><tbody>${stockRow}${rows}</tbody></table>${d.truncated?'<p class="muted">The list is shortened.</p>':''}<h4>Upload a model</h4><label class="field"><span>Name</span><input id="wake-upload-name" type="text" maxlength="63" placeholder="my-word"></label><label class="field"><span>melspectrogram.onnx</span><input id="wake-file-melspectrogram" type="file" accept=".onnx"></label><label class="field"><span>embedding_model.onnx</span><input id="wake-file-embedding_model" type="file" accept=".onnx"></label><label class="field"><span>alexa_v0.1.onnx (classifier)</span><input id="wake-file-classifier" type="file" accept=".onnx"></label><div class="button-row"><button class="secondary-btn" id="wake-upload">Upload and check</button></div>`}
-async function loadWakeModels(){const box=$('#wake-models');if(!box)return;try{const d=await api('/wake-word/models');box.innerHTML=wakeModelsHtml(d);box.querySelectorAll('[data-wake-select]').forEach(b=>b.onclick=()=>mutate('/wake-word/model',{model:b.dataset.wakeSelect||'alexa_v0.1'},'Wake model selected; it applies when the wake service restarts'));box.querySelectorAll('[data-wake-delete]').forEach(b=>b.onclick=()=>del('/wake-word/models/'+encodeURIComponent(b.dataset.wakeDelete),'Wake model removed'));const upload=$('#wake-upload');if(upload)upload.onclick=uploadWakeModel}catch(e){box.innerHTML=`<p class="muted">${esc(e.message)}</p>`}}
-async function uploadWakeModel(){if(state.busy)return;const name=($('#wake-upload-name')?.value||'').trim();const pieces=[['melspectrogram.onnx','wake-file-melspectrogram'],['embedding_model.onnx','wake-file-embedding_model'],['alexa_v0.1.onnx','wake-file-classifier']].map(([f,id])=>[f,$('#'+id)?.files?.[0]]);if(!name){toast('Enter a name for the model',true);return}if(pieces.some(([,file])=>!file)){toast('Choose all three model files',true);return}setBusy(true);try{const base='/wake-word/models/'+encodeURIComponent(name);for(const [file,blob] of pieces){const bytes=new Uint8Array(await blob.arrayBuffer());for(let offset=0;offset<bytes.length;offset+=8192){await api(`${base}/files/${file}`,{method:'POST',body:JSON.stringify({offset,data:wakeBase64(bytes.subarray(offset,offset+8192))})})}}await api(base+'/commit',{method:'POST',body:'{}'});toast('Model checked and installed; select it to use it')}catch(e){toast(e.message,true)}finally{setBusy(false);await render()}}
+function wakeModelsHtml(d){const rows=(d.models||[]).map(m=>`<tr><td>${esc(m.name)}</td><td>${esc(m.phrase||m.name)}</td><td class="${m.valid?'connected':''}">${m.valid?'Valid':esc(m.reason||'Rejected')}</td><td>${Math.round((m.bytes||0)/1024)} KiB</td><td>${m.selected?'<strong>Selected</strong>':`<button class="secondary-btn" data-wake-select="${esc(m.name)}" ${m.valid?'':'disabled'}>Use this model</button>`} <button class="secondary-btn" data-wake-delete="${esc(m.name)}" ${m.selected?'disabled':''}>Delete</button></td></tr>`).join('');const stockRow=`<tr><td>${esc(d.stock?.name||'alexa')}</td><td>${esc(d.stock?.phrase||'Alexa')}</td><td class="connected">Stock</td><td>built in</td><td>${d.selected?'':'<strong>Selected</strong>'}${d.selected?`<button class="secondary-btn" data-wake-select="" >Use the stock model</button>`:''}</td></tr>`;const limit=d.limits?.file_bytes_max?Math.round(d.limits.file_bytes_max/1048576):8;return `<p class="muted">Each staged model is a folder of two files: &lt;name&gt;.json (the microWakeWord manifest) and &lt;name&gt;.tflite (the model). Each file is at most ${limit} MiB.</p>${d.selection_error?'<p class="muted">The saved selection is not valid, so the stock model is in use.</p>':''}<table class="data-table"><thead><tr><th>Model</th><th>Phrase</th><th>Check</th><th>Size</th><th></th></tr></thead><tbody>${stockRow}${rows}</tbody></table>${d.truncated?'<p class="muted">The list is shortened.</p>':''}<h4>Upload a model</h4><label class="field"><span>Name</span><input id="wake-upload-name" type="text" maxlength="63" placeholder="my-word"></label><label class="field"><span>&lt;name&gt;.json (manifest)</span><input id="wake-file-manifest" type="file" accept=".json"></label><label class="field"><span>&lt;name&gt;.tflite (model)</span><input id="wake-file-model" type="file" accept=".tflite"></label><div class="button-row"><button class="secondary-btn" id="wake-upload">Upload and check</button></div>`}
+async function loadWakeModels(){const box=$('#wake-models');if(!box)return;try{const d=await api('/wake-word/models');box.innerHTML=wakeModelsHtml(d);box.querySelectorAll('[data-wake-select]').forEach(b=>b.onclick=()=>mutate('/wake-word/model',{model:b.dataset.wakeSelect||'alexa'},'Wake model selected; applying now'));box.querySelectorAll('[data-wake-delete]').forEach(b=>b.onclick=()=>del('/wake-word/models/'+encodeURIComponent(b.dataset.wakeDelete),'Wake model removed'));const upload=$('#wake-upload');if(upload)upload.onclick=uploadWakeModel}catch(e){box.innerHTML=`<p class="muted">${esc(e.message)}</p>`}}
+async function uploadWakeModel(){if(state.busy)return;const name=($('#wake-upload-name')?.value||'').trim();if(!name){toast('Enter a name for the model',true);return}const pieces=[[name+'.json',$('#wake-file-manifest')?.files?.[0]],[name+'.tflite',$('#wake-file-model')?.files?.[0]]];if(pieces.some(([,file])=>!file)){toast('Choose the model manifest and .tflite file',true);return}setBusy(true);try{const base='/wake-word/models/'+encodeURIComponent(name);for(const [file,blob] of pieces){const bytes=new Uint8Array(await blob.arrayBuffer());for(let offset=0;offset<bytes.length;offset+=8192){await api(`${base}/files/${file}`,{method:'POST',body:JSON.stringify({offset,data:wakeBase64(bytes.subarray(offset,offset+8192))})})}}await api(base+'/commit',{method:'POST',body:'{}'});toast('Model checked and installed; select it to use it')}catch(e){toast(e.message,true)}finally{setBusy(false);await render()}}
 function ledRing(l){const physical=Array.isArray(l.pixels)&&l.pixels.length===12,colours=physical?l.pixels:Array.from({length:24},()=>l.colour),count=colours.length,opacity=physical?1:Math.max(0,Math.min(1,Number(l.brightness??0)/100));const dots=colours.map((colour,i)=>{const angle=(i/count)*Math.PI*2-Math.PI/2,x=50+38*Math.cos(angle),y=50+38*Math.sin(angle);return `<circle class="led-pixel" cx="${x.toFixed(2)}" cy="${y.toFixed(2)}" r="${physical?'6.4':'5.5'}" fill="${rgb(colour)}" opacity="${opacity.toFixed(2)}"></circle>`}).join('');const label=l.pattern_active?`Pattern · ${esc(l.pattern||'pattern')}`:l.visualizer_active?`Music visualizer · ${esc(l.visualizer_mood||'balanced')}`:l.animation_active?`Animating · ${esc(l.animation_profile||'profile')}`:'Steady',moving=l.animation_active||l.pattern_active;return `<div class="led-ring-view${moving?' animating':''}${l.visualizer_active?' reactive':''}" role="img" aria-label="${esc(label)} LED ring"><svg viewBox="0 0 100 100" aria-hidden="true"><circle class="led-ring-track" cx="50" cy="50" r="38"></circle>${dots}<circle class="led-ring-centre" cx="50" cy="50" r="24"></circle></svg><span>${esc(label)}</span></div>`}
 function updateLedVisual(l){const ring=$('.led-ring-view');if(ring)ring.outerHTML=ledRing(l);const preview=$('.led-preview');if(preview)preview.style.setProperty('--led',rgb(l.colour))}
 async function refreshLed(){if(state.page!=='LED & Buttons')return;let delay=1000;try{const l=await api('/led');updateLedVisual(l);if(l.visualizer_active)delay=200}catch(_){/* Preserve the last good LED state during a transient adapter failure. */}finally{if(state.page==='LED & Buttons')state.timer=setTimeout(refreshLed,delay)}}
@@ -1507,9 +1278,9 @@ function bindActionSounds(){
 function actionSoundSelection(){
  return $$('#content input[data-sound]').filter(x=>x.checked).map(x=>x.dataset.sound).join(',');
 }
-async function ledPage(){const generation=state.renderGeneration,page=state.page;const [l,b,a,dnd]=await Promise.all([api('/led'),api('/buttons'),api('/audio').catch(()=>({})),api('/dnd').catch(()=>({enabled:false}))]);const hex='#'+[l.colour.r,l.colour.g,l.colour.b].map(n=>n.toString(16).padStart(2,'0')).join('');const names={listening:'Listening',thinking:'Thinking',error:'Error',dnd:'Do not disturb',night:'Night'};const n=l.night||{enabled:false,active:false,start_minute:1320,end_minute:420};const hhmm=m=>String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0');const mins=t=>{const p=String(t||'').split(':');return p.length===2?(+p[0])*60+(+p[1]):NaN};const profiles=Object.entries(l.profiles||{}).map(([k,v])=>{const colour=typeof v==='string'?v:'#'+[v.r,v.g,v.b].map(n=>Number(n).toString(16).padStart(2,'0')).join('');const brightness=typeof v==='object'&&v?Number(v.brightness??l.brightness):l.brightness;return `<div class="led-profile"><label class="field"><span>${names[k]||k}</span><input id="led-profile-${k}" data-profile="${k}" type="color" value="${colour}"></label><div class="swatch-row"><code id="led-profile-hex-${k}">${esc(colour)}</code></div>${range('Brightness',brightness,`led-profile-brightness-${k}`)}<button class="secondary-btn profile-save" data-profile="${k}">Save ${names[k]||k}</button></div>`}).join('');if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Light ring',`<label class="field"><span>Current colour</span><input id="led-colour" type="color" value="${hex}"></label>`+range('Brightness',l.brightness,'led-brightness')+toggle('Music visualizer',l.visualizer_enabled!==false,'led-visualizer')+`<p class="muted">Show reactive equalizer animations on the ring while music is playing.</p>`+ledRing(l)+`<div class="led-preview" data-led="${rgb(l.colour)}"><i></i><span>Live preview</span></div><div class="button-row">${saveButton('save-led')}${action('Run LED test','led-test')}</div>`)}${panel('State themes',`<p class="muted">Choose the ring colour and brightness used while LibreEcho is listening, thinking, reporting an error, or in do-not-disturb mode.</p><div class="led-profiles">${profiles}</div>`)}${panel('Do not disturb',toggle('Silence sounds',dnd.enabled===true,'dnd-enabled')+`<p class="muted">While this is on, chimes, press tones, action sounds and Home Assistant announcements are silenced. Timers still ring, and the ring shows the do-not-disturb theme.</p>`+saveButton('save-dnd'))}${panel('Night mode',`<p class="muted">Between these times the ring is capped to the night brightness. Colours are kept, so the device still shows what it is doing -- just dimly. Times are the device's local time.</p>${toggle('Enable night mode',n.enabled,'night-enabled')}<div class="settings-grid">${field('Starts','','night-start','time')}${field('Ends','','night-end','time')}</div><div class="status-line"><span class="status-dot ${n.active?'ok':''}"></span><span>${n.active?'Night mode is active now':'Not active right now'}</span></div>${saveButton('save-night')}`)}${panel('Buttons',toggle('Hardware mute button present',b.hardware_mute,'hw-mute',true)+select('Action button',{sound:'Play a sound',noise:'Sleep sound on/off',listen:'Start listening',playpause:'Play / pause',disabled:'Do nothing'}[b.action||'sound'],'action-behaviour',['Play a sound','Sleep sound on/off','Start listening','Play / pause','Do nothing'])+select('Action button long press',{same:'Same as a short press',sound:'Play a sound',noise:'Sleep sound on/off',listen:'Start listening',playpause:'Play / pause',disabled:'Do nothing'}[b.action_long||'same'],'action-long',['Same as a short press','Play a sound','Sleep sound on/off','Start listening','Play / pause','Do nothing'])+range('Action flash brightness',b.action_brightness??70,'action-brightness')+range('Mute ring brightness',b.mute_brightness??60,'mute-brightness')+`<p class="muted"><strong>Sleep sound on/off</strong> starts white noise that plays until the next press; a press while any sleep sound is playing stops it. <strong>Play a sound</strong> plays the sounds chosen below. <strong>Start listening</strong> starts a voice request as if the wake word had been heard; it is refused with a low tone while the microphone is muted. <strong>Play / pause</strong> pauses and resumes internet radio, and stops and restarts a sleep sound; AirPlay and Bluetooth are controlled from the phone, so with only those playing the press is refused with a low tone. With a <strong>long press</strong> action set, holding the button for most of a second runs it, and a quick press runs the action above when the button is released; <strong>Same as a short press</strong> keeps the button acting the moment it is pressed. The flash is on the light ring &mdash; the action button has no lamp of its own. ${muteLampHardwareNote(b)}</p>`+muteLampNote(a,b)+toggle('Press tones',b.tones!==false,'button-tones')+`<p class="muted">A short rising or falling pair when a button is pressed. The buttons are on top of the device where the ring cannot be seen, so the tone is how you know a press registered &mdash; rising for volume up and for leaving mute, falling for the opposite.</p>`+saveButton('save-buttons'),'wide')}${actionSoundPanel(b)}${ledBasePanels(l)}</div>`;bindRange();if($('#save-dnd')){bindDirty(['#dnd-enabled'],'#save-dnd');$('#save-dnd').onclick=()=>mutate('/dnd',{enabled:$('#dnd-enabled').checked},'Do not disturb saved')}if($('#night-start')){$('#night-start').value=hhmm(n.start_minute);$('#night-end').value=hhmm(n.end_minute);bindDirty(['#night-enabled','#night-start','#night-end'],'#save-night');$('#save-night').onclick=()=>{const s2=mins($('#night-start').value),e2=mins($('#night-end').value);if(!Number.isFinite(s2)||!Number.isFinite(e2)){toast('Enter both times as HH:MM',true);return}mutate('/led/night',{enabled:$('#night-enabled').checked,start_minute:s2,end_minute:e2},'Night mode saved')}}
-bindActionSounds();bindDirty(['#led-colour','#led-brightness','#led-visualizer'],'#save-led');bindDirty(['#action-long','#button-tones','#action-behaviour','#action-brightness','#mute-brightness'],'#save-buttons');$('#save-led').onclick=()=>{const h=$('#led-colour').value;mutate('/led',{r:parseInt(h.slice(1,3),16),g:parseInt(h.slice(3,5),16),b:parseInt(h.slice(5,7),16),brightness:+$('#led-brightness').value,visualizer_enabled:$('#led-visualizer').checked},'LED changes saved')};$$('input[type=color][data-profile]').forEach(i=>{const out=$('#led-profile-hex-'+i.dataset.profile);if(out)i.oninput=()=>{out.textContent=i.value}});
-$$('.profile-save').forEach(button=>button.onclick=()=>{const k=button.dataset.profile;const h=$(`#led-profile-${k}`).value;const brightnessInput=$(`#led-profile-brightness-${k}`);mutate('/led/profile',{name:k,r:parseInt(h.slice(1,3),16),g:parseInt(h.slice(3,5),16),b:parseInt(h.slice(5,7),16),brightness:+brightnessInput.value},`${names[k]||k} theme saved`)});$('#save-buttons').onclick=()=>mutate('/buttons',{tones:$('#button-tones').checked,action:{'Play a sound':'sound','Sleep sound on/off':'noise','Start listening':'listen','Play / pause':'playpause','Do nothing':'disabled'}[$('#action-behaviour').value]||'sound',action_long:{'Same as a short press':'same','Play a sound':'sound','Sleep sound on/off':'noise','Start listening':'listen','Play / pause':'playpause','Do nothing':'disabled'}[$('#action-long').value]||'same',action_sounds:actionSoundSelection(),action_brightness:parseInt($('#action-brightness').value,10),mute_brightness:parseInt($('#mute-brightness').value,10)},'Button changes saved');/* The ring test paints at the ring's own brightness, so with brightness at 0
+async function ledPage(){const generation=state.renderGeneration,page=state.page;const [l,b,a,dnd]=await Promise.all([api('/led'),api('/buttons'),api('/audio').catch(()=>({})),api('/dnd').catch(()=>null)]);const hex='#'+[l.colour.r,l.colour.g,l.colour.b].map(n=>n.toString(16).padStart(2,'0')).join('');const names={listening:'Listening',thinking:'Thinking',error:'Error'};const profiles=Object.entries(l.profiles||{}).filter(([k])=>k!=='dnd'&&k!=='night').map(([k,v])=>{const colour=typeof v==='string'?v:'#'+[v.r,v.g,v.b].map(n=>Number(n).toString(16).padStart(2,'0')).join('');const brightness=typeof v==='object'&&v?Number(v.brightness??l.brightness):l.brightness;return `<div class="led-profile"><label class="field"><span>${names[k]||k}</span><input id="led-profile-${k}" data-profile="${k}" type="color" value="${colour}"></label><div class="swatch-row"><code id="led-profile-hex-${k}">${esc(colour)}</code></div>${range('Brightness',brightness,`led-profile-brightness-${k}`)}<button class="secondary-btn profile-save" data-profile="${k}">Save ${names[k]||k}</button></div>`}).join('');if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Light ring',`<label class="field"><span>Current colour</span><input id="led-colour" type="color" value="${hex}"></label>`+range('Brightness',l.brightness,'led-brightness')+toggle('Music visualizer',l.visualizer_enabled!==false,'led-visualizer')+`<p class="muted">Show reactive equalizer animations on the ring while music is playing.</p>`+(l.speech_reactive!==undefined?`<label class="field"><span>While the assistant speaks</span><select id="led-speech">${SPEECH_LOOKS.map(([v,lab])=>opt(v,lab,l.speech_reactive===false?'off':l.speech_style||'glow')).join('')}</select></label><p class="muted">The ring follows the voice of a Home Assistant reply in the Listening colour. Glow brightens the whole ring, Bloom widens an arc at the front, and Drift circles a soft highlight. Thinking pulse keeps today's pulse until the reply ends.</p>`:'')+(l.ring_aim!==undefined?toggle('Point at the person speaking',l.ring_aim!==false,'led-aim')+`<p class="muted">After the wake word the ring lights up brightest on the side it hears you from, and keeps leaning that way while it answers. A noisy room with no clear direction leaves the ring evenly lit.</p>`:'')+ledRing(l)+`<div class="led-preview" data-led="${rgb(l.colour)}"><i></i><span>Live preview</span></div><div class="button-row">${saveButton('save-led')}${action('Run LED test','led-test')}</div>`)}${panel('State themes',`<p class="muted">Choose the ring colour and brightness used while LibreEcho is listening, thinking or reporting an error.</p><div class="led-profiles">${profiles}</div>`)}${dndPanelHtml(dnd)}${panel('Buttons',toggle('Hardware mute button present',b.hardware_mute,'hw-mute',true)+select('Action button',{sound:'Play a sound',listen:'Start listening',playpause:'Play / pause',next:'Next track',previous:'Previous track',disabled:'Do nothing'}[b.action||'sound'],'action-behaviour',['Play a sound','Start listening','Play / pause','Next track','Previous track','Do nothing'])+select('Action button long press',{same:'Same as a short press',sound:'Play a sound',listen:'Start listening',playpause:'Play / pause',next:'Next track',previous:'Previous track',disabled:'Do nothing'}[b.action_long||'same'],'action-long',['Same as a short press','Play a sound','Start listening','Play / pause','Next track','Previous track','Do nothing'])+range('Action flash brightness',b.action_brightness??70,'action-brightness')+range('Mute ring brightness',b.mute_brightness??60,'mute-brightness')+`<p class="muted"><strong>Play a sound</strong> plays the sounds chosen below. <strong>Start listening</strong> starts a voice request as if the wake word had been heard; it is refused with a low tone while the microphone is muted. <strong>Play / pause</strong> pauses and resumes Music Assistant (over Sendspin) and internet radio, and stops and restarts a sleep sound; Bluetooth is controlled from the phone, so with only that playing the press is refused with a low tone. <strong>Next track</strong> and <strong>Previous track</strong> skip in the Music Assistant queue. With a <strong>long press</strong> action set, holding the button for most of a second runs it, and a quick press runs the action above when the button is released; <strong>Same as a short press</strong> keeps the button acting the moment it is pressed. The flash is on the light ring &mdash; the action button has no lamp of its own. ${muteLampHardwareNote(b)}</p>`+muteLampNote(a,b)+toggle('Press tones',b.tones!==false,'button-tones')+`<p class="muted">A short rising or falling pair when a button is pressed. The buttons are on top of the device where the ring cannot be seen, so the tone is how you know a press registered &mdash; rising for volume up and for leaving mute, falling for the opposite.</p>`+toggle('Knock commands',b.knock_commands===true,'knock-commands')+`<p class="muted">Knock twice on the table or tap the top twice: a ringing timer or alarm stops, else a reply that is playing ends, else music pauses or resumes like <strong>Play / pause</strong>. Knocks also reach Home Assistant as a <strong>Knock</strong> event (two or three knocks), for your own automations.</p>`+saveButton('save-buttons'),'wide')}${actionSoundPanel(b)}${ledBasePanels(l)}</div>`;bindRange();bindDnd(dnd);
+bindActionSounds();bindDirty(['#led-colour','#led-brightness','#led-visualizer','#led-speech','#led-aim'],'#save-led');bindDirty(['#action-long','#button-tones','#knock-commands','#action-behaviour','#action-brightness','#mute-brightness'],'#save-buttons');$('#save-led').onclick=()=>{const h=$('#led-colour').value;mutate('/led',{r:parseInt(h.slice(1,3),16),g:parseInt(h.slice(3,5),16),b:parseInt(h.slice(5,7),16),brightness:+$('#led-brightness').value,visualizer_enabled:$('#led-visualizer').checked,...($('#led-speech')?($('#led-speech').value==='off'?{speech_reactive:false}:{speech_reactive:true,speech_style:$('#led-speech').value}):{}),...($('#led-aim')?{ring_aim:$('#led-aim').checked}:{})},'LED changes saved')};$$('input[type=color][data-profile]').forEach(i=>{const out=$('#led-profile-hex-'+i.dataset.profile);if(out)i.oninput=()=>{out.textContent=i.value}});
+$$('.profile-save').forEach(button=>button.onclick=()=>{const k=button.dataset.profile;const h=$(`#led-profile-${k}`).value;const brightnessInput=$(`#led-profile-brightness-${k}`);mutate('/led/profile',{name:k,r:parseInt(h.slice(1,3),16),g:parseInt(h.slice(3,5),16),b:parseInt(h.slice(5,7),16),brightness:+brightnessInput.value},`${names[k]||k} theme saved`)});$('#save-buttons').onclick=()=>mutate('/buttons',{tones:$('#button-tones').checked,knock_commands:$('#knock-commands').checked,action:{'Play a sound':'sound','Start listening':'listen','Play / pause':'playpause','Next track':'next','Previous track':'previous','Do nothing':'disabled'}[$('#action-behaviour').value]||'sound',action_long:{'Same as a short press':'same','Play a sound':'sound','Start listening':'listen','Play / pause':'playpause','Next track':'next','Previous track':'previous','Do nothing':'disabled'}[$('#action-long').value]||'same',action_sounds:actionSoundSelection(),action_brightness:parseInt($('#action-brightness').value,10),mute_brightness:parseInt($('#mute-brightness').value,10)},'Button changes saved');/* The ring test paints at the ring's own brightness, so with brightness at 0
      it runs invisibly and still reports success -- which reads as a dead
      button, and did. Gate it on the saved brightness rather than on the
      slider: the slider is not applied until Save, so enabling the button the
@@ -1537,17 +1308,9 @@ function networkWifiCard(network){const security=String(network.security||'unkno
 const SSH_STATES={'ready':'SSH is running. Sign in with a web account; SSH accounts are never root.','disabled':'SSH is off.','waiting-for-valid-webui-users':'SSH is on but waiting for a valid web account. Accounts named root, ".", ".." or libreecho-ssh stop SSH for everyone; remove them to use SSH.','stopped':'SSH is not running yet.'};
 function sshNote(n){if(n.ssh_available===false)return 'SSH is not included in this build.';if(n.ssh_available!==true)return '';return esc(SSH_STATES[n.ssh_state]||('SSH state: '+(n.ssh_state||'unknown')))}
 async function networkPage(){const generation=state.renderGeneration,page=state.page;const n=await api('/network'),lanEffective=n.api_lan_effective??n.api_lan,lanForced=!!n.api_lan_forced,healthy=n.connectivity==='healthy',healthDetail=n.recovery_stage&&n.recovery_stage!=='none'?`Recovery: ${n.recovery_stage}`:`Gateway: ${n.gateway_reachable===true?'reachable':n.gateway_reachable===false?'unreachable':'not yet verified'}`;setDeviceName({hostname:n.hostname});if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Wireless network',`<div class="status-line"><span class="status-dot ${healthy?'ok':''}"></span><div><strong>${esc(n.state)} · ${esc(n.connectivity||'unknown')}</strong><small>${esc(n.ssid||'No network')} · ${esc(healthDetail)}</small></div><span>${n.signal||0}%</span></div><div id="wifi-results" class="wifi-results"><p class="muted">Scan to discover nearby networks.</p></div><div class="button-row">${action('Scan Wi-Fi','wifi-scan','primary-btn')}${action('Disconnect','wifi-disconnect')}</div>${manualWifiForm()}`)}${panel('Addressing',field('Hostname',n.hostname,'net-hostname')+toggle('Use DHCP',n.dhcp,'dhcp',true)+`<dl class="facts"><dt>IP address</dt><dd>${esc(n.ip||'—')}</dd><dt>Gateway</dt><dd>${esc(n.gateway||'—')}</dd><dt>DNS</dt><dd>${esc(n.dns||'—')}</dd><dt>Internet</dt><dd class="${n.internet?'connected':''}">${n.internet?'Reachable':'Unavailable'}</dd></dl>`+saveButton('save-network'))}${panel('Wi-Fi address',macRow('Wi-Fi','wifi',n.wifi_mac,n.wifi_mac_factory,n.wifi_mac_configured)+`<p class="muted">Leave a field empty to use the address built into the board. A change is written now and applied on the next restart &mdash; changing the address of a connected interface would drop the connection making the change.</p>`+'')}${panel('Local access',toggle('LAN API access',lanEffective,'api-lan',lanForced)+toggle('SSH',n.ssh,'ssh',n.ssh_available===false)+`<p class="muted">${sshNote(n)}</p>`+`<p class="muted">${lanForced?'LAN API access is forced by the development image binding. Authentication is intentionally disabled for this development build.':'Enabling LAN access exposes the API beyond loopback. Configure authentication before using this on an untrusted network.'}</p>`+saveButton('save-access'),'wide')}${recoveryPanel(n)}${peersPanel(n)}</div>`;bindDirty(['#net-hostname'],'#save-network');bindPeers();bindDirty(['#api-lan','#ssh'],'#save-access');$('#save-network').onclick=()=>mutate('/network',{hostname:$('#net-hostname').value},'Network changes saved');$('#save-access').onclick=()=>mutate('/network',{api_lan:$('#api-lan').checked,ssh:$('#ssh').checked},'Local access changes saved');$('#wifi-scan').onclick=async()=>{const box=$('#wifi-results');box.innerHTML='<p class="muted">Scanning…</p>';try{const s=await api('/network/wifi/scan');box.innerHTML=s.networks.length?s.networks.map(networkWifiCard).join(''):'<p class="muted">No networks found.</p>';$$('.wifi-network').forEach(b=>b.onclick=()=>{if(b.dataset.security==='open'||b.dataset.security==='wpa2')connectWifi(b.dataset.ssid,b.dataset.security)});$$('.wifi-wpa2').forEach(b=>b.onclick=()=>connectWifi(b.dataset.ssid,'wpa2'))}catch(e){box.innerHTML=unsupported(e.message)}};$('#wifi-disconnect').onclick=()=>post('/network/wifi/disconnect',{},'Wi-Fi disconnected');if($('#clear-wifi-mac'))$('#clear-wifi-mac').onclick=()=>mutate('/network',{wifi_mac:''},'Saved Wi-Fi override cleared');bindRecovery();bindManualWifi()}
-/* Device list (#413): other LibreEcho devices that advertise their control centre on this network. */
-function peersPanel(n){return panel('Other LibreEcho devices',`<div id="peer-results" class="wifi-results"><p class="muted">Search to list the other LibreEcho devices on this network.</p></div><div class="button-row">${action('Find devices','peer-scan','primary-btn')}</div>`+toggle('Let other LibreEcho devices list this one',n.discoverable!==false,'discoverable')+`<p class="muted">Advertises this control centre on the local network with its hostname, room and LibreEcho version. Nothing leaves the local network.</p>`+saveButton('save-discoverable')+`<h3>Pairing</h3><div id="pairing-box"><p class="muted">Loading pairing…</p></div>`+`<h3>Nearest device answers</h3>`+toggle('Only the nearest device answers',n.nearest_answers===true,'nearest-answers')+`<p class="muted">When several paired devices hear the wake word, the one that heard it loudest answers and the others stay quiet. Needs pairing; turn it on on each paired device. The devices settle it over the local network with signed messages, which adds about half a second before listening starts.</p>`+saveButton('save-nearest-answers'),'wide')}
-/* Device pairing (#450): paired devices share a house key and sign what they send each other. */
-const PEER_TRUST={paired:'Paired',unpaired:'Not paired',failed:'Could not verify'};
-function keyId(id){return id&&id.length===8?`${id.slice(0,4)}-${id.slice(4)}`:''}
-function pairingBox(p,code){if(!p.supported)return '<p class="muted">Pairing needs a saved configuration on this device.</p>';if(!p.paired)return `<p class="muted">Pair your LibreEcho devices so they can check each other and sign what they send each other. Create a code on one device and enter it on the others. Until then this device trusts no other device.</p><div class="button-row">${action('Create pairing code','pair-create','primary-btn')}</div>`+field('Pairing code from another device','','pair-code')+`<div class="button-row">${action('Join','pair-join')}</div>`;return `<p><strong>Paired</strong> · key fingerprint <code>${esc(keyId(p.key_id))}</code></p><p class="muted">Paired devices show the same fingerprint.</p>`+(code?`<p><code id="pair-code-shown">${esc(code)}</code></p><p class="muted">Enter this code on your other LibreEcho devices. Anyone who has it can pose as one of your devices, so keep it private.</p>`:'')+`<div class="button-row">${code?'':action('Show pairing code','pair-show')}${action('Unpair this device','pair-remove','danger-btn')}</div>`}
-async function loadPairing(code){const box=$('#pairing-box');if(!box)return;try{const p=await api('/network/pairing');box.innerHTML=pairingBox(p,code);bindPairing()}catch(e){box.innerHTML=unsupported(e.message)}}
-async function pairingCall(opt,message){if(state.busy)return;setBusy(true);try{const p=await api('/network/pairing',opt);toast(message);await loadPairing(p.code)}catch(e){toast(e.message,true)}finally{setBusy(false)}}
-function bindPairing(){const on=(id,fn)=>{const el=$(id);if(el)el.onclick=fn};on('#pair-create',()=>pairingCall({method:'POST',body:JSON.stringify({action:'create'})},'Pairing code created'));on('#pair-join',()=>{const code=$('#pair-code').value.trim();if(!code){toast('Enter the pairing code from another device',true);return}pairingCall({method:'POST',body:JSON.stringify({action:'join',code})},'Device paired')});on('#pair-show',()=>pairingCall({method:'POST',body:JSON.stringify({action:'show'})},'Pairing code shown'));on('#pair-remove',()=>{if(confirm('Unpair this device? It will stop trusting your other devices until you pair it again.'))pairingCall({method:'DELETE'},'Device unpaired')})}
-function peerRow(d){const where=[d.room,d.version?`LibreEcho ${d.version}`:''].filter(Boolean).join(' · ');return `<div class="status-line"><span class="status-dot ok"></span><div><strong>${esc(d.name)}${d.self?' <small>(this device)</small>':''}</strong><small>${esc(where||d.address)}${PEER_TRUST[d.trust]?` · ${PEER_TRUST[d.trust]}`:''}</small></div>${d.self?'':`<a class="secondary-btn" href="${esc(d.url)}" target="_blank" rel="noopener noreferrer">Open</a>`}</div>`}
-function bindPeers(){loadPairing();bindDirty(['#discoverable'],'#save-discoverable');$('#save-discoverable').onclick=()=>mutate('/network',{discoverable:$('#discoverable').checked},'Discovery setting saved');bindDirty(['#nearest-answers'],'#save-nearest-answers');$('#save-nearest-answers').onclick=()=>mutate('/network',{nearest_answers:$('#nearest-answers').checked},'Nearest-device setting saved');$('#peer-scan').onclick=async()=>{const box=$('#peer-results');box.innerHTML='<p class="muted">Searching…</p>';try{const p=await api('/network/peers'),others=p.devices.filter(d=>!d.self);box.innerHTML=(others.length?p.devices.map(peerRow).join(''):'<p class="muted">No other LibreEcho devices answered. They need to be switched on, on this network, and set to be listed.</p>')+(p.truncated?'<p class="muted">More devices answered than can be shown.</p>':'')}catch(e){box.innerHTML=unsupported(e.message)}}}
+/* Several LibreEcho devices in one home: the _libreecho._tcp advertisement and best-listener answering (#408, wake arbitration). */
+function peersPanel(n){return panel('Several devices',toggle('Advertise this device on the local network',n.discoverable!==false,'discoverable')+`<p class="muted">Advertises this control centre with its hostname, room and LibreEcho version. Nothing leaves the local network.</p>`+saveButton('save-discoverable')+`<h3>Best listener answers</h3>`+toggle('Only the device that heard you best answers',n.nearest_answers!==false,'nearest-answers')+`<p class="muted">When several LibreEcho devices on this network hear the wake word, the one that heard it most clearly answers and the others stay quiet. There is nothing to set up: the devices settle it between themselves over the local network, which adds about a third of a second before listening starts. A device with no other device nearby does not wait.</p>`+saveButton('save-nearest-answers'),'wide')}
+function bindPeers(){bindDirty(['#discoverable'],'#save-discoverable');$('#save-discoverable').onclick=()=>mutate('/network',{discoverable:$('#discoverable').checked},'Discovery setting saved');bindDirty(['#nearest-answers'],'#save-nearest-answers');$('#save-nearest-answers').onclick=()=>mutate('/network',{nearest_answers:$('#nearest-answers').checked},'Setting saved')}
 async function connectWifi(ssid,security){let password='';if(security!=='open'){password=prompt(`Password for ${ssid}`)||'';if(!password)return}await post('/network/wifi/connect',{ssid,password,security},`Connecting to ${ssid}`)}
 function manualWifiForm(){return `<details><summary>Connect to a hidden network</summary><form id="wifi-manual-form">`+
  field('Network name (SSID)','','wifi-manual-ssid','text','maxlength="63" autocomplete="off" required')+
@@ -1559,442 +1322,11 @@ function bindManualWifi(){
  security.onchange=()=>{const open=security.value==='open';$('#wifi-manual-password-field').hidden=open;password.disabled=open;password.required=!open;if(open)password.value=''};
  form.onsubmit=e=>{e.preventDefault();const ssid=$('#wifi-manual-ssid').value;return post('/network/wifi/connect',{ssid,password:security.value==='open'?'':password.value,security:security.value},`Connecting to ${ssid}`)};
 }
-async function privacyPage(){const generation=state.renderGeneration,page=state.page;const p=await api('/privacy');if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Processing',toggle('Local speech recognition only',p.local_only,'local-only')+toggle('Retain microphone audio',p.audio_retention!=='none','audio-retention')+toggle('Diagnostic telemetry',p.diagnostic_telemetry,'telemetry')+toggle('Crash reports',p.crash_reports,'crash-reports')+saveButton('save-privacy'))}${panel('Retention',select('Log retention',String(p.log_retention_hours)+' hours','retention',['24 hours','168 hours','720 hours'])+`<div class="privacy-callout">A weekly anonymous active-device count is always on; see the Active-device count panel.</div><div class="button-row">${saveButton('save-retention')}${action('Reset privacy settings','privacy-reset','danger-btn')}</div>`)}</div>`;bindDirty(['#local-only','#audio-retention','#telemetry','#crash-reports'],'#save-privacy');bindDirty(['#retention'],'#save-retention');$('#save-privacy').onclick=()=>mutate('/privacy',{local_only:$('#local-only').checked,audio_retention:$('#audio-retention').checked?'24h':'none',diagnostic_telemetry:$('#telemetry').checked,crash_reports:$('#crash-reports').checked},'Privacy changes saved');$('#save-retention').onclick=()=>mutate('/privacy',{log_retention_hours:parseInt($('#retention').value,10)},'Retention changes saved');$('#privacy-reset').onclick=()=>confirm('Reset privacy settings?')&&toast('Privacy defaults restored')}
-async function assistantAction(path,message){if(state.busy)return;setBusy(true);try{await api(path,{method:'POST',body:'{}'});toast(message);await integrationsPage()}catch(e){toast(e.message,true);await integrationsPage()}finally{setBusy(false)}}
-const WX_PROVIDERS=[['open-meteo','Open-Meteo'],['ukmo','Met Office UK'],['met-no','MET Norway'],['off','Off']];
-function wxLabel(id){const m=WX_PROVIDERS.find(p=>p[0]===id);return m?m[1]:'Open-Meteo'}
-function wxId(label){const m=WX_PROVIDERS.find(p=>p[1]===label);return m?m[0]:'open-meteo'}
-/*
- * Home location.
- *
- * This card used to be titled "Weather" with a field called "Location name",
- * so anyone looking for where their home address goes did not find it: they
- * were hunting for an address and reading a weather-provider setting. The
- * location is not a weather setting -- it feeds weather, local time and, later,
- * directions -- so the title says location first and the field asks for an
- * address. The panel stays expanded; a collapsed panel is another place for it
- * to hide.
- */
-function weatherCard(a){if(a.unsupported)return '';
-return collapsiblePanel('Home location &amp; weather',`<p class="muted">Where this device is. The assistant uses it for weather, local time and, in future, directions.</p><p class="muted">The place name below is what the assistant says back; the coordinates are what the weather providers actually use. Every provider here is free and needs no account, so nothing is sent until a location is set; Met Office UK is the UKMO model, served through Open-Meteo.</p><div class="settings-grid">${field('Home address or place','','wx-location','text','placeholder="Town or postcode"')}${select('Weather provider',wxLabel(a.weather_provider),'wx-provider',WX_PROVIDERS.map(p=>p[1]))}${field('Latitude','','wx-lat','text','placeholder="53.7630"')}${field('Longitude','','wx-lon','text','placeholder="-2.7030"')}</div><div class="button-row">${action('Look up coordinates','wx-lookup')}<span class="muted" id="wx-lookup-note"></span></div><p class="muted" id="wx-warn"></p><div class="settings-grid">${saveButton('save-wx')}</div>`,'weather-provider')}
-/*
- * Look up coordinates from the place name.
- *
- * Two renderers draw this card -- app.js on every page but Integrations, and
- * integrations-ui.js on Integrations -- and each binds it separately. That
- * split is what left the button on screen with no handler at all: app.js bound
- * its own copy, the Integrations renderer replaced it and bound only the save
- * button, and nothing attached the lookup. The lookup and the advisory text
- * therefore live here, and both renderers call this one function, so a
- * renderer change cannot drop the controls again.
- */
-/*
- * True while a lookup is in flight. The coordinates on screen may still belong
- * to the previous place, and bindDirty re-enables Save as soon as anything is
- * typed, so both save handlers check this instead of the button's state.
- */
-function lookupPending(){const save=$('#save-wx');return !!(save&&save.dataset.lookupPending)}
-/* Shared by every binding of the card, so a re-render supersedes a request that
-   was already in flight rather than letting it write into the new card. */
-let lookupSequence=0;
-function bindWeatherLookup(a){
- if(!$('#wx-location')||!$('#wx-lookup'))return;
- /*
-  * Coordinates are what the weather provider actually queries; the place name
-  * is only what the assistant says back. They can therefore disagree
-  * silently, and the device will confidently report the wrong town's weather
-  * under the right town's name.
-  *
-  * agentd makes that worse: it applies each field with json_get_string and
-  * ignores the return, so an empty value leaves the previous one in place.
-  * Clearing a coordinate does nothing at all. Since it cannot be cleared, it
-  * has to be replaced -- hence a lookup rather than a "clear and let the
-  * device work it out".
-  */
- const startLoc=(a.home_location||'').trim();
- const note=$('#wx-lookup-note');
- const warn=()=>{
-  const el=$('#wx-warn'); if(!el)return;
-  const loc=$('#wx-location').value.trim();
-  const lat=$('#wx-lat').value.trim(), lon=$('#wx-lon').value.trim();
-  if(loc&&(!lat||!lon)){
-   el.textContent='This place has no coordinates yet. Look them up before saving — an empty coordinate is ignored by the device, so the previous location would stay in use.';
-   el.className='muted error-text';
-  }else if(loc&&startLoc&&loc!==startLoc&&lat===(a.latitude||'')&&lon===(a.longitude||'')){
-   el.textContent='The place changed but the coordinates did not. Weather would still come from the old location.';
-   el.className='muted error-text';
-  }else{ el.textContent=''; el.className='muted'; }
- };
- ['#wx-location'].forEach(sel=>{const el=$(sel);if(el)el.oninput=()=>{
-  /* A place edit supersedes the request that used the old text immediately.
-     Keep pending: the coordinates still belong to whatever was resolved before,
-     and remove an offered list because it describes the old place. */
-  lookupSequence++;
-  /* Any place edit makes the current coordinate pair stale, including after a
-     successful but unsaved lookup: those coordinates describe the result that
-     was just renamed, not the new text. Keep Save pending until another lookup
-     fills the pair or both coordinates are entered explicitly. */
-  note.textContent='Place changed — look it up again before saving.';
-  setPending(true);
-  warn();
- }});
- /*
-  * Typing coordinates takes over from an offered list, but only once both are
-  * the user's: clearing after one edit would leave the other half of the pair
-  * from the earlier lookup. Either edit supersedes a lookup still in flight and
-  * removes the offered list, so a visible candidate can never silently stop
-  * working after its generation was invalidated.
-  */
- let filled=false,touchedLat=false,touchedLon=false;
- ['#wx-lat','#wx-lon'].forEach(sel=>{const el=$(sel);if(el)el.oninput=()=>{
-  lookupSequence++;
-  if(lookupPending())note.textContent='Manual coordinates in progress — enter both before saving.';
-  if(sel==='#wx-lat')touchedLat=true;else touchedLon=true;
-  if(touchedLat&&touchedLon)setPending(false);
-  warn();
- }});
- warn();
- const fill=(latitude,longitude,place,message,id)=>{
-  if(id!==lookupSequence)return;
-  filled=true;touchedLat=false;touchedLon=false;
-  $('#wx-lat').value=(+latitude).toFixed(4);
-  $('#wx-lon').value=(+longitude).toFixed(4);
-  if(place)$('#wx-location').value=place;
-  /* These coordinates are this place's, so the pending state is over. */
-  setPending(false);
-  note.textContent=message;
-  warn();
- };
- const describe=h=>[h.name,h.admin1,h.admin2,h.country_code].filter(Boolean).join(', ');
- /*
-  * An ambiguous answer is never filled in silently. Taking hits[0] is how the
-  * device ended up reporting one town's weather under another town's name, and
-  * a qualifier this geocoder cannot use leaves the whole world to choose from:
-  * "Carnforth, Lancashire" matches nothing because a county is not a country or
-  * a first-level area, and the bare name matches the English town and an Iowa
-  * one. Show what matched, with the country, and let the user pick. Two places
-  * can still share a name, a first-level area and a country, so a label that
-  * would repeat falls back to its coordinates rather than showing two identical
-  * buttons for different locations.
-  */
- const offer=(hits,prefix,id)=>{
-  if(id!==lookupSequence)return false;
-  const labels=hits.map(describe),repeated=labels.map(l=>labels.filter(x=>x===l).length>1);
-  note.innerHTML=esc(prefix)+' <strong>Choose the place:</strong> '+hits.map((h,i)=>
-   `<button class="secondary-btn wx-candidate" data-index="${i}">${esc(repeated[i]
-     ? labels[i]+` ${(+h.latitude).toFixed(2)}, ${(+h.longitude).toFixed(2)}` : labels[i])}</button>`).join(' ');
-  /*
-   * A choice is still pending: the coordinates on screen belong to whatever was
-   * looked up before, so Save stays shut until one of these is picked -- and
-   * stays shut through an edit, because bindDirty would otherwise re-enable it
-   * and the name could be stored against those coordinates.
-   */
-  setPending(true);
-  $$('.wx-candidate').forEach(button=>button.onclick=()=>{
-   const hit=hits[+button.dataset.index]; if(!hit)return;
-   fill(hit.latitude,hit.longitude,
-        [hit.name,hit.admin1].filter(Boolean).join(', '),'Found '+describe(hit),id);
-  });
-  return true;
- };
- /*
-  * A UK postcode is the input this geocoder cannot answer: it resolves place
-  * names worldwide and US ZIP codes, and returns nothing at all for "PR1 2AB"
-  * or "SW1A 1AA". The most natural thing to type for a UK home therefore
-  * looked like a dead button while "78701" worked. postcodes.io is free,
-  * needs no account, and answers a postcode directly.
-  */
- const UK_POSTCODE=/^[A-Z]{1,2}[0-9][A-Z0-9]?\s?[0-9][A-Z]{2}$/i;
- /* A lookup in flight means the coordinates on screen may still belong to the
-    previous place, so Save stays shut -- and the flag is what holds it shut:
-    bindDirty re-enables the button on any edit, so the save handlers check this
-    as well as the button's state. */
- const save=$('#save-wx');
- /*
-  * Pending means "the coordinates on screen are not this place's yet". Save is
-  * shut while it holds, and opened again when it clears -- the fields are filled
-  * programmatically, so nothing else would re-enable the button.
-  */
- const setPending=pending=>{if(!save)return;if(pending){save.dataset.lookupPending='1';save.disabled=true}else{delete save.dataset.lookupPending;save.disabled=false}};
- /*
-  * Only the newest lookup may write anything, and the counter lives outside this
-  * binding: a re-render binds the card again, and a response still in flight
-  * from the previous binding must not land in the new one.
-  */
- lookupSequence++;
- /* Not mid-lookup, and a request from an earlier binding is superseded -- but
-    the button keeps the state the render gave it, so a fresh card still needs
-    an edit (or a lookup) before it can be saved. */
- if(save)delete save.dataset.lookupPending;
- $('#wx-lookup').onclick=async()=>{
-  const place=$('#wx-location').value.trim();
-  if(!place){note.textContent='Enter a place first';return}
-  /* This request's number: anything older must not write, and a re-bind bumps
-     the sequence so a request from before the re-render cannot either. */
-  const mine=++lookupSequence;
-  filled=false;touchedLat=false;touchedLon=false;
-  setPending(true);
-  note.textContent='Looking up…';
-  try{
-   let postcodeMissed=false;
-   if(UK_POSTCODE.test(place)){
-    const pr=await fetch('https://api.postcodes.io/postcodes/'
-                         +encodeURIComponent(place),{cache:'no-store'});
-    if(pr.ok){
-     const p=(await pr.json()).result||{};
-     if(Number.isFinite(+p.latitude)&&Number.isFinite(+p.longitude)){
-      fill(p.latitude,p.longitude,
-           [p.postcode,p.admin_district||p.region||p.country].filter(Boolean).join(', '),
-           `Found ${[p.postcode,p.admin_district||p.country||''].filter(Boolean).join(', ')}`,mine);
-      return;
-     }
-    }
-    postcodeMissed=pr.status===404;
-   }
-   /* Queried from this browser rather than the device: the daemon is a
-      single bounded poll() loop with no threads, and a blocking lookup
-      inside it would stall every other request. Explicit button, so no
-      request leaves the browser unless it is asked for. */
-   const search=async name=>{
-    const r=await fetch('https://geocoding-api.open-meteo.com/v1/search?count=5&language=en&format=json&name='
-                        +encodeURIComponent(name),{cache:'no-store'});
-    return (await r.json()).results||[];
-   };
-   let used=place,dropped=false,hits=await search(place);
-   /* The geocoder's qualifier has to be an exact country or first-level area,
-      so "Carnforth, Lancashire" (a county, admin2) matches nothing while
-      "Carnforth" and "Carnforth, England" do. Retry without the qualifier
-      rather than reporting no match for a place that exists -- but the retry
-      is offered, never accepted on the user's behalf, because the bare name can
-      match a different region or country. */
-   if(!hits.length&&place.includes(',')){
-    used=place.split(',')[0].trim();
-    if(used&&used!==place){hits=await search(used);if(hits.length)dropped=true;}
-   }
-   if(!hits.length){
-    note.textContent=postcodeMissed
-      ? 'That postcode was not found — a retired postcode is the usual reason. Check the spelling, or enter the town name.'
-      : 'No match for that place. Check the spelling, or enter a town or city name (a UK postcode works too).';
-    return;
-   }
-   if(dropped){offer(hits,`Nothing matched "${place}". Closest name matches:`,mine);return}
-   if(hits.length>1){offer(hits,`${hits.length} places match "${place}".`,mine);return}
-   const h=hits[0];
-   fill(h.latitude,h.longitude,[h.name,h.admin1].filter(Boolean).join(', '),
-        `Found ${describe(h)}`,mine);
-  }catch(e){ if(mine===lookupSequence)note.textContent='Lookup failed: '+e.message; }
-  /* Only a lookup that placed the coordinates ends the pending state: a miss, a
-     failure or an offered list leaves them belonging to whatever was resolved
-     before, so saving stays shut until the user resolves it. */
-  finally{ if(mine===lookupSequence&&filled)setPending(false); }
- };
-}
-function bindWeather(a){
- if(a.unsupported||!$('#wx-provider'))return;
- /* The saved place, for the stale-coordinate guard below: bindWeatherLookup
-    keeps its own copy, and this handler cannot see it. */
- const startLoc=(a.home_location||'').trim();
- $('#wx-location').value=a.home_location||'';
- $('#wx-lat').value=a.latitude||'';
- $('#wx-lon').value=a.longitude||'';
- bindDirty(['#wx-provider','#wx-location','#wx-lat','#wx-lon'],'#save-wx');
- bindWeatherLookup(a);
- $('#save-wx').onclick=()=>{
-  const loc=$('#wx-location').value.trim();
-  const lat=$('#wx-lat').value.trim(), lon=$('#wx-lon').value.trim();
-  if(loc&&(!lat||!lon)){toast('Look up the coordinates first — an empty coordinate is ignored by the device',true);return}
-  if(lookupPending()){toast('Finish the lookup first — the coordinates on screen are not for that place yet.',true);return}
-  /* The same rule the Integrations renderer applies: a renamed place that keeps
-     the old coordinates would report the old town's weather under the new name. */
-  if(loc&&startLoc&&loc!==startLoc&&lat===(a.latitude||'')&&lon===(a.longitude||'')){
-   toast('The place changed but the coordinates did not. Look them up before saving.',true);return}
-  mutate('/assistant',{weather_provider:wxId($('#wx-provider').value),home_location:loc,
-                       latitude:lat,longitude:lon},'Home location saved');};}
-/*
- * Internet radio stations.
- *
- * The write format is flat and numbered (station_count, station_0_word, ...)
- * rather than an array: the C daemon reads JSON scalars by key and has no
- * array parser, and adding one for client-supplied nested data is exactly the
- * kind of code that turns into a buffer bug. Reads come back as a proper
- * array. The validation below mirrors the daemon's rules so a mistake is
- * pointed at before a request is made -- the server still decides, and its
- * message is what the toast shows when it refuses.
- */
-const RADIO_MAX_STATIONS=32;
-const RADIO_EXAMPLE={word:'groove',name:'Groove Salad',url:'http://ice1.somafm.com/groovesalad-128-mp3',enabled:true};
-/* The word and the URL are trimmed before they are validated or sent, which
-   satisfies the daemon's no-leading-or-trailing-space rule without making
-   anyone hunt for an invisible character. */
-function radioWordError(word,index,words){
- if(!word)return 'Every station needs a word';
- if(word.length>31)return 'The word must be under 32 characters';
- if(!/^[a-z0-9 -]+$/.test(word))return 'Use lowercase letters, digits, spaces and hyphens only';
- if(words.indexOf(word)!==index)return `Another station already uses the word “${word}”`;
- return '';}
-function radioUrlError(url){
- if(!url)return 'Every station needs a stream URL';
- if(!/^https?:\/\//.test(url))return 'The stream URL must start with http:// or https://';
- if(url.length>511)return 'The stream URL must be under 512 characters';
- if(!/^[\x21-\x7e]+$/.test(url))return 'The stream URL cannot contain spaces or non-ASCII characters';
- return '';}
-function radioNameError(name){return name.length>63?'The name must be under 64 characters':''}
-function radioRowHtml(st,i){
- return `<div class="radio-row" data-radio-row>`+
-  `<label class="field"><span>Word</span><input class="radio-word" value="${esc(st.word||'')}" placeholder="groove" spellcheck="false" aria-label="Station ${i+1} word"></label>`+
-  `<label class="field"><span>Name</span><input class="radio-name" value="${esc(st.name||'')}" placeholder="Groove Salad" aria-label="Station ${i+1} name"></label>`+
-  `<label class="field"><span>Stream URL</span><input class="radio-url" value="${esc(st.url||'')}" placeholder="https://" spellcheck="false" aria-label="Station ${i+1} stream URL"></label>`+
-  `<label class="switch-row"><span>Enabled</span><input class="toggle-input radio-enabled" type="checkbox" ${st.enabled===false?'':'checked'} aria-label="Station ${i+1} enabled"><span class="switch" aria-hidden="true"></span></label>`+
-  `<button class="secondary-btn radio-play" type="button" aria-label="Play station ${i+1}">Play</button>`+
-  `<button class="danger-btn radio-remove" type="button" aria-label="Remove station ${i+1}">Remove</button>`+
-  `<p class="error-text radio-row-error" hidden></p>`+
-  `</div>`;}
-function radioPanelBody(r){
- if(r.unsupported)return `<p class="muted">Stations are stored on the device and asked for by word.</p>${unsupported(r.unsupported)}`;
- const max=Number(r.max_stations)||RADIO_MAX_STATIONS;
- const stations=Array.isArray(r.stations)?r.stations:[];
- const seeded=!stations.length;
- return `<p class="muted">Each station has a <strong>word</strong> you say to ask for it — “play groove” — plus a display name and a stream URL. Words must be unique; up to ${max} stations.</p>`+
-  (r.playback_supported?'':unsupported('Stations are saved but cannot be played yet — stream playback is not on this image.'))+
-  (seeded?`<div class="notice"><strong>Example station</strong><span>The list is empty, so one example is filled in below: SomaFM Groove Salad. Treat the URL as an example to verify rather than a guaranteed-live stream — save it once you have checked it, or replace it with your own.</span></div>`:'')+
-  `<div class="radio-list" id="radio-list">${(seeded?[RADIO_EXAMPLE]:stations).map(radioRowHtml).join('')}</div>`+
-  `<div class="button-row">${action('Add station','radio-add')}`+
-  `${r.playback_supported?action('Stop','radio-stop'):''}<span class="muted" id="radio-count"></span></div>`+
-  `<p class="muted" id="radio-now" aria-live="polite"></p>`+
-  saveButton('save-radio');}
-function bindRadio(r){
- const list=$('#radio-list'),save=$('#save-radio');
- if(!list||!save)return;
- const max=Number(r.max_stations)||RADIO_MAX_STATIONS,stations=Array.isArray(r.stations)?r.stations:[];
- const rows=()=>$$('[data-radio-row]',list);
- const read=row=>({word:$('.radio-word',row).value.trim(),name:$('.radio-name',row).value.trim(),url:$('.radio-url',row).value.trim(),enabled:$('.radio-enabled',row).checked});
- function validate(){
-  const current=rows(),values=current.map(read),words=values.map(v=>v.word);
-  let first='';
-  current.forEach((row,i)=>{
-   const v=values[i],message=radioWordError(v.word,i,words)||radioUrlError(v.url)||radioNameError(v.name),box=$('.radio-row-error',row);
-   box.textContent=message;box.hidden=!message;row.classList.toggle('invalid',!!message);
-   if(message&&!first)first=message;});
-  $('#radio-count').textContent=`${current.length} of ${max} stations`;
-  return first;}
- /* Rows are added and removed, so the dirty listener goes on the container:
-    input events from the fields inside it bubble up to it. */
- bindDirty(['#radio-list'],'#save-radio');
- list.addEventListener('input',validate);
- list.addEventListener('click',e=>{const b=e.target.closest('.radio-remove');if(!b)return;b.closest('[data-radio-row]').remove();save.disabled=false;validate()});
- /*
-  * Playback resolves a station by the word the device has stored, not by what
-  * is typed in the row -- so an edited or newly added row cannot be played
-  * until it is saved, and saying so beats a 404 the user has to interpret.
-  */
- const persisted=new Map(stations.map(st=>[st.word,st]));
- const sameStation=(a,b)=>a&&b&&a.word===b.word&&a.name===b.name&&a.url===b.url&&(a.enabled!==false)===(b.enabled!==false);
- function showNow(data){
-  const now=$('#radio-now'),stop=$('#radio-stop');
-  if(!now)return;
-  const playing=data&&data.playing,url=(data&&data.playing_url)||'';
-  const match=stations.find(st=>st.url===url);
-  now.textContent=playing?('Playing '+(match?match.name||match.word:url)):'';
-  if(stop)stop.hidden=!playing;}
- if(r.playback_supported)showNow(r);
- list.addEventListener('click',async e=>{
-  const b=e.target.closest('.radio-play');
-  if(!b)return;
-  const row=b.closest('[data-radio-row]'),v=read(row),stored=persisted.get(v.word);
-  if(!stored||!sameStation(stored,v)){toast(stored&&sameStation(stored,v)?'That station is switched off':'Save the station before playing it',true);return}
-  if(state.busy)return;
-  setBusy(true);
-  try{showNow(await api('/integrations/radio/play',{method:'POST',body:JSON.stringify({word:v.word})}))}
-  catch(err){toast(err.message,true)}
-  finally{setBusy(false)}});
- const stopButton=$('#radio-stop');
- if(stopButton)stopButton.onclick=async()=>{
-  if(state.busy)return;
-  setBusy(true);
-  try{showNow(await api('/integrations/radio/stop',{method:'POST',body:'{}'}))}
-  catch(err){toast(err.message,true)}
-  finally{setBusy(false)}};
- $('#radio-add').onclick=()=>{
-  if(rows().length>=max){toast(`At most ${max} stations`,true);return}
-  list.insertAdjacentHTML('beforeend',radioRowHtml({enabled:true},rows().length));
-  save.disabled=false;validate();
-  const added=rows().pop();if(added)$('.radio-word',added).focus();};
- save.onclick=async()=>{
-  const problem=validate();
-  if(problem){toast(problem,true);return}
-  const values=rows().map(read),body={station_count:values.length};
-  values.forEach((v,i)=>{body['station_'+i+'_word']=v.word;body['station_'+i+'_name']=v.name;body['station_'+i+'_url']=v.url;body['station_'+i+'_enabled']=v.enabled});
-  if(state.busy)return;
-  setBusy(true);
-  try{await api('/integrations/radio',{method:'PUT',body:JSON.stringify(body)});toast(values.length===1?'1 station saved':values.length+' stations saved');await integrationsPage()}
-  catch(e){toast(e.message,true)}
-  finally{setBusy(false)}};
- /* The seeded example is not on the device yet, so it is unsaved work and the
-    save button starts enabled; a list that came from the device is not. */
- if(!stations.length)save.disabled=false;
- validate();}
-async function radioPanel(host){
- if($('.radio-stations',host))return;
- const r=await api('/integrations/radio').catch(e=>({unsupported:e.message}));
- if(!host.isConnected)return;
- host.insertAdjacentHTML('beforeend',collapsiblePanel('Internet radio',radioPanelBody(r),'radio-stations wide'));
- bindRadio(r);}
-/*
- * integrations-ui.js renders the live Integrations page and never draws the
- * home-location card, so on the shipped UI there is nowhere to set a home
- * address at all. Add it here, high on the page, when the renderer that ran
- * did not already produce one.
- */
-async function homeLocationPanel(host){
- if($('.weather-provider',host))return;
- const a=await api('/assistant').catch(e=>({unsupported:e.message}));
- const card=weatherCard(a);
- if(!card||!host.isConnected)return;
- const anchor=$('.voice-assistants',host);
- if(anchor)anchor.insertAdjacentHTML('afterend',card);else host.insertAdjacentHTML('afterbegin',card);
- bindWeather(a);}
-/*
- * Both panels fetch before they insert, and a re-render can start during that
- * fetch -- the sign-in poll on this page does exactly that. Two invocations
- * would then both see no panel and both append one. Claim the grid
- * synchronously, before the first await, and drop the result if the grid it
- * was meant for has since been replaced.
- */
-async function integrationsExtras(){
- const grid=$('.integration-grid',content),host=grid||content;
- if(!host)return;
- if(grid){if(grid.dataset.extras)return;grid.dataset.extras='1'}
- await homeLocationPanel(host);
- await radioPanel(host);}
-/*
- * The Integrations page is rendered by integrations-ui.js, which loads after
- * this file and defines integrationsPage. Its own handlers
- * re-render by calling integrationsPage() again, so appending these panels
- * once from render() would lose them on the next save. Wrap that renderer
- * on first use: the inner re-renders resolve the same
- * global and so come back through the wrapper.
- */
-function installIntegrationsExtras(){
- if(integrationsPage.extrasWrapped)return;
- const inner=integrationsPage,wrapped=async function(){const out=await inner.apply(this,arguments);await integrationsExtras();return out};
- wrapped.extrasWrapped=true;
- globalThis.integrationsPage=wrapped;}
-/*
- * Per-integration copy. Spotify Connect needs its own line because the thing
- * that usually goes wrong is not the toggle: it needs a Premium account, and
- * the device only appears in the Spotify app once the daemon is running and on
- * the same network.
- *
- * Tidal is named here deliberately. It has no open Connect protocol -- it is
- * licensed to partner hardware and there is no public SDK -- so there is no
- * honest toggle to offer. Saying that plainly, next to the two transports that
- * do work for it, is more useful than a switch that could never function.
- */
+async function privacyPage(){const generation=state.renderGeneration,page=state.page;const p=await api('/privacy');if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Processing',toggle('Retain microphone audio',p.audio_retention!=='none','audio-retention')+toggle('Diagnostic telemetry',p.diagnostic_telemetry,'telemetry')+toggle('Crash reports',p.crash_reports,'crash-reports')+saveButton('save-privacy'))}${panel('Retention',select('Log retention',String(p.log_retention_hours)+' hours','retention',['24 hours','168 hours','720 hours'])+`<div class="button-row">${saveButton('save-retention')}${action('Reset privacy settings','privacy-reset','danger-btn')}</div>`)}</div>`;bindDirty(['#audio-retention','#telemetry','#crash-reports'],'#save-privacy');bindDirty(['#retention'],'#save-retention');$('#save-privacy').onclick=()=>mutate('/privacy',{audio_retention:$('#audio-retention').checked?'24h':'none',diagnostic_telemetry:$('#telemetry').checked,crash_reports:$('#crash-reports').checked},'Privacy changes saved');$('#save-retention').onclick=()=>mutate('/privacy',{log_retention_hours:parseInt($('#retention').value,10)},'Retention changes saved');$('#privacy-reset').onclick=()=>confirm('Reset privacy settings?')&&toast('Privacy defaults restored')}
+/* Per-integration copy. */
 function integrationBlurb(x){
  if(x.id==='rest')return 'Versioned local device API.';
- if(x.id==='spotify')return 'Appear as a speaker in the Spotify app. Requires a Spotify Premium account; playback is handled on the device and audio never leaves your network.';
- if(x.id==='airplay2')return 'Appear as an AirPlay 2 speaker. This is also how Tidal, Apple Music and anything else without an open protocol can play here \u2014 cast from the app.';
- if(x.id==='bluetooth')return 'Pair a phone or laptop and play to this device directly. A second route for apps with no open casting protocol, including Tidal.';
+ if(x.id==='bluetooth')return 'Pair a phone or laptop and play to this device directly. For phones and apps that cannot play through Music Assistant.';
  if(x.id==='sendspin')return 'Join Music Assistant as a Sendspin speaker for synchronized multiroom audio. Pair it once with its token; volume follows Music Assistant both ways, and a mute there silences music but not alarms or timers.';
  return 'Optional local integration; no cloud connection required.';
 }
@@ -2303,8 +1635,8 @@ $('#add-alarm').onclick=()=>{
  content.querySelectorAll('[data-cancel-alarm]').forEach(b=>{b.onclick=()=>del('/alarms/'+b.dataset.cancelAlarm,'Alarm cancelled')});
 content.querySelectorAll('[data-cancel-reminder]').forEach(b=>{b.onclick=()=>del('/timers/'+b.dataset.cancelReminder,'Reminder cancelled')});
  scheduleTimerRefresh()}
-async function render(){(state.renderGeneration=(state.renderGeneration||0)+1);const generation=state.renderGeneration,page=state.page;clearTimeout(state.timer);clearTimeout(state.lampTimer);clearTimeout(state.doaTimer);content.innerHTML='<div class="panel loading">'+tr('status.loading','Loading device state…')+'</div>';try{if(state.page==='Overview')await overview();else if(state.page==='Device')await devicePage();else if(state.page==='Users')await usersPage();else if(state.page==='Audio')await audioPage();else if(state.page==='Timers')await timersPage();else if(state.page==='Nursery')await nurseryPage();else if(state.page==='Wake Word')await wakePage();else if(state.page==='Simulation')await simulationPage();else if(state.page==='LED & Buttons')await ledPage();else if(state.page==='Network')await networkPage();else if(state.page==='Bluetooth')await bluetoothPage();else if(state.page==='Privacy')await privacyPage();else if(state.page==='Integrations'){installIntegrationsExtras();await integrationsPage()}else if(state.page==='System')await systemPage();else if(state.page==='Logs')await logsPage();else await aboutPage()}catch(e){if(generation!==state.renderGeneration||page!==state.page)return;if(document.body.classList.contains('auth-pending'))markStartupUnavailable();errorView(e)}if(generation!==state.renderGeneration||page!==state.page)return;applyCssVars(content);if(state.page==='Overview')state.timer=setTimeout(refreshOverview,5000);else if(state.page==='Audio'||state.page==='LED & Buttons')state.lampTimer=setTimeout(refreshMuteLamp,5000)}
-function showPage(name,updateRoute=true){let corrected=false;if(!descriptions[name]||!navItems().some(([n])=>n===name)){name='Overview';corrected=true}if(state.page==='Nursery'&&name!=='Nursery')stopBabyStream();state.page=name;const path='/'+pageSlug(name);
+async function render(){(state.renderGeneration=(state.renderGeneration||0)+1);const generation=state.renderGeneration,page=state.page;clearTimeout(state.timer);clearTimeout(state.lampTimer);clearTimeout(state.doaTimer);content.innerHTML='<div class="panel loading">'+tr('status.loading','Loading device state…')+'</div>';try{if(state.page==='Overview')await overview();else if(state.page==='Device')await devicePage();else if(state.page==='Users')await usersPage();else if(state.page==='Audio')await audioPage();else if(state.page==='Timers')await timersPage();else if(state.page==='Wake Word')await wakePage();else if(state.page==='Simulation')await simulationPage();else if(state.page==='LED & Buttons')await ledPage();else if(state.page==='Network')await networkPage();else if(state.page==='Bluetooth')await bluetoothPage();else if(state.page==='Privacy')await privacyPage();else if(state.page==='Integrations')await integrationsPage();else if(state.page==='System')await systemPage();else if(state.page==='Logs')await logsPage();else await aboutPage()}catch(e){if(generation!==state.renderGeneration||page!==state.page)return;if(document.body.classList.contains('auth-pending'))markStartupUnavailable();errorView(e)}if(generation!==state.renderGeneration||page!==state.page)return;applyCssVars(content);if(state.page==='Overview')state.timer=setTimeout(refreshOverview,5000);else if(state.page==='Audio'||state.page==='LED & Buttons')state.lampTimer=setTimeout(refreshMuteLamp,5000)}
+function showPage(name,updateRoute=true){let corrected=false;if(!descriptions[name]||!navItems().some(([n])=>n===name)){name='Overview';corrected=true}state.page=name;const path='/'+pageSlug(name);
  /* A route to a page that is not in the menu is not a route. Replace it, so a
     reload or a back button does not land on it again. */
  if(location.pathname!==path){if(corrected)history.replaceState(null,'',path);else if(updateRoute)history.pushState(null,'',path)}$$('.nav-item').forEach(x=>x.classList.toggle('active',x.dataset.page===name));$('#page-title').textContent=tr('nav.'+name,name);$('#page-subtitle').textContent=tr('desc.'+name,descriptions[name]);setDocumentTitle();document.body.classList.remove('nav-open');return render()}
@@ -2320,29 +1652,57 @@ async function ensureAuth(c){state.authMode=c.authentication;updateAuthControl()
 async function signOut(){if(!state.token){redirectToLogin();return}try{await api('/auth/logout',{method:'POST',body:'{}'})}catch(_){/* The local session is cleared even if the server is unreachable. */}finally{redirectToLogin()}}
 $('#auth-control').onclick=()=>state.token?signOut():redirectToLogin();
 /* =========================================================================
- * 0.14 feature batch: LED idle/sleep, nursery sounds, USB Opus, recent voice,
+ * 0.14 feature batch: LED idle/sleep, USB Opus, recent voice,
  * network recovery. Every dynamic value is rendered through esc(); the
  * asynchronous history collection/detail/clear requests are generation-scoped
  * so a stale response can never overwrite a newer page.
  * ========================================================================= */
 const IDLE_MODES=[['indicator','Green front light (default)'],['off','All off'],['always','Whole ring on']];
-const SLEEP_MODES=[['off','Off'],['solid','Solid dim'],['pulse','Slow pulse']];
-const NOISE_SOURCES=[['white','White noise'],['pink','Pink noise'],['brown','Brown noise'],['heartbeat','Heartbeat']];
-const SLEEP_PERIODS=[[3000,'3 s'],[5000,'5 s'],[8000,'8 s'],[12000,'12 s'],[15000,'15 s']];
-const SLEEP_TIMERS=[[0,'No timer'],[15,'15 min'],[30,'30 min'],[60,'1 hour'],[120,'2 hours'],[480,'8 hours'],[720,'12 hours']];
 function opt(value,label,current){return `<option value="${esc(value)}" ${String(value)===String(current)?'selected':''}>${esc(label)}</option>`}
-function sleepLightHtml(sl){
- const s=sl||{},mode=s.mode||'off';
- const activeLine=s.active?(Number(s.remaining_ms)>0?`Active · ${Math.ceil(Number(s.remaining_ms)/60000)} minute(s) left`:'Active'):'Not active';
- return panel('Sleep light',
-  `<p class="muted">A very dim light while you sleep. The brightness ceiling is deliberately low so it never lights the room. This drives the light ring only — the master volume is untouched.</p>`+
-  `<label class="field"><span>Sleep light</span><select id="led-sleep-mode">${SLEEP_MODES.map(([v,l])=>opt(v,l,mode)).join('')}</select></label>`+
-  `<label class="field range-field"><span>Brightness: <output>${Number(s.brightness??6)}%</output></span><input id="led-sleep-brightness" type="range" min="0" max="20" value="${Number(s.brightness??6)}"></label>`+
-  `<label class="field"><span>Pulse period</span><select id="led-sleep-period">${SLEEP_PERIODS.map(([v,l])=>opt(v,l,s.period_ms??6000)).join('')}</select></label>`+
-  `<label class="field"><span>Sleep timer</span><select id="led-sleep-timer">${SLEEP_TIMERS.map(([v,l])=>opt(v,l,s.timer_minutes??0)).join('')}</select></label>`+
-  toggle('Restore sleep light after a restart',!!s.restore_on_boot,'led-sleep-restore')+
-  `<dl class="facts"><dt>Status</dt><dd class="${s.active?'connected':''}">${esc(activeLine)}</dd></dl>`+
-  saveButton('save-led-sleep'),'wide');
+/* Do not disturb (src/dnd.h): one mode with an optional daily schedule. While it is on, chimes, button
+   tones, the wake sound and voice tones are silent, the ring is capped to the quiet brightness and shows
+   the chosen look; timers and alarms still ring and the wake word still works. */
+const DND_RINGS=[['dim','Dim'],['off','Off'],['night_light','Night light']];
+function dndHhmm(m){return String(Math.floor(m/60)).padStart(2,'0')+':'+String(m%60).padStart(2,'0')}
+function dndMinutes(t){const p=String(t||'').split(':');return p.length===2?(+p[0])*60+(+p[1]):NaN}
+function dndStatus(d){
+ if(!d)return 'Not available';
+ const until=Number(d.until)>0?new Date(Number(d.until)*1000).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):'';
+ return d.enabled?(until?`On until ${until}`:'On'):(until?`Off until ${until}`:'Off');
+}
+function dndPanelHtml(d){
+ if(!d)return panel('Do not disturb','<p class="muted">Do not disturb is not available.</p>');
+ return panel('Do not disturb',
+  toggle('Do not disturb',d.enabled===true,'dnd-enabled')+
+  `<div class="status-line"><span class="status-dot ${d.enabled?'ok':''}"></span><span id="dnd-status">${esc(dndStatus(d))}</span></div>`+
+  `<p class="muted">While it is on, chimes, button tones, the wake sound and voice tones are silent and the ring dims. Timers and alarms still ring, and the wake word still works.</p>`+
+  toggle('Turn on every day',d.schedule===true,'dnd-schedule')+
+  `<div class="settings-grid">${field('Starts',dndHhmm(d.start_minute??1320),'dnd-start','time')}${field('Ends',dndHhmm(d.end_minute??420),'dnd-end','time')}</div>`+
+  `<p class="muted">Times are the device's local time. Switching it on or off by hand lasts until the next start or end.</p>`+
+  `<label class="field"><span>Ring while quiet</span><select id="dnd-ring">${DND_RINGS.map(([v,lab])=>opt(v,lab,d.ring||'dim')).join('')}</select></label>`+
+  `<p class="muted">Dim keeps the usual lights, only dimmer. Off keeps the ring dark until something happens. Night light glows softly all the time.</p>`+
+  toggle('Pulse the night light slowly',d.pulse===true,'dnd-pulse')+
+  range('Quiet brightness',Number(d.quiet_brightness??12),'dnd-brightness')+
+  toggle('Show a red dot while it is on',d.indicator!==false,'dnd-indicator')+
+  toggle('Let Home Assistant announcements through',d.announcements===true,'dnd-announcements')+
+  saveButton('save-dnd'),'wide');
+}
+function bindDnd(d){
+ const save=$('#save-dnd');if(!save||!d)return;
+ const ids=['#dnd-enabled','#dnd-schedule','#dnd-start','#dnd-end','#dnd-ring','#dnd-pulse','#dnd-brightness','#dnd-indicator','#dnd-announcements'];
+ /* Values are set here as well as in the markup, so a re-render never leaves a stale control. */
+ $('#dnd-enabled').checked=d.enabled===true;$('#dnd-schedule').checked=d.schedule===true;$('#dnd-start').value=dndHhmm(d.start_minute??1320);$('#dnd-end').value=dndHhmm(d.end_minute??420);
+ $('#dnd-ring').value=d.ring||'dim';$('#dnd-pulse').checked=d.pulse===true;$('#dnd-brightness').value=String(d.quiet_brightness??12);$('#dnd-indicator').checked=d.indicator!==false;$('#dnd-announcements').checked=d.announcements===true;
+ bindDirty(ids,'#save-dnd');
+ /* Only what changed is sent: re-sending "enabled" would restart a hand-made change's hold. */
+ save.onclick=()=>{
+  const start=dndMinutes($('#dnd-start').value),end=dndMinutes($('#dnd-end').value),brightness=Number($('#dnd-brightness').value);
+  if(!Number.isFinite(start)||!Number.isFinite(end)){toast('Enter both times as HH:MM',true);return}
+  const next={enabled:$('#dnd-enabled').checked,schedule:$('#dnd-schedule').checked,start_minute:start,end_minute:end,ring:$('#dnd-ring').value,pulse:$('#dnd-pulse').checked,quiet_brightness:brightness,indicator:$('#dnd-indicator').checked,announcements:$('#dnd-announcements').checked};
+  const body={};for(const k of Object.keys(next))if(next[k]!==d[k])body[k]=next[k];
+  if(!Object.keys(body).length){toast('Nothing to save');return}
+  return mutate('/dnd',body,'Do not disturb saved');
+ };
 }
 function outputDiagHtml(o){
  o=o||{};
@@ -2362,6 +1722,8 @@ function musicDiagHtml(m){
   `<dt>Effect</dt><dd>${esc(m.effect||'none')}</dd>`+
   `<dt>Producer session</dt><dd>${Number(m.session??0)}</dd></dl>`);
 }
+/* Ring look while a reply plays: speech_reactive off, or one speech_style. */
+const SPEECH_LOOKS=[['glow','Glow'],['bloom','Bloom'],['drift','Drift'],['off','Thinking pulse']];
 /* Idle auto-off (#323): minutes of inactivity before the idle light goes dark; 0 keeps it on. */
 const IDLE_AUTO_OFF=[[0,'Never'],[5,'5 minutes'],[10,'10 minutes'],[30,'30 minutes'],[60,'1 hour']];
 function ledBasePanels(l){
@@ -2372,90 +1734,16 @@ function ledBasePanels(l){
   `<label class="field"><span>Turn the idle light off after</span><select id="led-idle-auto-off">${IDLE_AUTO_OFF.map(([v,lab])=>opt(String(v),lab,String(l.idle_auto_off_minutes||0))).join('')}</select></label>`+
   `<p class="muted">After this long with nothing happening the idle light goes dark; a button press, the wake word, playback or a volume change brings it back. Mute, setup and errors always show.${idle==='off'?' Has no effect while the idle ring is All off.':''}${l.idle_asleep?' The idle light is off now.':''}</p>`+
   saveButton('save-led-idle'))+
-  sleepLightHtml(l.sleep_light)+
   outputDiagHtml(l.output)+
   musicDiagHtml(l.music);
 }
 function bindLedBase(){
  const idle=$('#save-led-idle');
  if(idle){bindDirty(['#led-idle-mode','#led-idle-auto-off'],'#save-led-idle');idle.onclick=()=>{const body={mode:$('#led-idle-mode').value};if($('#led-idle-auto-off'))body.auto_off_minutes=Number($('#led-idle-auto-off').value);return mutate('/led/idle',body,'Idle behaviour saved')}}
- const sleep=$('#save-led-sleep');
- if(sleep){bindDirty(['#led-sleep-mode','#led-sleep-brightness','#led-sleep-period','#led-sleep-timer','#led-sleep-restore'],'#save-led-sleep');sleep.onclick=()=>{
-  const brightness=Number($('#led-sleep-brightness').value);
-  if(!Number.isFinite(brightness)||brightness<0||brightness>20){toast('Sleep brightness must be between 0 and 20',true);return}
-  return mutate('/led/sleep',{mode:$('#led-sleep-mode').value,brightness,period_ms:Number($('#led-sleep-period').value),timer_minutes:Number($('#led-sleep-timer').value),restore_on_boot:$('#led-sleep-restore').checked},'Sleep light saved');
- }}
  bindRange();
 }
-/* Nursery sounds, shown as "Sleep sounds" on the Nursery page. Played through
-   the normal audio output at the master volume, which this control never
-   changes: the sleep level is a separate sound-effect level, not a volume
-   setting. The API keeps its field names (source, bed, tempo); only the
-   labels are user-facing. */
-const NOISE_BEDS=[['none','None'],['pink','Soft whoosh (pink noise)'],['brown','Deep whoosh (brown noise)']];
-function noiseSourceOf(n){const s=(n&&(n.source||n.colour))||'white';return NOISE_SOURCES.some(x=>x[0]===s)?s:'white'}
-function noiseRemainingText(n){
- if(!n.active)return 'Not playing';
- const src=(NOISE_SOURCES.find(c=>c[0]===noiseSourceOf(n))||['','White noise'])[1];
- const heart=noiseSourceOf(n)==='heartbeat';
- const rate=heart&&Number(n.tempo)>0?` at ${Number(n.tempo)} bpm`:'';
- const bed=heart&&n.bed&&n.bed!=='none'?` with a ${n.bed==='brown'?'deep':'soft'} whoosh`:'';
- const what=`${src}${rate}${bed}, level ${n.level}%`;
- if(n.remaining_seconds<0)return `${what} — until stopped`;
- const m=Math.ceil(n.remaining_seconds/60);
- return `${what} — ${m} minute${m===1?'':'s'} left`;
-}
-function noisePanel(n){
- n=n||{};
- const source=noiseSourceOf(n),level=n.active?n.level:40,bed=n.bed||'none',tempo=Number(n.tempo??60),fade=Number(n.fade_seconds??0);
- return panel('Sleep sounds',
-  `<p class="muted">Settling sounds played through the speaker. This is a comfort sound, not a medical device.</p>`+
-  `<label class="field"><span>Sound</span><select id="noise-colour">${NOISE_SOURCES.map(([v,l])=>opt(v,l,source)).join('')}</select></label>`+
-  `<div id="noise-heartbeat-options"${source==='heartbeat'?'':' hidden'}>`+
-  `<label class="field"><span>Heart rate (beats per minute, 40&ndash;100)</span><input id="noise-tempo" type="number" min="40" max="100" value="${tempo}"></label>`+
-  `<p class="muted">A resting adult heart beats about 60&ndash;80 times a minute. Slower rates are more restful.</p>`+
-  `<label class="field"><span>Background whoosh</span><select id="noise-bed">${NOISE_BEDS.map(([v,l])=>opt(v,l,bed)).join('')}</select></label>`+
-  `<p class="muted">Adds a quiet rushing sound under the heartbeat that swells with every beat, like the sound heard in the womb.</p>`+
-  `</div>`+
-  range('Sound level',level,'noise-level')+
-  `<p class="muted">How loud the sleep sound is within the speaker&rsquo;s current volume. Your master volume is not changed.</p>`+
-  `<label class="field"><span>Sleep timer</span><select id="noise-minutes">${NOISE_TIMERS.map(([v,l])=>opt(v,l,30)).join('')}</select></label>`+
-  `<label class="field"><span>Fade out over the last (seconds)</span><input id="noise-fade" type="number" min="0" max="600" value="${fade}"></label>`+
-  `<dl class="facts"><dt>Status</dt><dd class="${n.active?'connected':''}">${esc(noiseRemainingText(n))}</dd></dl>`+
-  `<div class="button-row">${action(n.active?'Restart':'Start','noise-start','primary-btn')}${action('Stop','noise-stop')}</div>`,'nursery-sounds');
-}
-/* The Nursery page may be streaming the monitor, so a sleep-sound start or
-   stop refreshes this panel alone; a full render() would drop the listening
-   controls while the stream played on. */
-async function refreshNoisePanel(){
- const generation=state.renderGeneration;let a;
- try{a=await api('/audio')}catch(e){toast(e.message,true);return}
- const box=$('.nursery-sounds');if(generation!==state.renderGeneration||!box)return;
- box.outerHTML=noisePanel(a.noise||{});bindNoise(a.noise||{});
-}
-async function noiseRequest(path,opt,message){
- if(state.busy)return;setBusy(true);
- try{await api(path,opt);toast(message)}catch(e){toast(e.message,true)}
- finally{setBusy(false)}
- await refreshNoisePanel();
-}
-function bindNoise(n){
- const colour=$('#noise-colour'),extra=$('#noise-heartbeat-options');
- if(colour&&extra)colour.onchange=()=>{extra.hidden=colour.value!=='heartbeat'};
- const level=$('#noise-level');if(level)level.oninput=()=>level.parentElement.querySelector('output').textContent=level.value+'%';
- const stop=$('#noise-stop');if(stop){stop.disabled=!n.active;stop.onclick=()=>noiseRequest('/audio/noise',{method:'DELETE'},'Sleep sounds stopped')}
- const start=$('#noise-start');if(start)start.onclick=()=>{
-  const source=$('#noise-colour').value,heart=source==='heartbeat',minutes=Number($('#noise-minutes').value),tempo=Number($('#noise-tempo').value),fade=Number($('#noise-fade').value);
-  if(heart&&(!Number.isFinite(tempo)||tempo<40||tempo>100)){toast('Heart rate must be between 40 and 100 beats per minute',true);return}
-  if(!Number.isFinite(fade)||fade<0||fade>600){toast('Fade must be between 0 and 600 seconds',true);return}
-  if(minutes>0&&fade>minutes*60){toast('The fade cannot be longer than the sleep timer',true);return}
-  const body={colour:source,source,bed:heart?$('#noise-bed').value:'none',level:Math.max(1,+$('#noise-level').value),minutes,fade_seconds:fade};
-  if(heart)body.tempo=tempo;
-  return noiseRequest('/audio/noise',{method:'POST',body:JSON.stringify(body)},'Sleep sounds playing');
- };
-}
-/* Network recovery access point (issue #96). Automatic fallback is opt-in and
-   off by default. The recovery password is only ever rendered after the owner
+/* Network recovery access point (issue #96). Automatic fallback is on by default
+   for a device with saved Wi-Fi (the owner can turn it off). The recovery password is only ever rendered after the owner
    explicitly asks for it, and is never written to localStorage, sessionStorage
    or the log. */
 const RECOVERY_PHASES={client:'Client Wi-Fi',armed:'Armed — waiting for Wi-Fi to fail',starting:'Starting recovery access point', 'recovery-ap':'Recovery access point is active',handover:'Handover — rejoining your Wi-Fi',unavailable:'Recovery unavailable',stopping:'Stopping recovery access point',stopped:'Recovery access point stopped'};
@@ -2475,10 +1763,10 @@ function recoveryPanel(n){
  const timeout=Math.min(600,Math.max(30,Math.round(Number(r.auto_timeout_ms||120000)/1000)));
  return panel('Recovery access point',
   `<div class="status-line" data-recovery-mode="${esc(mode)}"><span class="status-dot ${active?'ok':'warn'}"></span><div><strong>${esc(phase)}</strong><small>${esc(reason||r.trigger||'—')}${esc(autoInfo)}</small></div></div>`+
-  `<dl class="facts"><dt>Recovery SSID</dt><dd>${esc(r.ssid||'—')}</dd><dt>Automatic fallback</dt><dd>${r.auto_enabled?'On (opt-in)':'Off'}</dd><dt>Recovery enabled</dt><dd class="${r.enabled?'connected':''}">${r.enabled?'Yes':'No'}</dd></dl>`+
-  `<p class="muted">If LibreEcho cannot reach Wi-Fi, a recovery access point lets you reconnect from a phone and set the network up again. Automatic fallback is opt-in and off by default. While the recovery access point is up your phone leaves your home Wi-Fi and joins the recovery network; when LibreEcho tries to switch to your Wi-Fi your phone briefly disconnects — if the handover fails, reconnect to the same recovery network and try again.</p>`+
+  `<dl class="facts"><dt>Recovery SSID</dt><dd>${esc(r.ssid||'—')}</dd><dt>Automatic fallback</dt><dd>${r.auto_enabled?'On':'Off'}</dd><dt>Recovery enabled</dt><dd class="${r.enabled?'connected':''}">${r.enabled?'Yes':'No'}</dd></dl>`+
+  `<p class="muted">If LibreEcho cannot reach Wi-Fi, a recovery access point lets you reconnect from a phone and set the network up again. With automatic fallback on, it opens by itself when saved Wi-Fi has not connected for the timeout below, and goes back to trying your Wi-Fi every 5 minutes while nobody is joined, so a router that was only restarting is rejoined on its own. While the recovery access point is up your phone leaves your home Wi-Fi and joins the recovery network; when LibreEcho tries to switch to your Wi-Fi your phone briefly disconnects — if the handover fails, reconnect to the same recovery network and try again.</p>`+
   toggle('Allow recovery access point',!!r.enabled,'recovery-enabled')+
-  toggle('Arm automatic fallback when Wi-Fi fails (opt-in)',!!r.auto_enabled,'recovery-auto')+
+  toggle('Open the recovery access point when Wi-Fi fails',!!r.auto_enabled,'recovery-auto')+
   `<label class="field"><span>Automatic fallback timeout (seconds)</span><input id="recovery-timeout" type="number" min="30" max="600" value="${timeout}"></label>`+
   `<div class="button-row">${saveButton('save-recovery')}${action('Prepare recovery password','recovery-prepare')}${action('Stop recovery access point','recovery-stop','danger-btn')}</div>`+
   `<div id="recovery-secret" hidden></div>`+
@@ -2504,83 +1792,6 @@ function bindRecovery(){
  };
  const stop=$('#recovery-stop');
  if(stop)stop.onclick=()=>post('/network/recovery/stop',{},'Recovery access point stopped');
-}
-/* Recent voice: a short, private, newest-first ring kept on the device. The
-   transcript and reply are fetched only when a turn is opened, and every
-   collection/detail/clear request is generation-scoped so a late response can
-   never overwrite a newer page or a cleared list. */
-const VOICE_HISTORY_MAX=10;
-let voiceHistorySeq=0;
-/* The canonical ring (voice_history.c) serializes each turn's moment as an ISO
-   8601 `timestamp` with a numeric offset, e.g. "2026-09-30T21:00:12+00:00";
-   the pre-0.14 latency alias used `at_ms` (epoch milliseconds) and the local
-   Simulation cache uses `at`. Resolve all three to epoch milliseconds, and
-   return NaN for a missing or unparseable value so callers can fall back
-   instead of printing "Invalid Date" or NaN. */
-function voiceTurnStamp(t){
- if(!t)return NaN;
- let raw=t.timestamp;
- if(raw==null||raw==='')raw=t.at_ms!=null?t.at_ms:t.at;
- if(raw==null||raw==='')return NaN;
- if(typeof raw==='number')return Number.isFinite(raw)?raw:NaN;
- const text=String(raw).trim();
- if(/^-?\d+(\.\d+)?$/.test(text)){const n=Number(text);return Number.isFinite(n)?n:NaN}   /* legacy numeric or numeric string */
- const parsed=Date.parse(text);   /* canonical ISO 8601 timestamp */
- return Number.isFinite(parsed)?parsed:NaN;
-}
-function voiceTurnTime(t){const v=voiceTurnStamp(t);return Number.isFinite(v)&&v>0?new Date(v).toLocaleTimeString():'—'}
-function voiceTurnPreview(t){return String(t.preview||t.transcript_preview||'').slice(0,80)}
-function voiceTurnStatus(t){return String(t.status||'complete')}
-/* Only the canonical terminal success status reads as success; every other
-   status (stt_failed, assistant_failed, tts_failed, timed_out) is a failure and
-   a cancelled turn is neutral -- an unrecognised status must never be styled
-   green just because it does not match a failure regex. */
-function voiceTurnStatusClass(status){return status==='completed'?'ok':(status==='cancelled'?'neutral':'error')}
-function voiceHistoryRows(turns){
- const list=Array.isArray(turns)?turns.slice():[];
- list.sort((a,b)=>{const av=voiceTurnStamp(a),bv=voiceTurnStamp(b);return (Number.isFinite(bv)?bv:0)-(Number.isFinite(av)?av:0)});
- return list.slice(0,VOICE_HISTORY_MAX);
-}
-function voiceHistoryPanel(){
- return panel('Recent voice',
-  `<p class="muted">Newest first. This is a short, private ring of the last ${VOICE_HISTORY_MAX} voice turns kept on the device; the transcript and reply are fetched only when you open a turn.</p>`+
-  `<div class="button-row">${action('Refresh','voice-refresh')}${action('Clear','voice-clear','danger-btn')}</div>`+
-  `<div id="voice-history" class="voice-history" role="list"><p class="muted">Loading recent voice turns…</p></div>`,'voice-history-panel');
-}
-async function voiceHistoryLoad(){
- const generation=++voiceHistorySeq,renderGen=state.renderGeneration;
- let h;
- try{h=await api('/assistant/history')}
- catch(e){if(generation!==voiceHistorySeq||state.renderGeneration!==renderGen)return;const b=$('#voice-history');if(b)b.innerHTML=`<p class="error-text">${esc(e.message)}</p>`;return}
- if(generation!==voiceHistorySeq||state.renderGeneration!==renderGen)return;
- const b=$('#voice-history');if(!b)return;
- const turns=voiceHistoryRows(h&&h.turns);
- b.innerHTML=turns.length?turns.map(t=>{const id=esc(t.id);return `<div class="voice-turn" role="listitem" data-id="${id}"><div class="voice-turn-head"><time>${esc(voiceTurnTime(t))}</time><span class="status ${voiceTurnStatusClass(voiceTurnStatus(t))}">${esc(voiceTurnStatus(t))}</span><button class="secondary-btn voice-detail" data-id="${id}">Details</button></div><p class="voice-preview">${esc(voiceTurnPreview(t))||'<span class="muted">No transcript</span>'}</p><div class="voice-detail-body" hidden></div></div>`}).join(''):'<p class="muted">No voice turns recorded yet.</p>';
- $$('.voice-detail',b).forEach(btn=>btn.onclick=()=>voiceHistoryDetail(btn.dataset.id,btn));
-}
-async function voiceHistoryDetail(id,btn){
- const box=btn&&btn.closest?btn.closest('.voice-turn'):null,body=box&&box.querySelector?box.querySelector('.voice-detail-body'):null;
- if(!body)return;
- const generation=voiceHistorySeq,renderGen=state.renderGeneration;
- body.hidden=false;body.innerHTML='<p class="muted">Loading…</p>';
- let d;
- try{d=await api('/assistant/history/'+encodeURIComponent(id))}
- catch(e){if(generation===voiceHistorySeq&&state.renderGeneration===renderGen&&body.isConnected!==false)body.innerHTML=`<p class="error-text">${esc(e.message)}</p>`;return}
- if(generation!==voiceHistorySeq||state.renderGeneration!==renderGen||body.isConnected===false)return;
- body.innerHTML=`<dl class="facts"><dt>Transcript</dt><dd>${esc(d.transcript||'—')}</dd><dt>Response</dt><dd>${esc(d.response||'—')}</dd><dt>Status</dt><dd>${esc(d.status||'complete')}</dd></dl>`;
-}
-async function voiceHistoryClear(){
- const renderGen=state.renderGeneration;voiceHistorySeq++;   /* invalidate in-flight loads and details */
- try{await api('/assistant/history',{method:'DELETE'})}
- catch(e){toast(e.message,true);return}
- if(state.renderGeneration!==renderGen)return;
- const b=$('#voice-history');if(b)b.innerHTML='<p class="muted">No voice turns recorded yet.</p>';
- toast('Recent voice cleared');
-}
-function bindVoiceHistory(){
- const refresh=$('#voice-refresh');if(refresh)refresh.onclick=()=>voiceHistoryLoad();
- const clear=$('#voice-clear');if(clear)clear.onclick=()=>voiceHistoryClear();
- voiceHistoryLoad();
 }
 if(location.hash.length>1){const legacy=decodeURIComponent(location.hash.slice(1));if(items.some(([n])=>pageSlug(n)===legacy)||pageAliases[legacy])history.replaceState(null,'','/'+legacy);}
 api('/config').then(async c=>{state.csrf=c.csrf_token;await ensureAuth(c);return Promise.all([api('/status'),api('/device'),api('/system/update').catch(()=>({supported:false,check_status:'not-checked'})),api('/system/features').catch(()=>({simulation:false}))])}).then(async([s,d,ota,features])=>{applyFeatures(features);updateVersionDisplay(d,ota);setDeviceName(d);/* The widget is shell state, so a deep link gets it from this response rather than from a second request or from a later visit to Overview. */renderSidebarStatus(s);await showPage(pageFromLocation(),false);document.body.classList.remove('auth-pending')}).catch(error=>{if(state.authMode==='users'||state.authMode==='bearer-token')redirectToLogin();else{markStartupUnavailable();document.body.classList.remove('auth-pending');errorView(error)}});

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A subscriber that hangs up must give its waked slot back.
 
-waked keeps four wake-event slots and two audio slots. A slot used to be freed
+waked keeps six wake-event slots and three audio slots. A slot used to be freed
 only when a send to it failed, and sends happen only on a wake event (or, for
 audio, while frames flow). A client that subscribed and then went away while
 the room was quiet kept its slot indefinitely; on hardware a duplicate agentd
@@ -113,20 +113,20 @@ class SubscriberSlots(unittest.TestCase):
         time.sleep(1.5)
 
     def test_closed_event_subscribers_release_their_slots(self):
-        self._fill_and_abandon('subscribe', 4)
+        self._fill_and_abandon('subscribe', 6)
         s, reply = call(self.sock, 'subscribe')
         s.close()
         self.assertTrue(reply['ok'], 'a slot freed by a hung-up subscriber was not reused: %r' % reply)
 
     def test_closed_audio_subscribers_release_their_slots(self):
-        self._fill_and_abandon('stream_audio', 2)
+        self._fill_and_abandon('stream_audio', 3)
         s, reply = call(self.sock, 'stream_audio')
         s.close()
         self.assertTrue(reply['ok'], 'an audio slot freed by a hung-up subscriber was not reused: %r' % reply)
 
     def test_live_subscribers_still_hold_the_limit(self):
         held = []
-        for _ in range(4):
+        for _ in range(6):
             s, reply = call(self.sock, 'subscribe')
             self.assertTrue(reply['ok'], reply)
             held.append(s)

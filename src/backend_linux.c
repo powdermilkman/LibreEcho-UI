@@ -34,6 +34,7 @@
 #include <limits.h>
 #include <time.h>
 #include <sys/utsname.h>
+#include "dnd.h"
 
 struct linux_state {
     char config[384];
@@ -1315,6 +1316,26 @@ static void read_owner_eq(const char *response, struct le_audio_state *o)
     snprintf(o->eq_preset, sizeof(o->eq_preset), "%s", canonical);
 }
 
+/* The room equaliser from audiod's status; an older audiod reports none,
+ * and anything that does not parse exactly reads as off with no filters. */
+static void read_room_eq(const char *response, struct le_audio_state *o)
+{
+    char list[LE_ROOM_LIST_MAX];
+    struct le_room_eq r;
+    int v;
+
+    memset(&o->room, 0, sizeof(o->room));
+    o->room_sweep_playing = json_get_bool(response, "room_sweep_playing", &v) > 0 && v;
+    memset(&r, 0, sizeof(r));
+    if (json_get_bool(response, "room_eq_enabled", &v) < 1)
+        return;
+    r.enabled = v ? 1 : 0;
+    if (json_get_string(response, "room_eq", list, sizeof(list)) < 1 ||
+        le_room_parse_list(list, strlen(list), &r) < 0)
+        return;
+    o->room = r;
+}
+
 static int audio(struct le_backend *b, struct le_audio_state *o)
 {
     char response[LE_ADAPTER_MSG_MAX];
@@ -1337,28 +1358,23 @@ static int audio(struct le_backend *b, struct le_audio_state *o)
         json_get_int(response, "reply_volume", &v) > 0 && v >= 0 && v <= 100) {
         o->reply_volume = v; o->reply_volume_custom = 1;
     }
+    /* Older audiod builds have no duck level; the engine's default applies. */
+    o->duck_percent = 25; o->duck_percent_custom = 0;
+    if (json_get_bool(response, "duck_percent_custom", &v) > 0 && v &&
+        json_get_int(response, "duck_percent", &v) > 0 && v >= 0 && v <= 100) {
+        o->duck_percent = v; o->duck_percent_custom = 1;
+    } else if (json_get_int(response, "duck_percent", &v) > 0 &&
+               v >= 0 && v <= 100) {
+        o->duck_percent = v;
+    }
     read_owner_eq(response, o);
+    read_room_eq(response, o);
     if (json_get_bool(response, "volume_leveling", &v) > 0) o->volume_leveling = v;
     else if (json_get_bool(response, "microphone_muted", &v) > 0) { o->muted = v; found = 1; }
     read_microphone_mix(o);
     if (json_get_bool(response, "startup_sound", &v) > 0) { o->startup_sound = v; found = 1; }
     if (json_get_bool(response, "amplifier_on", &v) > 0) { o->amplifier_on = v; found = 1; }
     if (json_get_bool(response, "output_available", &v) > 0) { o->output_available = v; found = 1; }
-    strcpy(o->noise_colour, "white");
-    o->noise_remaining_seconds = -1;
-    if (json_get_bool(response, "noise_active", &v) > 0) { o->noise_active = v; found = 1; }
-    if (json_get_int(response, "noise_level", &v) > 0) o->noise_level = v;
-    if (json_get_int(response, "noise_remaining_seconds", &v) > 0) o->noise_remaining_seconds = v;
-    (void)json_get_string(response, "noise_colour", o->noise_colour, sizeof(o->noise_colour));
-    if (json_get_string(response, "noise_source", o->noise_source,
-                        sizeof(o->noise_source)) < 1)
-        copy_string(o->noise_source, sizeof(o->noise_source),
-                    o->noise_colour[0] ? o->noise_colour : "white");
-    if (json_get_string(response, "noise_bed", o->noise_bed,
-                        sizeof(o->noise_bed)) < 1)
-        strcpy(o->noise_bed, "none");
-    (void)json_get_int(response, "noise_tempo", &o->noise_tempo);
-    (void)json_get_int(response, "noise_fade_seconds", &o->noise_fade_seconds);
     {
         const char *path = getenv("LE_TTS_VOICE_FILE");
         FILE *voice_file;
@@ -1430,6 +1446,16 @@ static int reply_volume(struct le_backend *b, int custom, int value)
     if (custom) snprintf(args, sizeof(args), "{\"volume\":%d}", value);
     else snprintf(args, sizeof(args), "{\"custom\":false}");
     return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "set_reply_volume", args);
+}
+
+static int duck_percent(struct le_backend *b, int custom, int value)
+{
+    char args[32];
+    (void)b;
+    if (custom && (value < 0 || value > 100)) return LE_INVALID;
+    if (custom) snprintf(args, sizeof(args), "{\"percent\":%d}", value);
+    else snprintf(args, sizeof(args), "{\"custom\":false}");
+    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "set_duck_percent", args);
 }
 
 /* The live mixing mode is micd's; an unreachable micd reports the default. */
@@ -1628,6 +1654,15 @@ static int led(struct le_backend *b, struct le_led_state *o)
     if (json_get_bool(response, "visualizer_enabled",
                       &o->visualizer_enabled) <= 0)
         o->visualizer_enabled = 1;
+    /* On by default, like the visualizer: an ledd that omits it has it on. */
+    if (json_get_bool(response, "speech_reactive", &o->speech_reactive) <= 0)
+        o->speech_reactive = 1;
+    if (json_get_string(response, "speech_style", o->speech_style,
+                        sizeof(o->speech_style)) <= 0 ||
+        (strcmp(o->speech_style, "bloom") && strcmp(o->speech_style, "drift")))
+        snprintf(o->speech_style, sizeof(o->speech_style), "glow");
+    if (json_get_bool(response, "ring_aim", &o->ring_aim) <= 0)
+        o->ring_aim = 1;
     (void)json_get_string(response, "pattern", o->pattern, sizeof(o->pattern));
     (void)json_get_string(response, "visualizer_owner",
                           o->visualizer_owner, sizeof(o->visualizer_owner));
@@ -1949,6 +1984,8 @@ static int wake(struct le_backend *b, struct le_wake_word_state *o)
     if (json_get_string(response, "wake_word", o->wake_word, sizeof(o->wake_word)) > 0) found = 1;
     if (json_get_string(response, "model_status", o->model_status, sizeof(o->model_status)) > 0) found = 1;
     if (json_get_int(response, "sensitivity", &v) > 0) { o->sensitivity = v; found = 1; }
+    o->stop_sensitivity = 50;
+    if (json_get_int(response, "stop_sensitivity", &v) > 0 && v >= 0 && v <= 100) o->stop_sensitivity = v;
     if (json_get_int(response, "cooldown_ms", &v) > 0) o->cooldown_ms = v;
     if (json_get_int(response, "detected_count", &v) > 0) o->detected_count = v;
     if (json_get_int(response, "cpu_cost", &v) > 0) o->cpu_cost = v;
@@ -2061,29 +2098,6 @@ static int radio_playing(struct le_backend *b, struct le_radio_status *o)
     return LE_OK;
 }
 
-static int noise_start(struct le_backend *b, const char *colour, int level,
-                       int minutes)
-{
-    char args[128];
-
-    (void)b;
-    if (!colour || (strcmp(colour, "white") && strcmp(colour, "pink") &&
-                    strcmp(colour, "brown")))
-        return LE_INVALID;
-    if (level < 1 || level > 100 || minutes < 0 || minutes > 600)
-        return LE_INVALID;
-    snprintf(args, sizeof(args),
-             "{\"colour\":\"%s\",\"level\":%d,\"minutes\":%d}",
-             colour, level, minutes);
-    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "noise_start", args);
-}
-
-static int noise_stop(struct le_backend *b)
-{
-    (void)b;
-    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "noise_stop", NULL);
-}
-
 static int sensitivity(struct le_backend *b, int value)
 {
     char args[64];
@@ -2091,6 +2105,16 @@ static int sensitivity(struct le_backend *b, int value)
     if (value < 0 || value > 100) return LE_INVALID;
     snprintf(args, sizeof(args), "{\"sensitivity\":%d}", value);
     return adapter_json_command(LE_ADAPTER_WAKEWORD_SOCK, "set_sensitivity", args);
+}
+
+/* Threshold tuner commands, forwarded to waked. Only these three. */
+static int tuner_command(struct le_backend *b, const char *command, const char *args)
+{
+    (void)b;
+    if (strcmp(command, "tuner_watch") && strcmp(command, "tuner_forget") &&
+        strcmp(command, "set_stop_sensitivity"))
+        return LE_INVALID;
+    return adapter_json_command(LE_ADAPTER_WAKEWORD_SOCK, command, args);
 }
 
 static int wake_test(struct le_backend *b)
@@ -2847,56 +2871,6 @@ static int airplay(struct le_backend *b, struct le_airplay_state *o)
     return LE_OK;
 }
 
-/*
- * Spotify Connect, served by a librespot-based daemon on the media bus.
- *
- * "installed" is answered by whether the daemon binary is in the image, not by
- * whether it is running: the device can legitimately have the feature switched
- * off, and a UI that cannot tell those apart offers a toggle that does nothing.
- * A device without the payload reports installed=0 and the page says so.
- */
-#define LE_SPOTIFY_DAEMON "/usr/local/sbin/libreecho-spotifyd"
-
-static int spotify(struct le_backend *b, struct le_spotify_state *o)
-{
-    char document[512];
-
-    (void)b;
-    memset(o, 0, sizeof(*o));
-    copy_string(o->status, sizeof(o->status), "unavailable");
-    copy_string(o->device_name, sizeof(o->device_name), "LibreEcho");
-    o->installed = access(LE_SPOTIFY_DAEMON, X_OK) == 0;
-    if (!o->installed)
-        return LE_OK;
-    copy_string(o->status, sizeof(o->status), "stopped");
-    if (adapter_command(LE_ADAPTER_SPOTIFY_SOCK, "status", NULL,
-                        document, sizeof(document)) == LE_OK) {
-        int value = 0;
-        if (json_get_bool(document, "enabled", &value) > 0)
-            o->enabled = value ? 1 : 0;
-        if (json_get_bool(document, "playing", &value) > 0)
-            o->playing = value ? 1 : 0;
-        (void)json_get_string(document, "device_name", o->device_name,
-                              sizeof(o->device_name));
-        copy_string(o->status, sizeof(o->status),
-                    o->playing ? "playing" : (o->enabled ? "ready" : "stopped"));
-    }
-    return LE_OK;
-}
-
-static int spotify_set(struct le_backend *b, int enabled)
-{
-    char args[32];
-
-    (void)b;
-    if (enabled != 0 && enabled != 1)
-        return LE_INVALID;
-    if (access(LE_SPOTIFY_DAEMON, X_OK) != 0)
-        return LE_NOT_SUPPORTED;
-    snprintf(args, sizeof(args), "{\"enabled\":%s}", enabled ? "true" : "false");
-    return adapter_json_command(LE_ADAPTER_SPOTIFY_SOCK, "set_enabled", args);
-}
-
 static int airplay_set(struct le_backend *b, int enabled)
 {
     char args[32];
@@ -3171,8 +3145,7 @@ static int linux_reboot_bootloader(struct le_backend *b)
  *    restarted with the rest when the reset refuses.
  *  - the daemons that own a reset-scoped file: btd
  *    (config/bluetooth.devices, config/bluetooth.keys), ledd
- *    (config/led-state.json), timerd (config/timers), agentd
- *    (config/agent.json, secrets/openai-codex.json) and waked
+ *    (config/led-state.json), timerd (config/timers) and waked
  *    (config/wake-dump-seconds and the capture audio it writes to
  *    config/wake-dump.raw).
  *  - networkd, the only component that can ask wpa_supplicant to SAVE_CONFIG,
@@ -3198,8 +3171,8 @@ static int linux_reboot_bootloader(struct le_backend *b)
  * reset stops the consumer before the producer and brings the pair back as a
  * unit, micd first -- the order the supervisor uses for the same two.
  *
- * timed, buttond, logd and the remaining voice, AirPlay and mDNS daemons (sttd,
- * ttsd, wyomingd, airplayd, mdnsd) are deliberately absent: they read the
+ * timed, buttond, logd and the remaining voice, AirPlay and mDNS daemons (ttsd,
+ * airplayd, mdnsd) are deliberately absent: they read the
  * persistent configuration or write only to /run, so none of them can recreate
  * reset-scoped state between the clear and the reboot.
  */
@@ -3209,7 +3182,6 @@ static const char *const factory_reset_services[] = {
     "/etc/init.d/libreecho-ledd.init",
     "/etc/init.d/libreecho-networkd.init",
     "/etc/init.d/libreecho-timerd.init",
-    "/etc/init.d/libreecho-agentd.init",
     "/etc/init.d/libreecho-waked.init",
     "/etc/init.d/libreecho-micd.init"
 };
@@ -3378,7 +3350,7 @@ static void destroy(struct le_backend *b)
 }
 
 /*
- * Extended noise. Only the fields the caller actually supplied are put on the
+ * Sleep light. Only the fields the caller actually supplied are put on the
  * wire: a negative number or an empty string means "not supplied", so the
  * daemon keeps its current value instead of being forced to a default. The
  * same discipline applies to sleep_light below.
@@ -3397,31 +3369,36 @@ static void destroy(struct le_backend *b)
         used += (size_t)n;                                                     \
     } while (0)
 
-static int noise_start_ex(struct le_backend *b, const struct le_noise_request *r)
+static int led_speech_reactive(struct le_backend *b, int enabled)
 {
-    char args[320];
-    size_t used = 0;
-    int first = 1, n;
+    (void)b;
+    if (enabled != 0 && enabled != 1)
+        return LE_INVALID;
+    return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_speech_reactive",
+                                enabled ? "{\"enabled\":true}"
+                                        : "{\"enabled\":false}");
+}
+
+static int led_speech_style(struct le_backend *b, const char *style)
+{
+    char args[48];
 
     (void)b;
-    if (!r)
+    if (!style || (strcmp(style, "glow") && strcmp(style, "bloom") &&
+                   strcmp(style, "drift")))
         return LE_INVALID;
-    args[used++] = '{';
-    if (r->source[0])
-        LE_JSON_FIELD("\"source\":\"%s\"", r->source);
-    if (r->bed[0])
-        LE_JSON_FIELD("\"bed\":\"%s\"", r->bed);
-    if (r->level >= 0)
-        LE_JSON_FIELD("\"level\":%d", r->level);
-    if (r->minutes >= 0)
-        LE_JSON_FIELD("\"minutes\":%d", r->minutes);
-    if (r->tempo >= 0)
-        LE_JSON_FIELD("\"tempo\":%d", r->tempo);
-    if (r->fade_seconds >= 0)
-        LE_JSON_FIELD("\"fade_seconds\":%d", r->fade_seconds);
-    args[used++] = '}';
-    args[used] = '\0';
-    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "noise_start", args);
+    snprintf(args, sizeof(args), "{\"style\":\"%s\"}", style);
+    return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_speech_style", args);
+}
+
+static int led_ring_aim(struct le_backend *b, int enabled)
+{
+    (void)b;
+    if (enabled != 0 && enabled != 1)
+        return LE_INVALID;
+    return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_ring_aim",
+                                enabled ? "{\"enabled\":true}"
+                                        : "{\"enabled\":false}");
 }
 
 static int led_idle_mode(struct le_backend *b, const char *mode, int auto_off)
@@ -3514,39 +3491,35 @@ static int recovery_stop(struct le_backend *b)
     return adapter_json_command(LE_ADAPTER_NETWORK_SOCK, "recovery_stop", NULL);
 }
 
-/*
- * Do not disturb. audiod owns the silence (chimes, press tones, samples and
- * wake chirps; alarms pass) and persists the switch; esphomed reads the same
- * flag for Home Assistant announcements. The ring shows the saved
- * do-not-disturb theme as a steady pattern owned by "dnd", so the saved ring
- * colour is never overwritten and the pattern clears when the switch is off.
- */
+/* Do not disturb (src/dnd.h): dnd.json is the state every daemon reads.
+ * ledd is told at once so the ring changes now rather than at its next
+ * poll; audiod and esphomed re-read the file when they next need it. */
+static int dnd_get(struct le_backend *b, struct le_dnd *d, int *active)
+{
+    (void)b;
+    (void)le_dnd_load(NULL, d);
+    *active = le_dnd_active(d, time(NULL));
+    return LE_OK;
+}
+
+static int dnd_put(struct le_backend *b, const struct le_dnd *d)
+{
+    (void)b;
+    if (le_dnd_save(NULL, d) != 0)
+        return LE_IO;
+    (void)adapter_json_command(LE_ADAPTER_LED_SOCK, "dnd_changed", "{}");
+    return LE_OK;
+}
+
+/* The plain switch (config import): on or off now, holding until the next
+ * schedule boundary when a schedule is set. */
 static int do_not_disturb(struct le_backend *b, int enabled)
 {
-    char args[256];
-    struct le_led_state led_state;
-    int rc;
+    struct le_dnd d;
 
-    snprintf(args, sizeof(args), "{\"enabled\":%s}", enabled ? "true" : "false");
-    rc = adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "set_do_not_disturb", args);
-    if (rc != LE_OK)
-        return rc;
-    if (!enabled) {
-        (void)adapter_json_command(LE_ADAPTER_LED_SOCK, "pattern",
-                                   "{\"name\":\"stop\",\"owner\":\"dnd\"}");
-        return LE_OK;
-    }
-    /* The sound is already silenced; a missing ring is reported by the log
-     * of ledd, not as a failed switch. */
-    if (led(b, &led_state) != LE_OK)
-        return LE_OK;
-    snprintf(args, sizeof(args),
-             "{\"name\":\"solid\",\"r\":%u,\"g\":%u,\"b\":%u,"
-             "\"brightness\":%d,\"repeats\":0,\"owner\":\"dnd\"}",
-             led_state.dnd.r, led_state.dnd.g, led_state.dnd.b,
-             led_state.dnd.brightness);
-    (void)adapter_json_command(LE_ADAPTER_LED_SOCK, "pattern", args);
-    return LE_OK;
+    (void)le_dnd_load(NULL, &d);
+    le_dnd_set(&d, enabled, time(NULL));
+    return dnd_put(b, &d);
 }
 
 /* Owner equaliser and speaker boost: audiod persists them and publishes the
@@ -3557,6 +3530,33 @@ static int owner_eq(struct le_backend *b, const char *preset, const int *halves)
     (void)b;
     if (le_eq_json(args, sizeof(args), preset, halves) < 0) return LE_INVALID;
     return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "set_tone", args);
+}
+
+/* Room equaliser: audiod persists it and publishes the engine's room.conf. */
+static int room_eq(struct le_backend *b, const struct le_room_eq *r)
+{
+    char list[LE_ROOM_LIST_MAX], args[LE_ROOM_LIST_MAX + 48];
+    (void)b;
+    if (le_room_list(list, sizeof(list), r) < 0) return LE_INVALID;
+    snprintf(args, sizeof(args), "{\"enabled\":%s,\"filters\":\"%s\"}", r->enabled ? "true" : "false", list);
+    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "set_room_eq", args);
+}
+
+static int room_sweep(struct le_backend *b, int repeats)
+{
+    char args[32];
+    (void)b;
+    if (!repeats) return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "room_sweep_stop", NULL);
+    snprintf(args, sizeof(args), "{\"repeats\":%d}", repeats);
+    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "room_sweep", args);
+}
+
+static int room_ident(struct le_backend *b, int slot, int slots)
+{
+    char args[48];
+    (void)b;
+    snprintf(args, sizeof(args), "{\"slot\":%d,\"slots\":%d}", slot, slots);
+    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "room_ident", args);
 }
 
 static int speaker_boost(struct le_backend *b, int db)
@@ -3570,7 +3570,7 @@ static int speaker_boost(struct le_backend *b, int db)
 static const struct le_backend_ops ops = {
     destroy, status, device,
     audio, volume, gain, mute, tone, tts_voice, announce, stop_speech,
-    noise_start, noise_stop, simulate_audio, radio_play, radio_stop, radio_playing,
+    simulate_audio, radio_play, radio_stop, radio_playing,
     led, colour, brightness, visualizer_enabled, boot_led, led_profile, night,
     led_test,
     network, scan, connect_wifi, disconnect_wifi, hostname,
@@ -3580,11 +3580,11 @@ static const struct le_backend_ops ops = {
     bluetooth_discoverable, bluetooth_connectable, bluetooth_pairing_mode,
     airplay, airplay_set, playback,
     linux_reboot, linux_shutdown, factory_reset, tick, control,
-    spotify, spotify_set,
     light,
     sound_sample,
     timers, timer_add, timer_cancel, timer_dismiss, timer_add_alarm,
-    noise_start_ex, led_idle_mode, led_sleep,
+    led_idle_mode, led_sleep, led_speech_reactive,
+    led_speech_style, led_ring_aim,
     recovery_configure, recovery_prepare, recovery_stop,
     network_portal,
     linux_reboot_bootloader,
@@ -3596,7 +3596,11 @@ static const struct le_backend_ops ops = {
     timer_sunrise_get, timer_sunrise_set,
     sendspin_set_unpaired,
     do_not_disturb,
-    owner_eq, speaker_boost
+    owner_eq, speaker_boost,
+    duck_percent,
+    tuner_command,
+    room_eq, room_sweep, room_ident,
+    dnd_get, dnd_put
 };
 
 int le_linux_create(struct le_backend *b, const char *cfg)

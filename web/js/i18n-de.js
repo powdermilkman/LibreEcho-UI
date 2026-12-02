@@ -16,7 +16,6 @@ window.LeI18n.register('de', 'Deutsch', {
  'nav.Users': 'Benutzer',
  'nav.Audio': 'Audio',
  'nav.Timers': 'Timer',
- 'nav.Nursery': 'Babyphone',
  'nav.Wake Word': 'Wake Word',
  'nav.Simulation': 'Simulation',
  'nav.LED & Buttons': 'LED & Tasten',
@@ -32,7 +31,6 @@ window.LeI18n.register('de', 'Deutsch', {
  'desc.Device': 'Kennung, Hardware und Energieeinstellungen',
  'desc.Users': 'Lokale Konten und Zugriff verwalten',
  'desc.Audio': 'Wiedergabe, Mikrofon und Lautstärke',
- 'desc.Nursery': 'Den Raum mithören und Beruhigungsklänge abspielen',
  'desc.Wake Word': 'Lokale Wakeword-Erkennung einrichten',
  'desc.Simulation': 'Testsätze über den Mikrofonpfad sprechen',
  'desc.LED & Buttons': 'Lichtring und Bedienelemente anpassen',
@@ -63,5 +61,7 @@ window.LeI18n.register('de', 'Deutsch', {
  'audio.eq.help': 'Equalizer für Musik und andere Klänge aus dem Lautsprecher. Die Presets bewegen die Regler; das Bewegen eines Reglers wählt „Benutzerdefiniert“. Änderungen wirken sofort.',
  'audio.boost.title': 'Lautsprecher-Verstärkung',
  'audio.boost.off': 'Aus',
- 'audio.boost.note': 'Macht den Lautsprecher lauter. Laute Passagen werden zum Schutz des Lautsprechers begrenzt.'
+ 'audio.boost.note': 'Macht den Lautsprecher lauter. Laute Passagen werden zum Schutz des Lautsprechers begrenzt.',
+ 'audio.room.link': 'Raumanpassung',
+ 'audio.room.help': 'misst mit dem Mikrofon deines Handys, welche Basstöne dein Raum dröhnen lässt, und senkt genau diese ab.'
 });
