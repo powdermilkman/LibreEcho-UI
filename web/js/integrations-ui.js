@@ -26,6 +26,31 @@ function homeAssistantSetupLink(url) {
   const base=String(url||HOME_ASSISTANT_DEFAULT_URL).replace(/\/+$/,'');
   return /^https?:\/\/[^\s"'<>`]+$/.test(base)?base+'/config/integrations/dashboard/add?domain=esphome':'';
 }
+/*
+ * Optional features of the ESPHome satellite, off unless the owner switches them
+ * on. Each switch saves at once through PUT /home-assistant/options; the
+ * satellite reloads and Home Assistant reconnects.
+ */
+const HOME_ASSISTANT_OPTIONS=[
+  ['server_wake','Wake word in Home Assistant','Home Assistant listens for the wake word instead of this device. The microphone audio is streamed to Home Assistant all the time.'],
+  ['bluetooth_proxy','Bluetooth proxy (experimental)','Passes nearby Bluetooth Low Energy advertisements to Home Assistant.'],
+  ['speech_text_sensors','Transcript sensors','Adds Last transcript and Last reply sensors. What was said becomes visible in Home Assistant.'],
+  ['room_level_sensor','Room level sensor','Adds a sound level sensor in dBFS. No audio leaves the device for it.']
+];
+function homeAssistantOptionsPanel(options) {
+  if(!options||typeof options!=='object')return '';
+  return `<div class="ha-options" id="ha-options">
+    <h4>Optional features</h4>
+    <p class="muted">Home Assistant reconnects after a change.</p>
+    ${HOME_ASSISTANT_OPTIONS.map(([name,label,help])=>`${toggle(label,options[name]===true,'ha-option-'+name)}<p class="muted">${help}</p>`).join('')}
+  </div>`;
+}
+function bindHomeAssistantOptions() {
+  for(const [name,label] of HOME_ASSISTANT_OPTIONS) {
+    const input=$('#ha-option-'+name);
+    if(input)input.onchange=()=>mutate('/home-assistant/options',{[name]:input.checked===true},label+(input.checked?' turned on':' turned off'));
+  }
+}
 function homeAssistantSetupPanel(ha,connected) {
   ha=ha||{};const url=ha.url||HOME_ASSISTANT_DEFAULT_URL,key=ha.encryption_key||'';
   const link=homeAssistantSetupLink(url),host=location.hostname||'this device';
@@ -46,6 +71,7 @@ function homeAssistantSetupPanel(ha,connected) {
       ${link?`<a class="primary-btn" id="ha-open-link" href="${esc(link)}" target="_blank" rel="noopener noreferrer">Set up in Home Assistant</a>`:''}
       <button class="save-btn save-changes" id="save-ha-url" disabled>Save address</button>
     </div>
+    ${homeAssistantOptionsPanel(ha.options)}
   </div>`;
 }
 function bindHomeAssistantSetup() {
@@ -76,7 +102,7 @@ async function integrationsPage() {
   const [d,pipeline,homeAssistant]=await Promise.all([
     api('/integrations'),
     api('/voice-pipeline').catch(()=>({})),
-    api('/home-assistant').catch(()=>({}))
+    api('/home-assistant').then(async ha=>({...ha,options:await Promise.resolve(api('/home-assistant/options')).catch(()=>null)})).catch(()=>({}))
   ]);
   if(generation!==state.renderGeneration||page!==state.page)return;
   clearTimeout(state.timer);
@@ -118,7 +144,7 @@ async function integrationsPage() {
     </div>`;
   }
 
-  if(homeAssistantEnabled){bindHomeAssistantSetup();bindProvenanceCopy();}
+  if(homeAssistantEnabled){bindHomeAssistantSetup();bindHomeAssistantOptions();bindProvenanceCopy();}
   shown.forEach(x=>{
     const save=$('#save-int-'+x.id);
     if(!save)return;                       /* not installed: nothing rendered to bind */

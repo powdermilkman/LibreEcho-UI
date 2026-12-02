@@ -1675,12 +1675,27 @@ static int voice_sounds_items(const struct voice_sounds *stored,char *out,size_t
     if(v.whisper_volume_present){n=snprintf(out+used,size-used,",\n  \"voice_whisper_volume\": %d",v.whisper_volume);if(n<0||(size_t)n>=size-used)return -1;}
     return 0;
 }
+/* Owner options of the ESPHome satellite (docs/HOME_ASSISTANT_VOICE.md). Each is a top-level
+ * boolean "esphome_<name>" in the web configuration, off when absent. */
+#define LE_HA_OPTIONS 4
+static const char *const ha_option_names[LE_HA_OPTIONS]={"server_wake","bluetooth_proxy","speech_text_sensors","room_level_sensor"};
+struct ha_option_change{int set[LE_HA_OPTIONS],value[LE_HA_OPTIONS];};
+static const struct ha_option_change *ha_options_pending;
+static int *ha_option_slot(struct le_esphome_config *e,unsigned option,int **present)
+{
+    switch(option){
+    case 0:*present=&e->esphome_server_wake_present;return &e->esphome_server_wake;
+    case 1:*present=&e->esphome_bluetooth_proxy_present;return &e->esphome_bluetooth_proxy;
+    case 2:*present=&e->esphome_speech_text_sensors_present;return &e->esphome_speech_text_sensors;
+    default:*present=&e->esphome_room_level_sensor_present;return &e->esphome_room_level_sensor;
+    }
+}
 static int persist_configuration(struct api_context*c)
 {
     char config[8192];
     struct le_esphome_config esphome;
     struct voice_sounds voice_sounds;
-    char mode[48], esphome_wake[544];
+    char mode[48], esphome_wake[672];
     size_t length;
     int rc;
 
@@ -1697,11 +1712,13 @@ static int persist_configuration(struct api_context*c)
     esphome_wake[0]=0;
     if(esphome.esphome_active_wake_word_present)
         snprintf(esphome_wake,sizeof esphome_wake,",\n  \"esphome_active_wake_word\": \"%s\"",esphome.esphome_active_wake_word);
-    /* Owner option esphome_server_wake survives HA/web saves; the daemon reads it on start and reload. */
-    if(esphome.esphome_server_wake_present)
-        snprintf(esphome_wake+strlen(esphome_wake),sizeof esphome_wake-strlen(esphome_wake),",\n  \"esphome_server_wake\": %s",esphome.esphome_server_wake?"true":"false");
-    if(esphome.esphome_bluetooth_proxy_present)
-        snprintf(esphome_wake+strlen(esphome_wake),sizeof esphome_wake-strlen(esphome_wake),",\n  \"esphome_bluetooth_proxy\": %s",esphome.esphome_bluetooth_proxy?"true":"false");
+    /* Owner options survive HA/web saves; the daemon reads them on start and reload. A pending
+       PUT /api/v1/home-assistant/options replaces the stored values for this one save. */
+    {unsigned option;
+     for(option=0;option<LE_HA_OPTIONS;option++){int *present,*value=ha_option_slot(&esphome,option,&present);
+        if(ha_options_pending&&ha_options_pending->set[option]){*present=1;*value=ha_options_pending->value[option];}
+        if(*present)
+            snprintf(esphome_wake+strlen(esphome_wake),sizeof esphome_wake-strlen(esphome_wake),",\n  \"esphome_%s\": %s",ha_option_names[option],*value?"true":"false");}}
     voice_sounds_read(c->config_path,&voice_sounds);
     if(voice_sounds_items(&voice_sounds,esphome_wake,sizeof esphome_wake))
         return LE_IO;
@@ -3440,8 +3457,48 @@ static int handle_home_assistant(struct api_context *c,const struct api_request 
     volatile_zero(key,sizeof key);
     return 1;
 }
+/* Owner switches for the ESPHome satellite's optional features. A save writes only the
+ * named keys and asks a running satellite to reload; Home Assistant then reconnects. */
+static int esphomed_reload(void)
+{
+    const char *pidfile=esphomed_pidfile_path();int pid;
+    if(!le_esphome_health(pidfile,le_eh_setting("LIBREECHO_ESPHOME_STATUS_FILE","/run/libreecho/esphome-status.json"),
+        le_eh_setting("LIBREECHO_ESPHOMED_DAEMON","/usr/local/sbin/libreecho-esphomed"),le_eh_port(),"ready",1))return 0;
+    pid=le_eh_pid(pidfile);
+    return pid>1&&!kill(pid,SIGHUP);
+}
+static int handle_home_assistant_options(struct api_context *c,const struct api_request *q,struct api_response *r)
+{
+    struct le_esphome_config esphome;struct ha_option_change change;char body[256];size_t used=0;unsigned option;int rc,any=0,reloaded=0;
+    if(strcmp(q->path,"/api/v1/home-assistant/options"))return 0;
+    if(!strcmp(q->method,"PUT")){
+        memset(&change,0,sizeof change);
+        if(!q->body||!json_valid_object(q->body,q->body_len)){err(r,400,LE_INVALID,"Home Assistant options must be a JSON object");return 1;}
+        for(option=0;option<LE_HA_OPTIONS;option++){
+            rc=json_get_top_level_bool(q->body,q->body_len,ha_option_names[option],&change.value[option]);
+            if(rc<0){err(r,400,LE_INVALID,"Home Assistant options must be true or false");return 1;}
+            if(!rc)continue;
+            change.set[option]=1;any=1;
+        }
+        if(!any){err(r,400,LE_INVALID,"No Home Assistant option to change");return 1;}
+        ha_options_pending=&change;rc=persist_configuration(c);ha_options_pending=NULL;
+        if(rc){err(r,503,rc,"Home Assistant options could not be saved");return 1;}
+        reloaded=esphomed_reload();
+        api_log(c,"info","Home Assistant options updated");
+    }else if(strcmp(q->method,"GET")){method_not_allowed(r);return 1;}
+    if(config_esphome_read(c->config_path,&esphome)){volatile_zero(&esphome,sizeof esphome);err(r,503,LE_IO,"Home Assistant options are not available");return 1;}
+    body[0]=0;
+    for(option=0;option<LE_HA_OPTIONS;option++){int *present,*value=ha_option_slot(&esphome,option,&present);
+        int n=snprintf(body+used,sizeof body-used,"%s\"%s\":%s",option?",":"",ha_option_names[option],*value?"true":"false");
+        if(n<0||(size_t)n>=sizeof body-used){volatile_zero(&esphome,sizeof esphome);err(r,503,LE_IO,"Home Assistant options are not available");return 1;}
+        used+=(size_t)n;}
+    volatile_zero(&esphome,sizeof esphome);
+    out(r,200,"{\"ok\":true,\"data\":{%s,\"reloaded\":%s},\"error\":null}",body,reloaded?"true":"false");
+    return 1;
+}
 #define api_handle_inner(c,q,r) do { \
-    if (!handle_home_assistant((c),(q),(r)) && \
+    if (!handle_home_assistant_options((c),(q),(r)) && \
+        !handle_home_assistant((c),(q),(r)) && \
         !handle_voice_pipeline((c),(q),(r)) && \
         !handle_privacy((c),(q),(r))) { \
         api_handle_inner((c),(q),(r)); \

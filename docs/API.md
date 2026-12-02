@@ -1101,6 +1101,46 @@ bytes, no spaces, quotes or markup characters) are accepted; anything else
 returns HTTP 400 and leaves the saved address unchanged. Saving the address
 does not restart the voice pipeline.
 
+#### GET /api/v1/home-assistant/options
+
+The optional features of the ESPHome satellite, shown as switches in the web
+UI's Home Assistant panel:
+
+```json
+{
+  "server_wake": false,
+  "bluetooth_proxy": false,
+  "speech_text_sensors": false,
+  "room_level_sensor": false,
+  "reloaded": false
+}
+```
+
+Each is stored as a top-level boolean `esphome_<name>` in the web configuration
+and reads as `false` when absent. `server_wake` lets Home Assistant run wake
+word detection on a continuous microphone stream; `bluetooth_proxy`
+(experimental) forwards Bluetooth Low Energy advertisements;
+`speech_text_sensors` offers the **Last transcript** and **Last reply**
+sensors; `room_level_sensor` offers the **Room level** sensor. See
+`docs/HOME_ASSISTANT_VOICE.md`. `reloaded` is always `false` on a read.
+
+#### PUT /api/v1/home-assistant/options
+
+Switches one or more options. Requires `X-LibreEcho-CSRF`.
+
+```json
+{ "bluetooth_proxy": true }
+```
+
+Only the named options change; the others, and every other setting, are kept.
+A body with none of the four names, or with a value that is not `true` or
+`false`, returns HTTP 400 and saves nothing. The response has the same shape as
+the read. `reloaded` is `true` when a running `libreecho-esphomed` was asked to
+reload (SIGHUP, sent only to the process the pidfile and status file identify
+as the trusted daemon); Home Assistant then reconnects. It is `false` when the
+satellite is not running, in which case the options apply when it next starts.
+Saving does not restart the voice pipeline.
+
 #### POST /api/v1/audio/simulate
 
 Renders `text` with the device's own text-to-speech and plays it into the

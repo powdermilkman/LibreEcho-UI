@@ -4381,6 +4381,97 @@
     }
    }
   },
+  "/home-assistant/options": {
+   "get": {
+    "tags": ["Assistant"],
+    "summary": "Read the optional Home Assistant satellite features",
+    "description": "The owner options of the ESPHome satellite, stored as esphome_* booleans in the web configuration. An absent option reads as false.",
+    "responses": {
+     "200": {
+      "description": "Stored options",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["ok", "data", "error"],
+         "properties": {
+          "ok": {"type": "boolean"},
+          "data": {
+           "type": "object",
+           "required": ["server_wake", "bluetooth_proxy", "speech_text_sensors", "room_level_sensor", "reloaded"],
+           "properties": {
+            "server_wake": {"type": "boolean", "description": "Home Assistant runs wake word detection on a continuous microphone stream instead of the device."},
+            "bluetooth_proxy": {"type": "boolean", "description": "Experimental: forward Bluetooth Low Energy advertisements to Home Assistant."},
+            "speech_text_sensors": {"type": "boolean", "description": "Offer the Last transcript and Last reply text sensors."},
+            "room_level_sensor": {"type": "boolean", "description": "Offer the Room level sensor (dBFS)."},
+            "reloaded": {"type": "boolean", "description": "True when this request saved a change and asked a running satellite to reload. Always false on GET."}
+           }
+          },
+          "error": {"$ref": "#/components/schemas/NullableApiError"}
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": ["Assistant"],
+    "summary": "Switch optional Home Assistant satellite features",
+    "description": "Saves the named options and leaves the others unchanged. A running satellite is asked to reload, so Home Assistant reconnects. Does not restart the voice pipeline.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "minProperties": 1,
+        "properties": {
+          "server_wake": {"type": "boolean", "description": "Home Assistant runs wake word detection on a continuous microphone stream instead of the device."},
+          "bluetooth_proxy": {"type": "boolean", "description": "Experimental: forward Bluetooth Low Energy advertisements to Home Assistant."},
+          "speech_text_sensors": {"type": "boolean", "description": "Offer the Last transcript and Last reply text sensors."},
+          "room_level_sensor": {"type": "boolean", "description": "Offer the Room level sensor (dBFS)."}
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Stored options",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["ok", "data", "error"],
+         "properties": {
+          "ok": {"type": "boolean"},
+          "data": {
+           "type": "object",
+           "required": ["server_wake", "bluetooth_proxy", "speech_text_sensors", "room_level_sensor", "reloaded"],
+           "properties": {
+            "server_wake": {"type": "boolean", "description": "Home Assistant runs wake word detection on a continuous microphone stream instead of the device."},
+            "bluetooth_proxy": {"type": "boolean", "description": "Experimental: forward Bluetooth Low Energy advertisements to Home Assistant."},
+            "speech_text_sensors": {"type": "boolean", "description": "Offer the Last transcript and Last reply text sensors."},
+            "room_level_sensor": {"type": "boolean", "description": "Offer the Room level sensor (dBFS)."},
+            "reloaded": {"type": "boolean", "description": "True when this request saved a change and asked a running satellite to reload. Always false on GET."}
+           }
+          },
+          "error": {"$ref": "#/components/schemas/NullableApiError"}
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "No known option was given, or a value is not a boolean"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
   "/home-assistant": {
    "get": {
     "tags": ["Assistant"],
