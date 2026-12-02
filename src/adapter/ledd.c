@@ -4945,7 +4945,8 @@ static int handle_request(struct daemon_context *ctx, int fd,
                                          "ambient already shows 4 glances; clear one first");
                 if (!ambient_count(ctx))
                     ctx->ambient_started = now;
-                snprintf(ctx->ambient[slot].id, AMBIENT_ID_MAX, "%s", id);
+                /* ambient_id_valid() bounded id below AMBIENT_ID_MAX. */
+                memcpy(ctx->ambient[slot].id, id, strlen(id) + 1U);
                 ctx->ambient[slot].colour = (struct led_rgb){r, g, b};
                 ctx->ambient[slot].brightness = brightness;
                 ctx->ambient[slot].breathe = !strcmp(effect, "breathe");
