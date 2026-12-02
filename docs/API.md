@@ -933,16 +933,19 @@ within about two seconds without a restart. `voice_sounds` is also the
 #### GET /api/v1/voice-sounds
 
 ```json
-{"ok":true,"data":{"enabled":true,"listen":true,"followup":true,"end":false,"error":true,"followup_seconds":6},"error":null}
+{"ok":true,"data":{"enabled":true,"listen":true,"followup":true,"end":false,"error":true,"whisper":true,"followup_seconds":6,"whisper_volume":25},"error":null}
 ```
 
 `followup_seconds` (2-15) is how long a follow-up question waits for speech to
-start before it ends quietly.
+start before it ends quietly. `whisper` (key `voice_whisper_replies`, default
+on) answers a whispered request quietly, at `whisper_volume` percent of the
+reply's normal level (key `voice_whisper_volume`, 10-100, default 25).
 
 #### PUT /api/v1/voice-sounds
 
 Changes only the fields it names; the others keep their values. Switches must
-be `true` or `false` and `followup_seconds` a whole number from 2 to 15, or the
+be `true` or `false` `followup_seconds` a whole number from 2 to 15 and `whisper_volume` one from
+10 to 100, or the
 request is refused with 400 and nothing changes. Returns the same body as GET.
 
 #### GET /api/v1/sounds

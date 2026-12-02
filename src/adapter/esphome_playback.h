@@ -30,6 +30,8 @@ struct esp_playback {
  /* WAV chunk walk and MP3 resynchronisation. */
  int wav_stage,data_unbounded;uint32_t riff;uint64_t wav_bytes,skip,data_left,mp3_skipped;
  unsigned char dns_query[300];size_t dns_query_len;uint16_t dns_id;
+ /* Reply gain in permille, 0 or 1000 for unity (set after esp_playback_start; whisper replies). */
+ unsigned gain_permille;
  int rate,channels,source_rate;uint64_t input_frames,audio_frames,frames,origin,deadline,idle_deadline,drain_until;unsigned underruns;
  int16_t output[8192*2];size_t output_len,output_sent;
  /* Stall recovery: the resolved address, body bytes already handed to the

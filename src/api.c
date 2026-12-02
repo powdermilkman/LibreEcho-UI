@@ -1875,12 +1875,14 @@ static int configuration_json(struct api_context*c,char*out,size_t size){struct 
  * Assistant switch), so a web save only has to keep them; absent means the
  * default, and a default is never written until someone changes it.
  */
-#define LE_VOICE_SOUND_KEYS 5
-static const char *const voice_sound_names[LE_VOICE_SOUND_KEYS]={"enabled","listen","followup","end","error"};
-static const char *const voice_sound_keys[LE_VOICE_SOUND_KEYS]={"voice_sounds","voice_sound_listen","voice_sound_followup","voice_sound_end","voice_sound_error"};
-static const int voice_sound_defaults[LE_VOICE_SOUND_KEYS]={1,1,1,0,1};
+#define LE_VOICE_SOUND_KEYS 6
+static const char *const voice_sound_names[LE_VOICE_SOUND_KEYS]={"enabled","listen","followup","end","error","whisper"};
+static const char *const voice_sound_keys[LE_VOICE_SOUND_KEYS]={"voice_sounds","voice_sound_listen","voice_sound_followup","voice_sound_end","voice_sound_error","voice_whisper_replies"};
+static const int voice_sound_defaults[LE_VOICE_SOUND_KEYS]={1,1,1,0,1,1};
+/* Whisper replies: a whispered request is answered at this % of the reply amplitude. */
+#define LE_WHISPER_VOLUME_DEFAULT 25
 #define LE_FOLLOWUP_SECONDS_DEFAULT 6
-struct voice_sounds{int value[LE_VOICE_SOUND_KEYS],present[LE_VOICE_SOUND_KEYS],seconds,seconds_present;};
+struct voice_sounds{int value[LE_VOICE_SOUND_KEYS],present[LE_VOICE_SOUND_KEYS],seconds,seconds_present,whisper_volume,whisper_volume_present;};
 static const struct voice_sounds *voice_sounds_pending;
 static void voice_sounds_read(const char *path,struct voice_sounds *v)
 {
@@ -1888,14 +1890,17 @@ static void voice_sounds_read(const char *path,struct voice_sounds *v)
     memset(v,0,sizeof *v);v->seconds=LE_FOLLOWUP_SECONDS_DEFAULT;
     for(i=0;i<LE_VOICE_SOUND_KEYS;i++){int x=0;v->value[i]=voice_sound_defaults[i];if(n>0&&json_get_top_level_bool(b,(size_t)n,voice_sound_keys[i],&x)==1){v->present[i]=1;v->value[i]=x!=0;}}
     {int x=0;if(n>0&&json_get_int(b,"voice_followup_seconds",&x)>0&&x>=2&&x<=15){v->seconds=x;v->seconds_present=1;}}
+    v->whisper_volume=LE_WHISPER_VOLUME_DEFAULT;{int x=0;if(n>0&&json_get_int(b,"voice_whisper_volume",&x)>0&&x>=10&&x<=100){v->whisper_volume=x;v->whisper_volume_present=1;}}
 }
 static int voice_sounds_items(const struct voice_sounds *stored,char *out,size_t size)
 {
     struct voice_sounds v=*stored;size_t used=strlen(out);unsigned i;int n;
     if(voice_sounds_pending){for(i=0;i<LE_VOICE_SOUND_KEYS;i++)if(voice_sounds_pending->present[i]){v.present[i]=1;v.value[i]=voice_sounds_pending->value[i];}
-        if(voice_sounds_pending->seconds_present){v.seconds_present=1;v.seconds=voice_sounds_pending->seconds;}}
+        if(voice_sounds_pending->seconds_present){v.seconds_present=1;v.seconds=voice_sounds_pending->seconds;}
+        if(voice_sounds_pending->whisper_volume_present){v.whisper_volume_present=1;v.whisper_volume=voice_sounds_pending->whisper_volume;}}
     for(i=0;i<LE_VOICE_SOUND_KEYS;i++)if(v.present[i]){n=snprintf(out+used,size-used,",\n  \"%s\": %s",voice_sound_keys[i],v.value[i]?"true":"false");if(n<0||(size_t)n>=size-used)return -1;used+=(size_t)n;}
-    if(v.seconds_present){n=snprintf(out+used,size-used,",\n  \"voice_followup_seconds\": %d",v.seconds);if(n<0||(size_t)n>=size-used)return -1;}
+    if(v.seconds_present){n=snprintf(out+used,size-used,",\n  \"voice_followup_seconds\": %d",v.seconds);if(n<0||(size_t)n>=size-used)return -1;used+=(size_t)n;}
+    if(v.whisper_volume_present){n=snprintf(out+used,size-used,",\n  \"voice_whisper_volume\": %d",v.whisper_volume);if(n<0||(size_t)n>=size-used)return -1;}
     return 0;
 }
 static int persist_configuration(struct api_context*c)
@@ -1904,7 +1909,7 @@ static int persist_configuration(struct api_context*c)
     struct le_esphome_config esphome;
     struct voice_sounds voice_sounds;
     char mode[48], stt_uri[640], stt_model[256];
-    char tts_uri[640], tts_voice[256], previous_mode[48], esphome_wake[448];
+    char tts_uri[640], tts_voice[256], previous_mode[48], esphome_wake[544];
     size_t length;
     int rc;
 
@@ -1969,6 +1974,7 @@ static int voice_sounds_handle(struct api_context*c,const struct api_request*q,s
             if(rc==1){change.present[i]=1;change.value[i]=change.value[i]!=0;any=1;}
         }
         if(strstr(q->body,"\"followup_seconds\"")){int x=0;if(json_duplicate_key(q->body,q->body_len,"followup_seconds")||json_get_int(q->body,"followup_seconds",&x)<=0||x<2||x>15){err(r,400,LE_INVALID,"followup_seconds must be a whole number from 2 to 15");return 1;}change.seconds=x;change.seconds_present=1;any=1;}
+        if(strstr(q->body,"\"whisper_volume\"")){int x=0;if(json_duplicate_key(q->body,q->body_len,"whisper_volume")||json_get_int(q->body,"whisper_volume",&x)<=0||x<10||x>100){err(r,400,LE_INVALID,"whisper_volume must be a whole number from 10 to 100");return 1;}change.whisper_volume=x;change.whisper_volume_present=1;any=1;}
         if(!any){err(r,400,LE_INVALID,"No voice sound setting to change");return 1;}
         voice_sounds_pending=&change;rc=persist_configuration(c);voice_sounds_pending=NULL;
         if(rc){err(r,503,rc,"Voice sounds could not be saved");return 1;}
@@ -1976,7 +1982,7 @@ static int voice_sounds_handle(struct api_context*c,const struct api_request*q,s
     }else if(strcmp(q->method,"GET")){method_not_allowed(r);return 1;}
     voice_sounds_read(c->config_path,&v);body[0]=0;
     for(i=0;i<LE_VOICE_SOUND_KEYS;i++){int n=snprintf(body+used,sizeof body-used,"\"%s\":%s,",voice_sound_names[i],v.value[i]?"true":"false");if(n<0||(size_t)n>=sizeof body-used){err(r,503,LE_IO,"Voice sounds are not available");return 1;}used+=(size_t)n;}
-    out(r,200,"{\"ok\":true,\"data\":{%s\"followup_seconds\":%d},\"error\":null}",body,v.seconds);
+    out(r,200,"{\"ok\":true,\"data\":{%s\"followup_seconds\":%d,\"whisper_volume\":%d},\"error\":null}",body,v.seconds,v.whisper_volume);
     return 1;
 }
 /* Where audiod plays samples from; the UI offers whatever lives here. */
