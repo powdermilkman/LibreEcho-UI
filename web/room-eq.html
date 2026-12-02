@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#081622">
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/css/auth.css?rev=3">
-  <link rel="stylesheet" href="/css/room-eq.css?rev=1">
+  <link rel="stylesheet" href="/css/room-eq.css?rev=2">
 </head>
 <body>
   <main class="room-shell">
@@ -29,6 +29,16 @@
       <h2>Sign in first</h2>
       <p>Sign in to the control centre in this tab, then open Audio and tap <strong>Room tuning</strong>.</p>
       <p><a class="room-link" href="/login">Sign in</a></p>
+    </section>
+
+    <section id="room-which" class="room-card" hidden>
+      <h2>Which Echo?</h2>
+      <p class="room-note">Stand in the room you want to tune and tap <strong>Find</strong>. Every Echo plays a short chime at the same time, and the one your phone hears loudest is picked.</p>
+      <div class="button-row">
+        <button id="room-find" class="auth-submit room-primary" type="button">Find</button>
+      </div>
+      <label class="room-pick">Tuning <select id="room-echo"></select></label>
+      <p id="room-which-note" class="room-note" role="status" aria-live="polite"></p>
     </section>
 
     <section id="room-main" class="room-card" hidden>
@@ -81,7 +91,7 @@
       <p>The recording stays on your phone. Only the filter settings are sent to the Echo.</p>
     </section>
   </main>
-  <script src="/js/room-eq-dsp.js?rev=1"></script>
-  <script src="/js/room-eq.js?rev=1"></script>
+  <script src="/js/room-eq-dsp.js?rev=2"></script>
+  <script src="/js/room-eq.js?rev=2"></script>
 </body>
 </html>

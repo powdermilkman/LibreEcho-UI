@@ -82,5 +82,39 @@ console.log('engine response matches the C stage');
   /* speaker_room.h test: -8 dB at the centre of a 63 Hz Q5 cut. */
   check(Math.abs(D.filtersDb([{ frequency: 63, q: 5, gain_db: -8 }], [63])[0] + 8) < 0.05, 'peaking filter is -8 dB at its centre');
 }
+console.log('which Echo is nearest');
+{
+  /* Same numbers as src/room_eq.h (tests/test_audiod_review.c checks the C side). */
+  check([0, 1, 2, 3, 4, 5, 6, 7].map(t => D.identHz(2, 3, t)).join(',') === '1250,1625,2000,2375,2750,3125,3500,3875' &&
+        [0, 1, 2, 3, 4, 5, 6, 7].map(t => D.identHz(4, 7, t)).join(',') === '1214,1589,1964,2339,2714,3089,3464,3839',
+        'identifying tones match audiod');
+  let seed = 7;
+  const rnd = () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const record = (sr, slots, gains) => {
+    const n = Math.round(sr * 3.2), out = new Float32Array(n), I = D.IDENT;
+    for (let i = 0; i < n; i++) out[i] = (rnd() - 0.5) * 2 * 0.003 + 0.02 * Math.sin(2 * Math.PI * 60 * i / sr);
+    gains.forEach((g, s) => {
+      if (g === null) return;
+      const start = Math.round(sr * (0.2 + 0.6 * rnd())), len = Math.round(sr * I.tone_ms / 1000), fade = sr * I.fade_ms / 1000;
+      for (let t = 0; t < I.tones; t++) {
+        /* Room colouring: each tone of a comb lands up to 6 dB high or low. */
+        const a = Math.pow(10, (g + (rnd() - 0.5) * 12 - 18) / 20) / I.tones, w = 2 * Math.PI * D.identHz(s, slots, t) / sr, ph = rnd() * 6.28;
+        for (let i = 0; i < len && start + i < n; i++) {
+          const e = i < fade ? 0.5 - 0.5 * Math.cos(Math.PI * i / fade) : i > len - fade ? 0.5 - 0.5 * Math.cos(Math.PI * (len - i) / fade) : 1;
+          out[start + i] += a * e * Math.sin(w * i + ph);
+        }
+      }
+    });
+    return out;
+  };
+  for (const sr of [48000, 44100]) {
+    const r = D.identScores(record(sr, 3, [-14, 0, -25]), sr, 3);
+    check(r[0].slot === 1 && r[0].db - r[1].db >= 8 && r[1].slot === 0, sr + ' Hz: the near Echo wins clearly (' + r.map(x => x.slot + ':' + x.db.toFixed(1)).join(' ') + ')');
+    const r8 = D.identScores(record(sr, 8, [-20, -30, -12, null, -40, 0, -18, -24]), sr, 8);
+    check(r8[0].slot === 5 && r8[1].slot === 2, sr + ' Hz: eight Echos, nearest found');
+    const quiet = D.identScores(record(sr, 3, [null, null, null]), sr, 3);
+    check(quiet[0].db < 12, sr + ' Hz: no Echo heard scores under 12 dB (' + quiet[0].db.toFixed(1) + ')');
+  }
+}
 if (failures) { console.log(failures + ' failure(s)'); process.exit(1); }
 console.log('room eq dsp: ok');

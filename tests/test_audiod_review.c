@@ -1336,6 +1336,87 @@ static void test_room_eq(void)
         require_condition(fabs(first) < 1.0 && fabs(room_sweep_sample(n - 1)) < 50.0, "sweep fades in and out");
         require_condition(peak <= limit + 0.5 && peak > limit * 0.99, "sweep peaks at the published level");
     }
+
+    /* Identifying chord: combs never collide, the request is validated, and
+     * the written chord holds exactly this slot's tones under the level. */
+    {
+        int slots, slot, k, j, t;
+        for (slots = 1; slots <= LE_ROOM_IDENT_SLOTS_MAX; ++slots) {
+            int hz[LE_ROOM_IDENT_SLOTS_MAX * LE_ROOM_IDENT_TONES], n = 0;
+            for (slot = 0; slot < slots; ++slot)
+                for (k = 0; k < LE_ROOM_IDENT_TONES; ++k)
+                    hz[n++] = le_room_ident_hz(slot, slots, k);
+            for (j = 0; j < n; ++j)
+                for (t = j + 1; t < n; ++t)
+                    require_condition(abs(hz[j] - hz[t]) >= 40, "identifying tones are at least 40 Hz apart");
+            require_condition(hz[0] == LE_ROOM_IDENT_LOW_HZ && le_room_ident_hz(slots - 1, slots, LE_ROOM_IDENT_TONES - 1) <
+                              LE_ROOM_IDENT_LOW_HZ + LE_ROOM_IDENT_SPAN_HZ, "identifying tones span the published band");
+        }
+        {
+            static const int want[2][8] = { { 1250, 1625, 2000, 2375, 2750, 3125, 3500, 3875 },
+                                            { 1214, 1589, 1964, 2339, 2714, 3089, 3464, 3839 } };
+            for (k = 0; k < LE_ROOM_IDENT_TONES; ++k)
+                require_condition(le_room_ident_hz(2, 3, k) == want[0][k] && le_room_ident_hz(4, 7, k) == want[1][k],
+                                  "identifying tones match web/js/room-eq-dsp.js");
+        }
+        require_condition(!le_room_ident_valid(0, 0) && !le_room_ident_valid(2, 2) && !le_room_ident_valid(-1, 3) &&
+                          !le_room_ident_valid(0, 9) && le_room_ident_valid(7, 8), "ident slot validation");
+    }
+    {
+        static const char *const bad_ident[] = {
+            "{\"v\":1,\"id\":1,\"cmd\":\"room_ident\",\"args\":{\"slot\":2,\"slots\":2}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"room_ident\",\"args\":{\"slot\":0,\"slots\":9}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"room_ident\",\"args\":{\"slot\":-1,\"slots\":2}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"room_ident\",\"args\":{\"slots\":2}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"room_ident\",\"args\":{}}"
+        };
+        size_t k;
+        memset(&audio, 0, sizeof(audio));
+        for (k = 0; k < sizeof(bad_ident) / sizeof(bad_ident[0]); ++k) {
+            mock_audiod_ipc(&audio, bad_ident[k], response, sizeof(response));
+            require_condition(strstr(response, "slot must be 0 to slots-1") != NULL && audio.sweep_pid == 0,
+                              "invalid ident request rejected");
+        }
+        mock_audiod_ipc(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"room_ident\",\"args\":{\"slot\":1,\"slots\":3}}",
+                        response, sizeof(response));
+        require_condition(strstr(response, "audio output unavailable") != NULL, "ident without output fails cleanly");
+    }
+    {
+        char path[] = "/tmp/le-room-ident-XXXXXX";
+        int fd = mkstemp(path), k, other;
+        const size_t frames = (size_t)LE_PCM_RATE * LE_ROOM_IDENT_MS / 1000U;
+        int16_t *pcm = calloc(frames * 2, sizeof(int16_t));
+        double limit = pow(10.0, LE_ROOM_IDENT_LEVEL_DBFS / 20.0) * 32767.0, peak = 0.0;
+        size_t i;
+
+        require_condition(fd >= 0 && pcm != NULL, "ident scratch file");
+        require_condition(write_room_ident_fd(fd, 1, 3) == 0, "ident chord written");
+        require_condition(lseek(fd, 0, SEEK_SET) == 0 &&
+                          read(fd, pcm, frames * 4) == (ssize_t)(frames * 4), "ident chord is LE_ROOM_IDENT_MS long");
+        for (i = 0; i < frames; ++i) {
+            double v = fabs((double)pcm[i * 2]);
+            require_condition(pcm[i * 2] == pcm[i * 2 + 1], "ident chord is the same on both channels");
+            if (v > peak) peak = v;
+        }
+        require_condition(peak <= limit + 1.0 && abs(pcm[0]) <= 1, "ident chord stays under its level and fades in");
+        /* Goertzel at each comb's tones: slot 1's are strong, slots 0 and 2 silent. */
+        for (other = 0; other < 3; ++other) {
+            for (k = 0; k < LE_ROOM_IDENT_TONES; ++k) {
+                double w = 2.0 * 3.14159265358979323846 * le_room_ident_hz(other, 3, k) / LE_PCM_RATE;
+                double s0 = 0.0, s1 = 0.0, s2, mag;
+                for (i = 0; i < frames; ++i) {
+                    s2 = s1; s1 = s0;
+                    s0 = pcm[i * 2] + 2.0 * cos(w) * s1 - s2;
+                }
+                mag = sqrt(s0 * s0 + s1 * s1 - 2.0 * cos(w) * s0 * s1) / ((double)frames / 2.0);
+                if (other == 1)
+                    require_condition(mag > limit / LE_ROOM_IDENT_TONES * 0.8, "slot tone present");
+                else
+                    require_condition(mag < limit / LE_ROOM_IDENT_TONES * 0.01, "other slots' tones absent");
+            }
+        }
+        free(pcm); close(fd); unlink(path);
+    }
     unlink(LE_ROOM_PATH); unlink(LE_ROOM_RUNTIME_PATH);
 }
 

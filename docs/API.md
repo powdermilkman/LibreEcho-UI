@@ -622,7 +622,9 @@ HTTPS so a phone may use its microphone). `src/room_eq.h` holds the limits.
     "max_filters": 8,
     "sweep": {"playing": false, "start_hz": 20, "end_hz": 16000, "sweep_ms": 3000,
               "gap_ms": 700, "lead_ms": 1000, "fade_ms": 20, "level_dbfs": -12,
-              "sample_rate": 48000, "repeats_default": 10, "repeats_max": 16}
+              "sample_rate": 48000, "repeats_default": 10, "repeats_max": 16},
+    "ident": {"tones": 8, "slots_max": 8, "low_hz": 1000, "span_hz": 3000,
+              "tone_ms": 1500, "fade_ms": 50, "level_dbfs": -18}
   },
   "error": null
 }
@@ -654,6 +656,19 @@ then `repeats` (optional, 1–16, default 10) exponential sine sweeps of
 at `level_dbfs` before the master volume. It returns
 `{"playing": true, "repeats": n}`, or `503` when the output is unavailable or a
 sweep is already playing. DELETE stops it.
+
+#### POST /api/v1/audio/room/ident
+
+Body `{"slot": s, "slots": n}` (both required integers, `n` 1–8, `s` 0 to
+n−1). Plays this Echo's identifying chord so a phone can tell which of
+several Echos it is nearest: every Echo in the home is asked at once, each
+with its own slot, and plays `tones` sine tones for `tone_ms` at `level_dbfs`
+(the whole chord, before the master volume). Tone k of slot s is
+`low_hz + round(span_hz × (k·n + s) / (tones·n))` Hz, so the combs interleave
+and never share a frequency, and each spans 1–4 kHz to average out the room.
+Returns `{"playing": true, "slot": s, "slots": n}`, or `503` while the sweep or
+another chord is playing. `web/js/room-eq-dsp.js` (`identScores`) scores a
+recording against every comb.
 
 #### POST /api/v1/audio/test
 

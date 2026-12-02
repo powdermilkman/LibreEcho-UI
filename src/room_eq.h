@@ -232,4 +232,33 @@ static inline int le_room_json(char *out, size_t size, const struct le_room_eq *
 #define LE_ROOM_SWEEP_LEVEL_DBFS -12
 #define LE_ROOM_SWEEP_FADE_MS 20
 
+/* Identifying tone (POST /api/v1/audio/room/ident): when a home has several
+ * Echos, every one plays at once a chord of LE_ROOM_IDENT_TONES sine tones
+ * from its own interleaved comb between LE_ROOM_IDENT_LOW_HZ and
+ * LE_ROOM_IDENT_LOW_HZ + LE_ROOM_IDENT_SPAN_HZ, so the phone can tell them
+ * apart by frequency (no clock sync needed) and pick the loudest, the Echo in
+ * the room it is in.  Spreading each Echo's tones over three octaves averages
+ * out the room's peaks and dips at any one frequency.  Tone k of slot s out
+ * of n: LOW + round(SPAN * (k*n + s) / (TONES*n)) Hz; web/js/room-eq-dsp.js
+ * (identHz) computes the same. */
+#define LE_ROOM_IDENT_TONES 8
+#define LE_ROOM_IDENT_SLOTS_MAX 8
+#define LE_ROOM_IDENT_LOW_HZ 1000
+#define LE_ROOM_IDENT_SPAN_HZ 3000
+#define LE_ROOM_IDENT_MS 1500
+#define LE_ROOM_IDENT_LEVEL_DBFS -18  /* the whole chord */
+#define LE_ROOM_IDENT_FADE_MS 50
+
+static inline int le_room_ident_valid(int slot, int slots)
+{
+    return slots >= 1 && slots <= LE_ROOM_IDENT_SLOTS_MAX && slot >= 0 && slot < slots;
+}
+
+static inline int le_room_ident_hz(int slot, int slots, int tone)
+{
+    long step = (long)tone * slots + slot, all = (long)LE_ROOM_IDENT_TONES * slots;
+
+    return LE_ROOM_IDENT_LOW_HZ + (int)((LE_ROOM_IDENT_SPAN_HZ * step + all / 2) / all);
+}
+
 #endif

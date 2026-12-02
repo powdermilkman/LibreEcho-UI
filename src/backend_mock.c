@@ -256,6 +256,7 @@ static int owner_eq_mock(struct le_backend*b,const char*preset,const int*h){if(f
 /* Room equaliser: held in memory like the rest of the mock audio state; the
    sweep only flips the playing flag (no audio in the mock). */
 static int room_eq_mock(struct le_backend*b,const struct le_room_eq*r){if(fail(M(b),"room-eq"))return LE_IO;M(b)->audio.room=*r;return save(M(b));}
+static int room_ident_mock(struct le_backend*b,int slot,int slots){(void)slot;(void)slots;if(fail(M(b),"room-ident"))return LE_IO;return LE_OK;}
 static int room_sweep_mock(struct le_backend*b,int repeats){if(fail(M(b),"room-sweep"))return LE_IO;M(b)->audio.room_sweep_playing=repeats>0;return LE_OK;}
 static int speaker_boost_mock(struct le_backend*b,int db){if(fail(M(b),"speaker-boost"))return LE_IO;M(b)->audio.boost_db=db;return save(M(b));}
 static int do_not_disturb_mock(struct le_backend*b,int enabled){(void)b;(void)enabled;return LE_OK;}
@@ -311,5 +312,5 @@ static const struct le_backend_ops ops={destroy,status,device,audio,volume,gain,
  owner_eq_mock, speaker_boost_mock,
  duck_percent_mock,
  tuner_command_mock,
- room_eq_mock, room_sweep_mock};
+ room_eq_mock, room_sweep_mock, room_ident_mock};
 int le_mock_create(struct le_backend*b,const char*mock,const char*cfg,unsigned seed){struct mock_state*m=calloc(1,sizeof(*m));if(!m)return LE_IO;defaults(m,seed);load_profile(m,mock,seed);if(cfg){strncpy(m->config_path,cfg,sizeof(m->config_path)-1);load(m,cfg);}b->data=m;b->ops=&ops;return LE_OK;}

@@ -3513,6 +3513,14 @@ static int room_sweep(struct le_backend *b, int repeats)
     return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "room_sweep", args);
 }
 
+static int room_ident(struct le_backend *b, int slot, int slots)
+{
+    char args[48];
+    (void)b;
+    snprintf(args, sizeof(args), "{\"slot\":%d,\"slots\":%d}", slot, slots);
+    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "room_ident", args);
+}
+
 static int speaker_boost(struct le_backend *b, int db)
 {
     char args[32];
@@ -3552,7 +3560,7 @@ static const struct le_backend_ops ops = {
     owner_eq, speaker_boost,
     duck_percent,
     tuner_command,
-    room_eq, room_sweep
+    room_eq, room_sweep, room_ident
 };
 
 int le_linux_create(struct le_backend *b, const char *cfg)

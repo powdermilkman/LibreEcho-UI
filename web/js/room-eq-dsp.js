@@ -326,7 +326,47 @@
     return { filters: kept, target, corrected: measDb.map((v, i) => v + h[i]) };
   }
 
-  const api = { fft, nextPow2, sweepSignal, deconvolve, analyseRecording, combine, logGrid, smoothDb, biquadDb, filtersDb, ownerEqDb, trend, fit, ENGINE_RATE };
+  /*
+   * Which Echo is this? Every Echo plays its own comb of tones at once
+   * (src/room_eq.h LE_ROOM_IDENT_*, GET /api/v1/audio/room "ident"); the
+   * phone scores each comb against the noise floor between the tones.
+   */
+  const IDENT = { tones: 8, slots_max: 8, low_hz: 1000, span_hz: 3000, tone_ms: 1500, fade_ms: 50, level_dbfs: -18 };
+
+  function identHz(slot, slots, tone, p) {
+    const q = p || IDENT, all = q.tones * slots;
+    return q.low_hz + Math.floor((q.span_hz * (tone * slots + slot) + Math.floor(all / 2)) / all);
+  }
+
+  /* Returns one entry per slot, { slot, db } (comb level above the noise
+     floor, dB), loudest first. */
+  function identScores(rec, sr, slots, p) {
+    const q = p || IDENT, n = nextPow2(rec.length), re = new Float64Array(n), im = new Float64Array(n);
+    for (let i = 0; i < rec.length; i++) re[i] = rec[i] * (0.5 - 0.5 * Math.cos(2 * Math.PI * i / (rec.length - 1)));
+    fft(re, im, false);
+    const binHz = sr / n, pw = k => re[k] * re[k] + im[k] * im[k];
+    const near = Math.max(1, Math.round(3 / binHz)), guard = Math.max(2, Math.round(12 / binHz));
+    const tones = [];
+    for (let s = 0; s < slots; s++) for (let t = 0; t < q.tones; t++) tones.push(identHz(s, slots, t, q) / binHz);
+    const lo = Math.floor((q.low_hz - 60) / binHz), hi = Math.min(n / 2 - 1, Math.ceil((q.low_hz + q.span_hz + 60) / binHz)), floor = [];
+    for (let k = lo; k <= hi; k++) if (!tones.some(c => Math.abs(k - c) <= guard)) floor.push(pw(k));
+    floor.sort((x, y) => x - y);
+    const noise = (floor.length ? floor[floor.length >> 1] : 0) + 1e-30;
+    const out = [];
+    for (let s = 0; s < slots; s++) {
+      let sum = 0;
+      for (let t = 0; t < q.tones; t++) {
+        const c = Math.round(identHz(s, slots, t, q) / binHz);
+        let best = 0;
+        for (let k = c - near; k <= c + near; k++) best = Math.max(best, pw(k));
+        sum += best;
+      }
+      out.push({ slot: s, db: 10 * Math.log10(sum / q.tones / noise) });
+    }
+    return out.sort((x, y) => y.db - x.db);
+  }
+
+  const api = { fft, nextPow2, sweepSignal, deconvolve, analyseRecording, combine, logGrid, smoothDb, biquadDb, filtersDb, ownerEqDb, trend, fit, identHz, identScores, IDENT, ENGINE_RATE };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.RoomEqDsp = api;
 })(typeof self !== 'undefined' ? self : this);

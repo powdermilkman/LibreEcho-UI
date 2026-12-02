@@ -2469,9 +2469,72 @@ static int write_room_sweep_fd(int fd, int repeats)
     return 0;
 }
 
-/* Start the calibration sweep in a child.  -1 without output, -2 while a
- * sweep is already playing. */
-static int start_room_sweep(struct audio_hw *audio, int repeats)
+/* Identifying chord (room_eq.h LE_ROOM_IDENT_*): this Echo's comb of tones
+ * for slot `slot` of `slots`, equal amplitude, raised-cosine fades. */
+static int write_room_ident_fd(int fd, int slot, int slots)
+{
+    int16_t buffer[LE_TONE_CHUNK_FRAMES * LE_TONE_CHANNELS];
+    const size_t total = (size_t)LE_PCM_RATE * LE_ROOM_IDENT_MS / 1000U;
+    const double fade = (double)LE_PCM_RATE * LE_ROOM_IDENT_FADE_MS / 1000.0;
+    const double pi = 3.14159265358979323846;
+    const double gain = pow(10.0, LE_ROOM_IDENT_LEVEL_DBFS / 20.0) / LE_ROOM_IDENT_TONES * 32767.0;
+    double step[LE_ROOM_IDENT_TONES];
+    size_t done = 0;
+    int k;
+
+    for (k = 0; k < LE_ROOM_IDENT_TONES; ++k)
+        step[k] = 2.0 * pi * le_room_ident_hz(slot, slots, k) / LE_PCM_RATE;
+    while (done < total) {
+        size_t frames = total - done < LE_TONE_CHUNK_FRAMES ? total - done : LE_TONE_CHUNK_FRAMES;
+        size_t bytes = frames * LE_TONE_CHANNELS * sizeof(int16_t), sent = 0, i;
+
+        for (i = 0; i < frames; ++i) {
+            double at = (double)(done + i), g = gain, v = 0.0;
+            int16_t value;
+
+            if (at < fade)
+                g *= 0.5 - 0.5 * cos(pi * at / fade);
+            else if (at > (double)total - fade)
+                g *= 0.5 - 0.5 * cos(pi * ((double)total - at) / fade);
+            /* Phases spread by k^2 (Schroeder) keep the chord's crest low. */
+            for (k = 0; k < LE_ROOM_IDENT_TONES; ++k)
+                v += sin(step[k] * at + pi * k * k / LE_ROOM_IDENT_TONES);
+            value = (int16_t)lrint(v * g);
+            buffer[i * 2] = value;
+            buffer[i * 2 + 1] = value;
+        }
+        while (sent < bytes) {
+            ssize_t n = write(fd, (unsigned char *)buffer + sent, bytes - sent);
+
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                struct pollfd pfd = { fd, POLLOUT, 0 };
+                int rc;
+
+                do {
+                    rc = poll(&pfd, 1, 1000);
+                } while (rc < 0 && errno == EINTR);
+                if (rc > 0)
+                    continue;
+                if (rc == 0) {
+                    errno = ETIMEDOUT;
+                    return -1;
+                }
+            }
+            if (n <= 0)
+                return -1;
+            sent += (size_t)n;
+        }
+        done += frames;
+    }
+    return 0;
+}
+
+/* Start the calibration sweep (repeats > 0) or the identifying chord
+ * (repeats == 0, slot of slots) in a child.  -1 without output, -2 while
+ * either is already playing. */
+static int start_room_signal(struct audio_hw *audio, int repeats, int slot, int slots)
 {
     int fd;
     pid_t pid;
@@ -2495,7 +2558,8 @@ static int start_room_sweep(struct audio_hw *audio, int repeats)
         return -1;
     }
     if (pid == 0) {
-        int result = write_room_sweep_fd(fd, repeats);
+        int result = repeats > 0 ? write_room_sweep_fd(fd, repeats)
+                                 : write_room_ident_fd(fd, slot, slots);
         close(fd);
         _exit(result == 0 ? 0 : 1);
     }
@@ -3214,13 +3278,31 @@ static int handle_request(struct audio_hw *audio, char *message,
                 return response_error(response, response_size, id, "repeats must be 1 to 16");
             repeats = (int)value;
         }
-        rc = start_room_sweep(audio, repeats);
+        rc = start_room_signal(audio, repeats, 0, 1);
         if (rc == -2)
             return response_error(response, response_size, id, "a calibration sweep is already playing");
         if (rc < 0)
             return response_error(response, response_size, id, "audio output unavailable");
         le_log_info("audiod: room calibration sweep x%d", repeats);
         (void)snprintf(data, sizeof(data), "{\"playing\":true,\"repeats\":%d}", repeats);
+        return response_ok(response, response_size, id, data);
+    }
+    if (!strcmp(command, "room_ident")) {
+        /* {"slot":0..slots-1,"slots":1..8}: play this Echo's identifying
+         * chord so a phone can tell which Echo it is nearest. */
+        long slot, slots;
+        int rc;
+
+        if (json_long(message, "slot", &slot) < 0 || json_long(message, "slots", &slots) < 0 ||
+            slots < 1 || slots > LE_ROOM_IDENT_SLOTS_MAX || slot < 0 || slot >= slots)
+            return response_error(response, response_size, id, "slot must be 0 to slots-1 and slots 1 to 8");
+        rc = start_room_signal(audio, 0, (int)slot, (int)slots);
+        if (rc == -2)
+            return response_error(response, response_size, id, "a calibration signal is already playing");
+        if (rc < 0)
+            return response_error(response, response_size, id, "audio output unavailable");
+        le_log_info("audiod: room identifying chord, slot %ld of %ld", slot, slots);
+        (void)snprintf(data, sizeof(data), "{\"playing\":true,\"slot\":%ld,\"slots\":%ld}", slot, slots);
         return response_ok(response, response_size, id, data);
     }
     if (!strcmp(command, "room_sweep_stop")) {

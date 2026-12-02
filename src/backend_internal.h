@@ -83,6 +83,7 @@ struct le_backend_ops {
     last for the positional-init reason above; null reports unsupported. */
  int (*room_eq)(struct le_backend*,const struct le_room_eq*);
  int (*room_sweep)(struct le_backend*,int);
+ int (*room_ident)(struct le_backend*,int,int);
 };
 struct le_backend { const struct le_backend_ops *ops; void *data; char mode[16]; };
 int le_mock_create(struct le_backend*,const char*,const char*,unsigned); int le_linux_create(struct le_backend*,const char*);
