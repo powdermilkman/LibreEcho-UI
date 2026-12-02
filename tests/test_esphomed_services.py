@@ -1,11 +1,11 @@
-"""User-defined ESPHome services (#397): announce, play_sound and set_ring. Real daemon, fake
+"""User-defined ESPHome services (#397): announce, play_sound, set_ring, set_ambient and clear_ambient. Real daemon, fake
 audiod/ledd sockets, raw frames. Each call reaches the existing daemon command (audiod speak,
 audiod sample, ledd pattern); malformed arguments close that client before any change."""
 import os,struct,time,unittest
 from test_esphomed import Daemon,frame,num,receive,text
 from test_esphomed_led_light import all_fields,fixed
 
-ANNOUNCE,PLAY_SOUND,SET_RING=60,61,62
+ANNOUNCE,PLAY_SOUND,SET_RING,SET_AMBIENT,CLEAR_AMBIENT=60,61,62,66,67
 OWNER='esphome-action'
 
 def zigzag(n):return n*2 if n>=0 else -n*2-1
@@ -19,8 +19,8 @@ def int_arg(value):return num(5,zigzag(value))
 
 class Services(Daemon):
  def subscribe(self):
-  # As Home Assistant does: list entities (6 services before ListEntitiesDone), then subscribe.
-  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(36)];self.s.sendall(frame(20))
+  # As Home Assistant does: list entities (8 services before ListEntitiesDone), then subscribe.
+  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(38)];self.s.sendall(frame(20))
  def calls(self,kind,cmd):return [r for r in self.adapters[kind].calls if r['cmd']==cmd]
  def ring_calls(self,name=None):
   # Overlay writes owned by the service (the startup stop is one of them).
@@ -44,16 +44,20 @@ class Services(Daemon):
 class ServiceList(Services):
  def test_services_are_listed_before_list_entities_done(self):
   self.subscribe()
-  self.assertEqual([t for t,_ in self.listed][-18:],[18,17,18,61,97,41,41,41,17,17,103,103,52,49,41,41,41,19])
-  svc=[all_fields(b) for t,b in self.listed[-7:-4]]
-  self.assertEqual([dict(f)[1] for f in svc],[b'announce',b'play_sound',b'set_ring'])
-  self.assertEqual([struct.unpack('<I',dict(f)[2])[0] for f in svc],[ANNOUNCE,PLAY_SOUND,SET_RING])
+  self.assertEqual([t for t,_ in self.listed][-20:],[18,17,18,61,97,41,41,41,17,17,103,103,52,49,41,41,41,41,41,19])
+  svc=[all_fields(b) for t,b in self.listed[-9:-4]]
+  self.assertEqual([dict(f)[1] for f in svc],[b'announce',b'play_sound',b'set_ring',b'set_ambient',b'clear_ambient'])
+  self.assertEqual([struct.unpack('<I',dict(f)[2])[0] for f in svc],[ANNOUNCE,PLAY_SOUND,SET_RING,SET_AMBIENT,CLEAR_AMBIENT])
   announce=[all_fields(v) for k,v in svc[0] if k==3]
   self.assertEqual([dict(a)[1] for a in announce],[b'text'])
   self.assertEqual([dict(a)[2] for a in announce],[3],'text is a STRING argument')
   ring=[all_fields(v) for k,v in svc[2] if k==3]
   self.assertEqual([dict(a)[1] for a in ring],[b'colour',b'effect',b'duration'])
   self.assertEqual([dict(a)[2] for a in ring],[3,3,1],'duration is an INT argument')
+  ambient=[all_fields(v) for k,v in svc[3] if k==3]
+  self.assertEqual([(dict(a)[1],dict(a)[2]) for a in ambient],[(b'name',3),(b'colour',3),(b'effect',3),(b'brightness',1),(b'minutes',1)])
+  clear=[all_fields(v) for k,v in svc[4] if k==3]
+  self.assertEqual([(dict(a)[1],dict(a)[2]) for a in clear],[(b'name',3)])
 
 class Announce(Services):
  def test_announce_speaks_text_through_audiod(self):
@@ -108,5 +112,31 @@ class SetRing(Services):
   time.sleep(.1);self.assertEqual([a for a in self.ring_calls() if a['name']!='stop'],[],'a malformed ring call must not reach ledd')
  def test_unknown_service_key_closes_client(self):
   self.subscribe();self.s.sendall(call(99,string_arg('x')));self.assert_closed()
+
+class Ambient(Services):
+ def test_set_and_clear_reach_ledd(self):
+  self.subscribe()
+  self.s.sendall(call(SET_AMBIENT,string_arg('rain'),string_arg('#0040ff'),string_arg('Breathe'),int_arg(30),int_arg(90)))
+  self.assertEqual(self.wait_for(lambda:self.last_args('led','ambient')),
+                   {'action':'set','id':'rain','r':0,'g':64,'b':255,'brightness':30,'effect':'breathe','seconds':5400})
+  self.s.sendall(call(SET_AMBIENT,string_arg('door'),string_arg('#ff0000'),string_arg('Solid'),int_arg(100),int_arg(0)))
+  self.assertEqual(self.wait_for(lambda:(lambda a:a if a and a.get('id')=='door' else None)(self.last_args('led','ambient'))),
+                   {'action':'set','id':'door','r':255,'g':0,'b':0,'brightness':100,'effect':'solid','seconds':0})
+  self.s.sendall(call(CLEAR_AMBIENT,string_arg('rain')))
+  self.assertEqual(self.wait_for(lambda:(lambda a:a if a and a.get('action')=='clear' else None)(self.last_args('led','ambient'))),{'action':'clear','id':'rain'})
+  self.s.sendall(call(CLEAR_AMBIENT,string_arg('all')))
+  self.assertEqual(self.wait_for(lambda:(lambda a:a if a and a.get('action')=='clear_all' else None)(self.last_args('led','ambient'))),{'action':'clear_all'})
+ def test_invalid_ambient_arguments_close_client_without_any_led_write(self):
+  ok=(string_arg('rain'),string_arg('#0040ff'),string_arg('Solid'),int_arg(30),int_arg(0))
+  cases=[
+   (string_arg('Rain'),)+ok[1:],(string_arg('all'),)+ok[1:],(string_arg('a'*16),)+ok[1:],
+   ok[:1]+(string_arg('blue'),)+ok[2:],ok[:2]+(string_arg('Pulse'),)+ok[3:],
+   ok[:3]+(int_arg(0),)+ok[4:],ok[:3]+(int_arg(101),)+ok[4:],ok[:4]+(int_arg(-1),),ok[:4]+(int_arg(1441),),ok[:4],
+  ]
+  for args in cases:
+   self.fresh_client();self.s.sendall(call(SET_AMBIENT,*args));self.assert_closed()
+  for bad in ('','Rain','../x'):
+   self.fresh_client();self.s.sendall(call(CLEAR_AMBIENT,string_arg(bad)));self.assert_closed()
+  time.sleep(.1);self.assertEqual(self.calls('led','ambient'),[])
 
 if __name__=='__main__':unittest.main()

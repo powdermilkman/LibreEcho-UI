@@ -656,6 +656,10 @@ static void device_info(struct client *c){unsigned char b[512];struct ep_writer 
 #ifndef LE_ROOM_IDENT_SLOTS_MAX
 #define LE_ROOM_IDENT_SLOTS_MAX 8
 #endif
+/* Ambient ring: glanceable colours for Home Assistant states, drawn by ledd's resting-ring layer. */
+#define SERVICE_SET_AMBIENT_KEY 66U
+#define SERVICE_CLEAR_AMBIENT_KEY 67U
+#define AMBIENT_MAX_MINUTES 1440
 #define LIST_SERVICES_TYPE 41U
 #define EXECUTE_SERVICE_TYPE 42U
 /* audiod speak takes at most 511 bytes of text (#542). */
@@ -673,13 +677,18 @@ static const struct service_arg set_room_eq_args[]={{"filters",SERVICE_ARG_STRIN
 static const struct service_arg room_eq_sweep_args[]={{"repeats",SERVICE_ARG_INT}};
 static const struct service_arg room_ident_args[]={{"slot",SERVICE_ARG_INT},{"slots",SERVICE_ARG_INT}};
 static const struct service_arg set_ring_args[]={{"colour",SERVICE_ARG_STRING},{"effect",SERVICE_ARG_STRING},{"duration",SERVICE_ARG_INT}};
+static const struct service_arg set_ambient_args[]={{"name",SERVICE_ARG_STRING},{"colour",SERVICE_ARG_STRING},{"effect",SERVICE_ARG_STRING},{"brightness",SERVICE_ARG_INT},{"minutes",SERVICE_ARG_INT}};
+static const struct service_arg clear_ambient_args[]={{"name",SERVICE_ARG_STRING}};
 static const struct user_service user_services[]={
  {"announce",SERVICE_ANNOUNCE_KEY,announce_args,NELEM(announce_args)},
  {"play_sound",SERVICE_PLAY_SOUND_KEY,play_sound_args,NELEM(play_sound_args)},
  {"set_ring",SERVICE_SET_RING_KEY,set_ring_args,NELEM(set_ring_args)},
  {"set_room_eq",SERVICE_SET_ROOM_EQ_KEY,set_room_eq_args,NELEM(set_room_eq_args)},
  {"room_eq_sweep",SERVICE_ROOM_EQ_SWEEP_KEY,room_eq_sweep_args,NELEM(room_eq_sweep_args)},
- {"room_ident",SERVICE_ROOM_IDENT_KEY,room_ident_args,NELEM(room_ident_args)}};
+ {"room_ident",SERVICE_ROOM_IDENT_KEY,room_ident_args,NELEM(room_ident_args)}
+,
+ {"set_ambient",SERVICE_SET_AMBIENT_KEY,set_ambient_args,NELEM(set_ambient_args)},
+ {"clear_ambient",SERVICE_CLEAR_AMBIENT_KEY,clear_ambient_args,NELEM(clear_ambient_args)}};
 /* ListEntitiesServicesResponse: name, key, then one ListEntitiesServicesArgument (name, type) per argument. */
 static void services_list(struct client *c){for(unsigned i=0;i<NELEM(user_services);i++){unsigned char b[256];struct ep_writer w={b,sizeof b,0,0};ep_string(&w,1,user_services[i].name);ep_fixed32(&w,2,user_services[i].key);
  for(unsigned a=0;a<user_services[i].count;a++){unsigned char x[64];struct ep_writer n={x,sizeof x,0,0};ep_string(&n,1,user_services[i].args[a].name);ep_uint(&n,2,user_services[i].args[a].type);ep_bytes(&w,3,n.data,n.length);}
@@ -704,7 +713,9 @@ static int svc_effect(const char *s){for(unsigned i=0;i<NELEM(led_effects);i++)i
  * held state updates from audiod's next status, so Home Assistant shows what audiod actually runs. */
 static int room_eq_set(int enabled,const char *list){char args[LE_ROOM_LIST_MAX+64];if(!list){if(!S.room_eq_known){all_states();return 0;}list=S.room_eq_list;}
  snprintf(args,sizeof args,"{\"enabled\":%s,\"filters\":\"%s\"}",enabled?"true":"false",list);return job(S.audio_path,"set_room_eq",args,0,0)?-1:0;}
-static int service_execute(const void *p,size_t n){struct svc_value v[3];unsigned count=0;unsigned key=(unsigned)ep_get_uint(p,n,1,0);
+/* Ambient glance names: 1-15 of a-z, 0-9, _ and -, as ledd takes them. "all" is reserved for clear_ambient. */
+static int svc_ambient_name(const char *s){size_t n=strlen(s);if(!n||n>15||!strcmp(s,"all"))return 0;for(size_t i=0;i<n;i++){char c=s[i];if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_'))return 0;}return 1;}
+static int service_execute(const void *p,size_t n){struct svc_value v[5];unsigned count=0;unsigned key=(unsigned)ep_get_uint(p,n,1,0);
  char text[SERVICE_TEXT_MAX+1],escaped[2*SERVICE_TEXT_MAX+16],args[2*SERVICE_TEXT_MAX+64];
  if(service_call(p,n,v,NELEM(v),&count))return -1;
  if(key==SERVICE_ANNOUNCE_KEY){if(count!=1||svc_text(&v[0],text,sizeof text)||!svc_plain_text(text)){fprintf(stderr,"esphomed: announce refused: text must be 1 to %u bytes with no control characters\n",SERVICE_TEXT_MAX);return -1;}
@@ -730,6 +741,18 @@ static int service_execute(const void *p,size_t n){struct svc_value v[3];unsigne
   if(led_busy()||led_job_pending())return 0;
   snprintf(args,sizeof args,"{\"name\":\"%s\",\"r\":%u,\"g\":%u,\"b\":%u,\"brightness\":100,\"repeats\":0,\"owner\":\"" SERVICE_RING_OWNER "\"}",led_ledd_names[index],r,g,b);
   if(job(S.led_path,"pattern",args,0,0))return -1;S.action_ring_end=S.now+(uint64_t)seconds*1000U;return 0;}
+ /* set_ambient(name, colour "#RRGGBB", effect "Solid"|"Breathe", brightness 1-100, minutes 0-1440 with 0 = until cleared).
+  * Not refused while ledd is busy: the glance waits under whatever is showing. */
+ if(key==SERVICE_SET_AMBIENT_KEY){char name[24],colour[8],effect[16];unsigned r,g,b;int brightness,minutes;
+  if(count!=5||svc_text(&v[0],name,sizeof name)||!svc_ambient_name(name)||svc_text(&v[1],colour,sizeof colour)||svc_colour(colour,&r,&g,&b))return -1;
+  if(svc_text(&v[2],effect,sizeof effect)||(strcmp(effect,"Solid")&&strcmp(effect,"Breathe")))return -1;
+  if(svc_int(&v[3],&brightness)||brightness<1||brightness>100||svc_int(&v[4],&minutes)||minutes<0||minutes>AMBIENT_MAX_MINUTES)return -1;
+  snprintf(args,sizeof args,"{\"action\":\"set\",\"id\":\"%s\",\"r\":%u,\"g\":%u,\"b\":%u,\"brightness\":%d,\"effect\":\"%s\",\"seconds\":%d}",name,r,g,b,brightness,effect[0]=='B'?"breathe":"solid",minutes*60);
+  return job(S.led_path,"ambient",args,0,0)?-1:0;}
+ /* clear_ambient(name): one glance, or "all". */
+ if(key==SERVICE_CLEAR_AMBIENT_KEY){char name[24];if(count!=1||svc_text(&v[0],name,sizeof name))return -1;
+  if(!strcmp(name,"all"))return job(S.led_path,"ambient","{\"action\":\"clear_all\"}",0,0)?-1:0;
+  if(!svc_ambient_name(name))return -1;snprintf(args,sizeof args,"{\"action\":\"clear\",\"id\":\"%s\"}",name);return job(S.led_path,"ambient",args,0,0)?-1:0;}
  return -1;}
 /* A set_ring overlay ends after its duration. Only its own owner is stopped, so ledd restores the layer beneath it. */
 /* Stop word (no wake word first): waked runs its stop model only while held. esphomed holds it while a reply

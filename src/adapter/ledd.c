@@ -181,6 +181,17 @@
    identified on hardware as the front-centre pair. */
 #define IDLE_INDICATOR_BRIGHTNESS 20U
 #define IDLE_INDICATOR_PIXEL_A 10U
+/* Ambient ring: glanceable colours Home Assistant sets for its own states (rain
+   coming, a door unlocked, trash day). A resting-ring base, so everything else
+   -- voice, timers, patterns, meters, music, sunrise, the sleep light and do
+   not disturb -- hides it. Up to AMBIENT_SLOTS at once share the ring in equal
+   arcs. Kept in memory only: Home Assistant re-sends what it wants shown. */
+#define AMBIENT_SLOTS 4U
+#define AMBIENT_ID_MAX 16U
+#define AMBIENT_BRIGHTNESS_DEFAULT 25U
+#define AMBIENT_SECONDS_MAX 86400U
+#define AMBIENT_BREATHE_PERIOD_S 4.0
+#define AMBIENT_BREATHE_FLOOR 0.35
 #define IDLE_INDICATOR_PIXEL_B 11U
 #define IDLE_INDICATOR_GREEN 255U
 /* Version of the idle-ring policy recorded beside the persisted idle mode.
@@ -450,6 +461,14 @@ struct daemon_context {
     double sleep_started;
     /* Sunrise wake light (UI #447): a base-layer owner that outranks the idle
        and sleep bases but not voice, playback, meters or the visualiser. */
+    struct {
+        char id[AMBIENT_ID_MAX];       /* empty: slot free */
+        struct led_rgb colour;
+        unsigned int brightness;       /* 1..100 */
+        int breathe;
+        double expires;                /* monotonic seconds, 0 = until cleared */
+    } ambient[AMBIENT_SLOTS];
+    double ambient_started;            /* breathe phase origin */
     int sunrise_active;
     double sunrise_started;   /* monotonic seconds */
     double sunrise_seconds;   /* fade length */
@@ -570,6 +589,7 @@ static int write_number_file(const char *path, unsigned int value)
 static unsigned int scale_channel(unsigned int channel, unsigned int brightness);
 
 static void apply_base_state(struct daemon_context *ctx, double now);
+static int ambient_breathing(const struct daemon_context *ctx);
 static void apply_base_layer(struct daemon_context *ctx, double now);
 static void sleep_tick(struct daemon_context *ctx, double now);
 static void output_logical_rgb(struct daemon_context *ctx,
@@ -1753,6 +1773,13 @@ static int parse_request(const char *text, struct request *request)
     return 0;
 }
 
+static int json_object_has(struct json_span object, const char *name)
+{
+    struct json_span value;
+
+    return json_object_find(object, name, &value) == 1;
+}
+
 static int get_arg_unsigned(const struct request *request, const char *name,
                             unsigned int *out, unsigned int max)
 {
@@ -2862,7 +2889,9 @@ static int base_pulsing(const struct daemon_context *ctx)
         return 0;
     if (ctx->sleep_active)
         return ctx->state.sleep_mode == SLEEP_MODE_PULSE;
-    return dnd_night_light(ctx) && ctx->dnd.pulse;
+    if (dnd_night_light(ctx))
+        return ctx->dnd.pulse;
+    return ambient_breathing(ctx);
 }
 
 static void sleep_tick(struct daemon_context *ctx, double now)
@@ -2939,6 +2968,162 @@ static void apply_sunrise_light(struct daemon_context *ctx, double now)
     hardware_apply(ctx, &c);
 }
 
+static unsigned int ambient_count(const struct daemon_context *ctx)
+{
+    unsigned int i, n = 0;
+
+    for (i = 0; i < AMBIENT_SLOTS; i++)
+        n += ctx->ambient[i].id[0] != '\0';
+    return n;
+}
+
+/* Shown only when nothing in the resting ring outranks it. */
+static int ambient_visible(const struct daemon_context *ctx)
+{
+    return ambient_count(ctx) && !ctx->sunrise_active && !ctx->sleep_active &&
+           !ctx->dnd_active;
+}
+
+static int ambient_breathing(const struct daemon_context *ctx)
+{
+    unsigned int i;
+
+    if (!ambient_visible(ctx))
+        return 0;
+    for (i = 0; i < AMBIENT_SLOTS; i++)
+        if (ctx->ambient[i].id[0] && ctx->ambient[i].breathe)
+            return 1;
+    return 0;
+}
+
+/* Each set slot gets an equal arc, in the order they were set, starting at
+   the front pixel and running round the ring. Slots are drawn relative to
+   the brightest one, which sets the frame brightness, so a dim glance next
+   to a bright one stays dim. */
+static void apply_ambient(struct daemon_context *ctx, double now)
+{
+    struct pixel pixels[RING_PIXELS];
+    unsigned int order[AMBIENT_SLOTS];
+    unsigned int n = 0, i, top = 1U;
+    double wave = 1.0;
+
+    for (i = 0; i < AMBIENT_SLOTS; i++)
+        if (ctx->ambient[i].id[0]) {
+            order[n++] = i;
+            if (ctx->ambient[i].brightness > top)
+                top = ctx->ambient[i].brightness;
+        }
+    {
+        double phase = (now - ctx->ambient_started) / AMBIENT_BREATHE_PERIOD_S;
+
+        phase -= (double)(long long)phase;
+        if (phase < 0.0)
+            phase += 1.0;
+        wave = AMBIENT_BREATHE_FLOOR + (1.0 - AMBIENT_BREATHE_FLOOR) *
+               (0.5 - 0.5 * sine_approx(phase * 6.28318530717958647692 +
+                                        1.57079632679489661923));
+    }
+    for (i = 0; i < RING_PIXELS; i++) {
+        unsigned int pixel = (IDLE_INDICATOR_PIXEL_A + i) % RING_PIXELS;
+        unsigned int slot = n ? order[(i * n) / RING_PIXELS] : 0U;
+        double scale = (double)ctx->ambient[slot].brightness / (double)top;
+
+        if (ctx->ambient[slot].breathe)
+            scale *= wave;
+        pixels[pixel] = n ? (struct pixel){
+            (unsigned int)(ctx->ambient[slot].colour.r * scale + 0.5),
+            (unsigned int)(ctx->ambient[slot].colour.g * scale + 0.5),
+            (unsigned int)(ctx->ambient[slot].colour.b * scale + 0.5)}
+            : (struct pixel){0, 0, 0};
+    }
+    output_pixels(ctx, pixels, top);
+}
+
+/* Drops glances whose time is up. Returns 1 when one was dropped. */
+static int ambient_expire(struct daemon_context *ctx, double now)
+{
+    unsigned int i;
+    int dropped = 0;
+
+    for (i = 0; i < AMBIENT_SLOTS; i++)
+        if (ctx->ambient[i].id[0] && ctx->ambient[i].expires > 0.0 &&
+            now >= ctx->ambient[i].expires) {
+            ctx->ambient[i].id[0] = '\0';
+            dropped = 1;
+        }
+    return dropped;
+}
+
+/* Milliseconds until the next glance expires, or -1. */
+static int ambient_timeout(const struct daemon_context *ctx, double now)
+{
+    double soonest = 0.0, remaining;
+    unsigned int i;
+
+    for (i = 0; i < AMBIENT_SLOTS; i++)
+        if (ctx->ambient[i].id[0] && ctx->ambient[i].expires > 0.0 &&
+            (soonest <= 0.0 || ctx->ambient[i].expires < soonest))
+            soonest = ctx->ambient[i].expires;
+    if (soonest <= 0.0)
+        return -1;
+    remaining = (soonest - now) * 1000.0;
+    return remaining <= 1.0 ? 1 : remaining >= 2147483647.0 ? 2147483647 :
+           (int)remaining;
+}
+
+static int ambient_id_valid(const char *id)
+{
+    size_t i, n = strlen(id);
+
+    if (!n || n >= AMBIENT_ID_MAX)
+        return 0;
+    for (i = 0; i < n; i++)
+        if (!((id[i] >= 'a' && id[i] <= 'z') || (id[i] >= '0' && id[i] <= '9') ||
+              id[i] == '_' || id[i] == '-'))
+            return 0;
+    return 1;
+}
+
+/* {"ambient":[{"id":..,"r":..,"g":..,"b":..,"brightness":..,"effect":..,
+   "remaining_ms":..}],"ambient_visible":bool} for status and replies. */
+static int ambient_json(const struct daemon_context *ctx, double now,
+                        char *out, size_t size)
+{
+    size_t used = 0;
+    unsigned int i;
+    int n, first = 1;
+
+    n = snprintf(out, size, "\"ambient\":[");
+    if (n < 0 || (size_t)n >= size)
+        return -1;
+    used = (size_t)n;
+    for (i = 0; i < AMBIENT_SLOTS; i++) {
+        double left;
+
+        if (!ctx->ambient[i].id[0])
+            continue;
+        left = ctx->ambient[i].expires > 0.0
+            ? (ctx->ambient[i].expires - now) * 1000.0 : 0.0;
+        n = snprintf(out + used, size - used,
+                     "%s{\"id\":\"%s\",\"r\":%u,\"g\":%u,\"b\":%u,"
+                     "\"brightness\":%u,\"effect\":\"%s\",\"remaining_ms\":%u}",
+                     first ? "" : ",", ctx->ambient[i].id,
+                     ctx->ambient[i].colour.r, ctx->ambient[i].colour.g,
+                     ctx->ambient[i].colour.b, ctx->ambient[i].brightness,
+                     ctx->ambient[i].breathe ? "breathe" : "solid",
+                     left > 0.0 ? (unsigned int)left : 0U);
+        if (n < 0 || (size_t)n >= size - used)
+            return -1;
+        used += (size_t)n;
+        first = 0;
+    }
+    n = snprintf(out + used, size - used, "],\"ambient_visible\":%s",
+                 ambient_visible(ctx) ? "true" : "false");
+    if (n < 0 || (size_t)n >= size - used)
+        return -1;
+    return (int)(used + (size_t)n);
+}
+
 static void apply_base_state(struct daemon_context *ctx, double now)
 {
     struct pixel pixels[RING_PIXELS];
@@ -2971,6 +3156,12 @@ static void apply_base_state(struct daemon_context *ctx, double now)
                           ctx->dnd.indicator ? IDLE_INDICATOR_BRIGHTNESS : 0U);
             return;
         }
+    }
+    if (ambient_visible(ctx)) {
+        /* Ambient glances outrank the plain resting ring and its idle
+           auto-off: Home Assistant asked for them to be seen. */
+        apply_ambient(ctx, now);
+        return;
     }
     if (ctx->idle_base_asleep) {
         /* Idle auto-off (#323) darkens only this resting base; anything drawn
@@ -3778,6 +3969,8 @@ static void update_animation(struct daemon_context *ctx, double now)
 
     expire_visualizer(ctx, now);
     sleep_tick(ctx, now);
+    if (ambient_expire(ctx, now) && base_layer_visible(ctx))
+        apply_base_state(ctx, now);
     if (ctx->meter_active && now >= ctx->meter_expires) {
         ctx->meter_active = 0;
         ctx->meter_owner[0] = '\0';
@@ -3979,6 +4172,11 @@ static int status_json(const struct daemon_context *ctx, char *out,
     if (used + 3 >= out_size)
         return -1;
     out[used++] = ']';
+    out[used++] = ',';
+    n = ambient_json(ctx, monotonic_seconds(), out + used, out_size - used);
+    if (n < 0 || (size_t)n + 2 >= out_size - used)
+        return -1;
+    used += (size_t)n;
     out[used++] = '}';
     out[used] = '\0';
     return (int)used;
@@ -3990,7 +4188,7 @@ static int handle_request(struct daemon_context *ctx, int fd,
     struct request request;
     struct colour colour, dnd_colour;
     int dnd_held = 0;
-    char data[2048];
+    char data[3072]; /* status is ~2 KB with four ambient glances */
     unsigned int r, g, b, brightness;
     unsigned int repeats = 0;
     char pattern[32];
@@ -4680,6 +4878,88 @@ static int handle_request(struct daemon_context *ctx, int fd,
                              NULL);
     }
 
+    if (strcmp(request.command, "ambient") == 0) {
+        char action[16], id[AMBIENT_ID_MAX + 8], effect[16];
+        unsigned int seconds = 0, slot = AMBIENT_SLOTS, i;
+        int was_visible = ambient_visible(ctx);
+
+        if (!request.have_args ||
+            json_get_string(request.args, "action", action, sizeof(action)) != 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "ambient requires an action");
+        if (!strcmp(action, "clear_all")) {
+            for (i = 0; i < AMBIENT_SLOTS; i++)
+                ctx->ambient[i].id[0] = '\0';
+        } else {
+            if (json_get_string(request.args, "id", id, sizeof(id)) != 0 ||
+                !ambient_id_valid(id))
+                return send_response(fd, request.id, 0, NULL,
+                                     "ambient id must be 1-15 of a-z, 0-9, _ or -");
+            for (i = 0; i < AMBIENT_SLOTS; i++)
+                if (!strcmp(ctx->ambient[i].id, id))
+                    slot = i;
+            if (!strcmp(action, "clear")) {
+                if (slot < AMBIENT_SLOTS)
+                    ctx->ambient[slot].id[0] = '\0';
+            } else if (!strcmp(action, "set")) {
+                brightness = AMBIENT_BRIGHTNESS_DEFAULT;
+                strcpy(effect, "solid");
+                if (get_arg_unsigned(&request, "r", &r, 255) != 0 ||
+                    get_arg_unsigned(&request, "g", &g, 255) != 0 ||
+                    get_arg_unsigned(&request, "b", &b, 255) != 0)
+                    return send_response(fd, request.id, 0, NULL,
+                                         "ambient r, g and b must be 0-255");
+                if (json_object_has(request.args, "brightness") &&
+                    (get_arg_unsigned(&request, "brightness", &brightness, 100) != 0 ||
+                     brightness < 1U))
+                    return send_response(fd, request.id, 0, NULL,
+                                         "ambient brightness must be 1-100");
+                if (json_object_has(request.args, "seconds") &&
+                    get_arg_unsigned(&request, "seconds", &seconds,
+                                     AMBIENT_SECONDS_MAX) != 0)
+                    return send_response(fd, request.id, 0, NULL,
+                                         "ambient seconds must be 0-86400");
+                if (json_object_has(request.args, "effect") &&
+                    (json_get_string(request.args, "effect", effect,
+                                     sizeof(effect)) != 0 ||
+                     (strcmp(effect, "solid") && strcmp(effect, "breathe"))))
+                    return send_response(fd, request.id, 0, NULL,
+                                         "ambient effect must be solid or breathe");
+                if (slot == AMBIENT_SLOTS)
+                    for (i = 0; i < AMBIENT_SLOTS && slot == AMBIENT_SLOTS; i++)
+                        if (!ctx->ambient[i].id[0])
+                            slot = i;
+                if (slot == AMBIENT_SLOTS)
+                    return send_response(fd, request.id, 0, NULL,
+                                         "ambient already shows 4 glances; clear one first");
+                if (!ambient_count(ctx))
+                    ctx->ambient_started = now;
+                snprintf(ctx->ambient[slot].id, AMBIENT_ID_MAX, "%s", id);
+                ctx->ambient[slot].colour = (struct led_rgb){r, g, b};
+                ctx->ambient[slot].brightness = brightness;
+                ctx->ambient[slot].breathe = !strcmp(effect, "breathe");
+                ctx->ambient[slot].expires = seconds ? now + (double)seconds : 0.0;
+            } else {
+                return send_response(fd, request.id, 0, NULL,
+                                     "ambient action must be set, clear or clear_all");
+            }
+        }
+        if ((was_visible || ambient_visible(ctx)) &&
+            !ctx->startup_animation_active && base_layer_visible(ctx))
+            apply_base_state(ctx, now);
+        data[0] = '{';
+        {
+            int n = ambient_json(ctx, now, data + 1, sizeof(data) - 2);
+
+            if (n < 0)
+                return send_response(fd, request.id, 0, NULL,
+                                     "ambient reply too long");
+            data[1 + n] = '}';
+            data[2 + n] = '\0';
+        }
+        return send_response(fd, request.id, 1, data, NULL);
+    }
+
     if (strcmp(request.command, "sunrise") == 0) {
         char action[16];
         unsigned int seconds = 0;
@@ -5086,6 +5366,12 @@ int main(int argc, char **argv)
             /* Wake for the owed sleep-state write instead of blocking. */
             double remaining = (ctx.sleep_persist_next - now) * 1000.0;
             timeout = remaining <= 1.0 ? 1 : (int)remaining;
+        }
+        {
+            int ambient_wait = ambient_timeout(&ctx, now);
+
+            if (ambient_wait >= 0 && (timeout < 0 || ambient_wait < timeout))
+                timeout = ambient_wait;
         }
         {
             int dnd_wait = dnd_timeout(&ctx, now);
