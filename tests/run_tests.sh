@@ -390,6 +390,7 @@ make build/test-voice-stream
 make test-mdns
 make test-peer-auth
 make test-wake-arbiter
+make test-intercom
 # Guard the nested-make provenance contract before the ESPHome section: its
 # strict radio-controls build is the first -Werror consumer of the augmented
 # CPPFLAGS, so a snapshot mismatch surfaces there. This reproduces the

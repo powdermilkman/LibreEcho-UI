@@ -198,6 +198,13 @@ test-wake-arbiter:
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_wake_arbiter.c src/adapter/wake_arbiter.c src/peer_auth.c src/json.c -lm -o $(BUILD)/test-wake-arbiter
 	./$(BUILD)/test-wake-arbiter
 
+# Echo intercom transport: audio both ways, jitter buffer, tokens, endings, over loopback UDP.
+.PHONY: test-intercom
+test-intercom:
+	mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_intercom.c src/adapter/intercom.c -o $(BUILD)/test-intercom
+	./$(BUILD)/test-intercom
+
 # Sendspin adapter contract: dependency-free, safe for the default suite. It pins
 # the offline/player-only CMake shape and that the heavy SDK lane stays opt-in.
 .PHONY: test-sendspin-contract
