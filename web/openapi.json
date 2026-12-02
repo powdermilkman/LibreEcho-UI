@@ -5579,6 +5579,11 @@
          "connected": {
           "type": "boolean"
          },
+         "last_connected": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Unix seconds of the last Home Assistant connection esphomed recorded (kept across reboots and updates, refreshed at most hourly); 0 when never seen or unknown."
+         },
          "ready": {
           "type": "boolean"
          }

@@ -221,6 +221,7 @@ node tests/test_voice_assistant_ha_mode_ui.js
 node tests/test_privacy_disclosure_ui.js
 node tests/test_privacy_future_reporting_ui.js
 node tests/test_ha_first_ui.js
+node tests/test_ha_reconnect_ui.js
 node tests/test_mute_lamp_ui.js
 node tests/test_reply_volume_ui.js
 node tests/test_eq_ui.js

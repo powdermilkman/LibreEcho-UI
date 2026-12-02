@@ -50,6 +50,20 @@ function bindHomeAssistantOptions() {
     const input=$('#ha-option-'+name);
     if(input)input.onchange=()=>mutate('/home-assistant/options',{[name]:input.checked===true},label+(input.checked?' turned on':' turned off'));
   }
+}/*
+ * "Connected before, not since": esphomed records the last Home Assistant
+ * connection on /data, so after an update, a reinstall or a new Home Assistant
+ * the page can say so and lead with the setup steps below instead of looking
+ * merely idle. Quiet for ten minutes so a normal reboot or HA restart does not
+ * trip it.
+ */
+const HOME_ASSISTANT_LOST_AFTER_S=600;
+function homeAssistantLostNotice(enabled,pipeline,nowSeconds) {
+  const ha=pipeline?.home_assistant,last=Number(ha?.last_connected||0);
+  const now=nowSeconds??Date.now()/1000;
+  if(!enabled||pipeline?.mode!=='home-assistant'||ha?.ready!==true||ha?.connected!==false||!(last>0)||now-last<HOME_ASSISTANT_LOST_AFTER_S)return '';
+  const when=new Date(last*1000).toLocaleString([], {dateStyle:'medium',timeStyle:'short'});
+  return `<p class="notice" role="status" id="ha-lost">Home Assistant was connected until ${esc(when)} but has not reconnected. If the device was updated or reinstalled, or Home Assistant was replaced, set it up again with the steps below. In Home Assistant you may need to remove the old LibreEcho device first, then add it again with the encryption key.</p>`;
 }
 function homeAssistantSetupPanel(ha,connected) {
   ha=ha||{};const url=ha.url||HOME_ASSISTANT_DEFAULT_URL,key=ha.encryption_key||'';
@@ -133,7 +147,7 @@ async function integrationsPage() {
 
   if(homeAssistantEnabled) {
     content.innerHTML=`<div class="integration-grid">
-      <section class="panel setting-panel voice-assistants wide"><h3>Voice Assistants</h3>${collapsiblePanel(homeAssistantState.okay?'Managed by Home Assistant':'Home Assistant voice',`<div class="assistant-heading"><div><span class="source-pill">Integration</span><h4>Home Assistant</h4><p class="muted">${homeAssistantState.okay?'Voice is handled by Home Assistant over the encrypted ESPHome connection (TCP 6053).':'Home Assistant is selected for voice using the encrypted ESPHome connection (TCP 6053).'} Your Local and Custom settings are kept for when you disable Home Assistant. The on-device assistant (Local LLM and ChatGPT) controls stay hidden while the Home Assistant integration is enabled. Disable it on this page to use the on-device assistant.</p></div><div class="assistant-state"><span class="status-dot ${homeAssistantState.okay?'ok':''}"></span>${esc(homeAssistantState.status)}</div></div>${homeAssistantSetupPanel(homeAssistant,homeAssistantState.okay)}`,'assistant-mode',!homeAssistantState.okay)}</section>
+      <section class="panel setting-panel voice-assistants wide"><h3>Voice Assistants</h3>${collapsiblePanel(homeAssistantState.okay?'Managed by Home Assistant':'Home Assistant voice',`<div class="assistant-heading"><div><span class="source-pill">Integration</span><h4>Home Assistant</h4><p class="muted">${homeAssistantState.okay?'Voice is handled by Home Assistant over the encrypted ESPHome connection (TCP 6053).':'Home Assistant is selected for voice using the encrypted ESPHome connection (TCP 6053).'} Your Local and Custom settings are kept for when you disable Home Assistant. The on-device assistant (Local LLM and ChatGPT) controls stay hidden while the Home Assistant integration is enabled. Disable it on this page to use the on-device assistant.</p></div><div class="assistant-state"><span class="status-dot ${homeAssistantState.okay?'ok':''}"></span>${esc(homeAssistantState.status)}</div></div>${homeAssistantLostNotice(homeAssistantEnabled,pipeline)}${homeAssistantSetupPanel(homeAssistant,homeAssistantState.okay)}`,'assistant-mode',!homeAssistantState.okay)}</section>
       ${integrations}
     </div>`;
   } else {

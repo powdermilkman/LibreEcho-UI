@@ -1710,8 +1710,8 @@ function bindLedBase(){
  }}
  bindRange();
 }
-/* Network recovery access point (issue #96). Automatic fallback is opt-in and
-   off by default. The recovery password is only ever rendered after the owner
+/* Network recovery access point (issue #96). Automatic fallback is on by default
+   for a device with saved Wi-Fi (the owner can turn it off). The recovery password is only ever rendered after the owner
    explicitly asks for it, and is never written to localStorage, sessionStorage
    or the log. */
 const RECOVERY_PHASES={client:'Client Wi-Fi',armed:'Armed — waiting for Wi-Fi to fail',starting:'Starting recovery access point', 'recovery-ap':'Recovery access point is active',handover:'Handover — rejoining your Wi-Fi',unavailable:'Recovery unavailable',stopping:'Stopping recovery access point',stopped:'Recovery access point stopped'};
@@ -1731,10 +1731,10 @@ function recoveryPanel(n){
  const timeout=Math.min(600,Math.max(30,Math.round(Number(r.auto_timeout_ms||120000)/1000)));
  return panel('Recovery access point',
   `<div class="status-line" data-recovery-mode="${esc(mode)}"><span class="status-dot ${active?'ok':'warn'}"></span><div><strong>${esc(phase)}</strong><small>${esc(reason||r.trigger||'—')}${esc(autoInfo)}</small></div></div>`+
-  `<dl class="facts"><dt>Recovery SSID</dt><dd>${esc(r.ssid||'—')}</dd><dt>Automatic fallback</dt><dd>${r.auto_enabled?'On (opt-in)':'Off'}</dd><dt>Recovery enabled</dt><dd class="${r.enabled?'connected':''}">${r.enabled?'Yes':'No'}</dd></dl>`+
-  `<p class="muted">If LibreEcho cannot reach Wi-Fi, a recovery access point lets you reconnect from a phone and set the network up again. Automatic fallback is opt-in and off by default. While the recovery access point is up your phone leaves your home Wi-Fi and joins the recovery network; when LibreEcho tries to switch to your Wi-Fi your phone briefly disconnects — if the handover fails, reconnect to the same recovery network and try again.</p>`+
+  `<dl class="facts"><dt>Recovery SSID</dt><dd>${esc(r.ssid||'—')}</dd><dt>Automatic fallback</dt><dd>${r.auto_enabled?'On':'Off'}</dd><dt>Recovery enabled</dt><dd class="${r.enabled?'connected':''}">${r.enabled?'Yes':'No'}</dd></dl>`+
+  `<p class="muted">If LibreEcho cannot reach Wi-Fi, a recovery access point lets you reconnect from a phone and set the network up again. With automatic fallback on, it opens by itself when saved Wi-Fi has not connected for the timeout below, and goes back to trying your Wi-Fi every 5 minutes while nobody is joined, so a router that was only restarting is rejoined on its own. While the recovery access point is up your phone leaves your home Wi-Fi and joins the recovery network; when LibreEcho tries to switch to your Wi-Fi your phone briefly disconnects — if the handover fails, reconnect to the same recovery network and try again.</p>`+
   toggle('Allow recovery access point',!!r.enabled,'recovery-enabled')+
-  toggle('Arm automatic fallback when Wi-Fi fails (opt-in)',!!r.auto_enabled,'recovery-auto')+
+  toggle('Open the recovery access point when Wi-Fi fails',!!r.auto_enabled,'recovery-auto')+
   `<label class="field"><span>Automatic fallback timeout (seconds)</span><input id="recovery-timeout" type="number" min="30" max="600" value="${timeout}"></label>`+
   `<div class="button-row">${saveButton('save-recovery')}${action('Prepare recovery password','recovery-prepare')}${action('Stop recovery access point','recovery-stop','danger-btn')}</div>`+
   `<div id="recovery-secret" hidden></div>`+

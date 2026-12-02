@@ -26,7 +26,7 @@ body = api[start:end]
 assert "network_pipeline" not in body and "wyoming" not in body, "no speech endpoint is probed"
 assert "custom" not in body and "stt" not in body
 assert body.index("esphome_satellite_ready()") > body.index("home_assistant =")
-assert r'\"home_assistant\":{\"protocol\":\"esphome\",\"port\":6053,\"ready\":%s,\"connected\":%s}' in body
+assert r'\"home_assistant\":{\"protocol\":\"esphome\",\"port\":6053,\"ready\":%s,\"connected\":%s,\"last_connected\":%lld}' in body
 
 # Readiness uses the shared bounded process/status/listener verifier. A pidfile
 # alone, forged argv[0], stale JSON or an unrelated listener is not readiness.
