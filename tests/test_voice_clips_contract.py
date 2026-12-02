@@ -32,7 +32,14 @@ checks = {
         )
     ),
     "settings default to off when the file is absent": "settings->near_miss_enabled = 0;" in store
-    and "settings->near_miss_enabled = strcmp(text" in store,
+    and "settings->wake_enabled = 0;" in store
+    and "settings->near_miss_enabled = strncmp(text" in store
+    and "settings->wake_enabled = strstr(text" in store,
+    "accepted wakes are kept only behind their own switch": "settings.wake_enabled" in waked
+    and "LE_VOICE_CLIP_KIND_WAKE" in waked,
+    "clips can be labelled and labelled clips are evicted last": "le_voice_clip_label" in store
+    and "voice_clip_label_route" in api
+    and "data-clip-label" in ui,
     "settings and clips are written 0600 with an atomic rename": "0600" in store
     and "rename(temporary, path)" in store
     and "rename(temp_path, final_path)" in store,
@@ -64,6 +71,14 @@ checks = {
         token in openapi for token in ('"/voice/clips"', '"/voice/clips/{id}"', '"audio/wav"')
     )
     and all(token in docs for token in ("GET /api/v1/voice/clips", "DELETE /api/v1/voice/clips/{id}")),
+    "uploads go through a detached curl with the token kept out of argv": "le_voice_clip_upload_send" in store
+    and '"--config"' in store
+    and "setsid()" in store
+    and "le_voice_clip_upload_send" in waked
+    and '"/api/v1/voice/clips/upload"' in api
+    and '"/api/v1/voice/clips/upload/send"' in api
+    and "clip-upload-url" in ui
+    and read("tools/wake_clips_receiver.py").count("compare_digest") == 1,
     "privacy-ui cache revision moved with the change": 'privacy-ui.js?rev=45' in read("web/index.html"),
 }
 

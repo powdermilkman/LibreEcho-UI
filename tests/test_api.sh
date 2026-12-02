@@ -511,13 +511,17 @@ curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/js
 # stored owner-only. The suite points the daemon at a private directory.
 voice_dir="${LIBREECHO_VOICE_CLIP_DIR:?voice clip directory is not set}"
 rm -rf "$voice_dir"
-curl -fsS "$URL/api/v1/voice/clips" | jq -e '.ok and .data.near_miss_enabled == false and .data.count == 0 and (.data.clips | length == 0) and .data.limits.max_count == 32' >/dev/null
+curl -fsS "$URL/api/v1/voice/clips" | jq -e '.ok and .data.near_miss_enabled == false and .data.wake_enabled == false and .data.count == 0 and (.data.clips | length == 0) and .data.limits.max_count == 256 and .data.labelled.positive == 0' >/dev/null
 code=$(curl -sS -o /tmp/le-clip-invalid.out -w '%{http_code}' -X PUT "$URL/api/v1/voice/clips" -H "$CSRF" -H 'Content-Type: application/json' --data '{"near_miss_enabled":"yes"}')
 [ "$code" = 400 ] || { echo "voice clips accepted a non-boolean ($code)" >&2; exit 1; }
 code=$(curl -sS -o /tmp/le-clip-nocsrf.out -w '%{http_code}' -X PUT "$URL/api/v1/voice/clips" -H 'Content-Type: application/json' --data '{"near_miss_enabled":true}')
 [ "$code" = 403 ] || { echo "voice clips accepted a write without CSRF ($code)" >&2; exit 1; }
 curl -fsS -X PUT "$URL/api/v1/voice/clips" -H "$CSRF" -H 'Content-Type: application/json' --data '{"near_miss_enabled":true}' | jq -e '.data.near_miss_enabled == true' >/dev/null
-curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.near_miss_enabled == true' >/dev/null
+curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.near_miss_enabled == true and .data.wake_enabled == false' >/dev/null
+# The accepted-wake switch is independent and a partial PUT keeps the other.
+curl -fsS -X PUT "$URL/api/v1/voice/clips" -H "$CSRF" -H 'Content-Type: application/json' --data '{"wake_enabled":true}' | jq -e '.data.near_miss_enabled == true and .data.wake_enabled == true' >/dev/null
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/voice/clips" -H "$CSRF" -H 'Content-Type: application/json' --data '{"wake_enabled":1}')
+[ "$code" = 400 ] || { echo "voice clips accepted a non-boolean wake_enabled ($code)" >&2; exit 1; }
 # Stand in for the device writer: one valid 1280-sample WAV at mode 0600.
 python3 - "$voice_dir" <<'PY'
 import os, struct, sys
@@ -543,8 +547,67 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE "$URL/api/v1/voice/clip
 [ "$code" = 200 ] || { echo "voice clip delete failed ($code)" >&2; exit 1; }
 code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE "$URL/api/v1/voice/clips/near-1700000000-0001" -H "$CSRF")
 [ "$code" = 404 ] || { echo "second voice clip delete did not return 404 ($code)" >&2; exit 1; }
+# Labelling renames the clip and moves it into the labelled counts.
+curl -fsS -X POST "$URL/api/v1/voice/clips/near-1700000001-0002/label" -H "$CSRF" -H 'Content-Type: application/json' --data '{"label":"negative"}' | jq -e '.data.id == "neg-1700000001-0002" and .data.label == "negative"' >/dev/null
+curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.count == 1 and .data.clips[0].kind == "neg" and .data.labelled.negative == 1 and .data.labelled.positive == 0' >/dev/null
+curl -fsS -X POST "$URL/api/v1/voice/clips/neg-1700000001-0002/label" -H "$CSRF" -H 'Content-Type: application/json' --data '{"label":"positive"}' | jq -e '.data.id == "pos-1700000001-0002"' >/dev/null
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/voice/clips/pos-1700000001-0002/label" -H "$CSRF" -H 'Content-Type: application/json' --data '{"label":"maybe"}')
+[ "$code" = 400 ] || { echo "voice clip label accepted an unknown label ($code)" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/voice/clips/near-1700000009-0009/label" -H "$CSRF" -H 'Content-Type: application/json' --data '{"label":"positive"}')
+[ "$code" = 404 ] || { echo "label of a missing voice clip did not return 404 ($code)" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/voice/clips/pos-1700000001-0002/label" -H 'Content-Type: application/json' --data '{"label":"negative"}')
+[ "$code" = 403 ] || { echo "voice clip label accepted a write without CSRF ($code)" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X GET "$URL/api/v1/voice/clips/pos-1700000001-0002/label")
+[ "$code" = 405 ] || { echo "voice clip label accepted GET ($code)" >&2; exit 1; }
+# Upload server: off by default, token write-only, send-all queues the store.
+curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.upload.enabled == false and .data.upload.token_set == false and .data.upload.url == ""' >/dev/null
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/voice/clips/upload/send" -H "$CSRF")
+[ "$code" = 409 ] || { echo "clip send without a server did not return 409 ($code)" >&2; exit 1; }
+for bad in '{"url":"ftp://nas/clips"}' '{"url":"http://nas/a b"}' '{"token":"has space"}' '{"device":"a/b"}' '{"delete_after":"yes"}' '{}'; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: application/json' --data "$bad")
+    [ "$code" = 400 ] || { echo "clip upload accepted $bad ($code)" >&2; exit 1; }
+done
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/voice/clips/upload" -H 'Content-Type: application/json' --data '{"url":"http://127.0.0.1:9/clips"}')
+[ "$code" = 403 ] || { echo "clip upload accepted a write without CSRF ($code)" >&2; exit 1; }
+upload_out=$(curl -fsS -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: application/json' --data '{"url":"http://127.0.0.1:9/clips","token":"test-token-123","device":"suite-echo"}')
+printf '%s' "$upload_out" | jq -e '.data.enabled and .data.url == "http://127.0.0.1:9/clips" and .data.device == "suite-echo" and .data.token_set and .data.delete_after == false' >/dev/null
+if printf '%s' "$upload_out" | grep -q 'test-token-123'; then echo "clip upload echoed the token" >&2; exit 1; fi
+if curl -fsS "$URL/api/v1/voice/clips" | grep -q 'test-token-123'; then echo "clip list exposed the token" >&2; exit 1; fi
+[ "$(stat -c %a "$voice_dir/upload-token")" = 600 ] || { echo "clip upload token is not mode 0600" >&2; exit 1; }
+curl -fsS -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: application/json' --data '{"delete_after":true}' | jq -e '.data.delete_after and .data.token_set and .data.url == "http://127.0.0.1:9/clips"' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: application/json' --data '{"delete_after":false}' >/dev/null
+curl -fsS -X POST "$URL/api/v1/voice/clips/upload/send" -H "$CSRF" | jq -e '.data.queued == 1' >/dev/null
+# Nothing listens on port 9: the attempt is recorded as a failure, the clip stays.
+i=0
+until curl -fsS "$URL/api/v1/voice/clips/upload" | jq -e '.data.failed == 1 and .data.last_error != 0 and .data.last_attempt > 0' >/dev/null; do
+    i=$((i+1)); [ "$i" -lt 100 ] || { echo "clip upload failure was not recorded" >&2; exit 1; }; sleep 0.1
+done
+curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.count == 1' >/dev/null
+# End to end: the device's curl uploads to the bundled receiver, and a relabel
+# moves the receiver's copy.
+receiver_dir=$(mktemp -d "${TMPDIR:-/tmp}/le-receiver-XXXXXX")
+receiver_port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+WAKE_CLIPS_TOKEN=test-token-123 python3 tools/wake_clips_receiver.py --out "$receiver_dir/out" --port "$receiver_port" --bind 127.0.0.1 --quiet >/dev/null 2>&1 &
+receiver_pid=$!
+i=0
+until curl -fsS "http://127.0.0.1:$receiver_port/" >/dev/null 2>&1; do i=$((i+1)); [ "$i" -lt 100 ] || { echo "clip receiver did not start" >&2; kill "$receiver_pid"; exit 1; }; sleep 0.1; done
+curl -fsS -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: application/json' --data "{\"url\":\"http://127.0.0.1:$receiver_port/clips\"}" >/dev/null
+curl -fsS -X POST "$URL/api/v1/voice/clips/upload/send" -H "$CSRF" | jq -e '.data.queued == 1' >/dev/null
+i=0
+until [ -f "$receiver_dir/out/positive/suite-echo-pos-1700000001-0002.wav" ]; do i=$((i+1)); [ "$i" -lt 100 ] || { echo "clip did not reach the receiver" >&2; kill "$receiver_pid"; exit 1; }; sleep 0.1; done
+curl -fsS "$URL/api/v1/voice/clips/upload" | jq -e '.data.sent == 1 and .data.failed == 0 and .data.last_error == 0 and .data.last_success > 0' >/dev/null
+curl -fsS -X POST "$URL/api/v1/voice/clips/pos-1700000001-0002/label" -H "$CSRF" -H 'Content-Type: application/json' --data '{"label":"negative"}' >/dev/null
+i=0
+until [ -f "$receiver_dir/out/negative/suite-echo-neg-1700000001-0002.wav" ] && [ ! -e "$receiver_dir/out/positive/suite-echo-pos-1700000001-0002.wav" ]; do i=$((i+1)); [ "$i" -lt 100 ] || { echo "relabel did not move the receiver's copy" >&2; kill "$receiver_pid"; exit 1; }; sleep 0.1; done
+cmp -s "$receiver_dir/out/negative/suite-echo-neg-1700000001-0002.wav" "$voice_dir/neg-1700000001-0002.wav" || { echo "received clip differs from the device copy" >&2; kill "$receiver_pid"; exit 1; }
+kill "$receiver_pid"; wait "$receiver_pid" 2>/dev/null || true
+rm -rf "$receiver_dir"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X GET "$URL/api/v1/voice/clips/upload/send")
+[ "$code" = 405 ] || { echo "clip send accepted GET ($code)" >&2; exit 1; }
+curl -fsS -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: application/json' --data '{"url":"","token":""}' | jq -e '.data.enabled == false and .data.token_set == false' >/dev/null
+[ ! -e "$voice_dir/upload-token" ] || { echo "forgotten clip upload token is still on disk" >&2; exit 1; }
 curl -fsS -X POST "$URL/api/v1/voice/clips/clear" -H "$CSRF" | jq -e '.data.removed == 1' >/dev/null
 curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.count == 0' >/dev/null
 [ "$(stat -c %a "$voice_dir/settings")" = 600 ] || { echo "voice clip settings are not mode 0600" >&2; exit 1; }
-curl -fsS -X PUT "$URL/api/v1/voice/clips" -H "$CSRF" -H 'Content-Type: application/json' --data '{"near_miss_enabled":false}' | jq -e '.data.near_miss_enabled == false' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/voice/clips" -H "$CSRF" -H 'Content-Type: application/json' --data '{"near_miss_enabled":false,"wake_enabled":false}' | jq -e '.data.near_miss_enabled == false and .data.wake_enabled == false' >/dev/null
 echo 'api: ok'

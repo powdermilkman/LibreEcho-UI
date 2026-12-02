@@ -139,6 +139,8 @@ static void make_model_dirs(void) {
 struct capture {
   unsigned int count;
   unsigned int near;
+  unsigned int accepted;
+  size_t accepted_samples;
   struct le_wake_event events[MAX_FRAMES];
 };
 
@@ -154,9 +156,16 @@ static void on_near_miss(const struct le_wake_near_miss *miss,
                          const int16_t *samples, size_t count, void *opaque) {
   struct capture *capture = opaque;
 
-  (void)miss;
   (void)samples;
-  (void)count;
+  /* Accepted wakes reach the same callback with their audio, for training
+   * clips; count them apart from near misses. */
+  if (miss->accepted) {
+    ++capture->accepted;
+    capture->accepted_samples = count;
+    /* The wake event always goes out before its audio. */
+    assert(capture->count > 0);
+    return;
+  }
   ++capture->near;
 }
 
@@ -311,8 +320,12 @@ int main(void) {
                                         &scenario.capture) == 0);
     feed(&scenario, 0.90f, 0.9f);
     assert(scenario.capture.count == 1);
+    /* The accepted window hands over the audio that woke the device. */
+    assert(scenario.capture.accepted == 1);
+    assert(scenario.capture.accepted_samples > 0);
     feed(&scenario, 0.40f, 0.9f);
     assert(scenario.capture.near == 0);
+    assert(scenario.capture.accepted == 1);
     finish(&scenario, &metrics);
     assert(metrics.near_misses == 0);
   }

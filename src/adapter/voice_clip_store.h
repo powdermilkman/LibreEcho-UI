@@ -2,7 +2,9 @@
 #define LIBREECHO_VOICE_CLIP_STORE_H
 
 /*
- * Owner-enabled, bounded store for short voice audio clips (wake near misses).
+ * Owner-enabled, bounded store for short voice audio clips kept to train the
+ * wake word: near misses ("near"), real wakes ("wake"), and clips the owner
+ * has labelled as the wake word ("pos") or not the wake word ("neg").
  *
  * Clips are 16 kHz mono S16_LE WAV files, written under one directory with
  * mode 0600 through a temporary name and rename, so a reader never sees a
@@ -12,7 +14,10 @@
  *
  * File names are "<kind>-<10-digit unix seconds>-<4-digit sequence>.wav". A
  * fixed-width name sorts chronologically, so the oldest clip is the smallest
- * name and eviction needs no timestamps.
+ * name and eviction needs no timestamps. Labelling renames a clip to the
+ * "pos" or "neg" kind with the same time and sequence. When the store is full,
+ * unlabelled clips go first, oldest first; labelled clips are removed only
+ * when nothing unlabelled is left.
  *
  * The directory defaults to the device path below. The environment
  * variable LIBREECHO_VOICE_CLIP_DIR overrides it; that is the test hook used
@@ -28,14 +33,24 @@
 /* Hard per-clip ceiling: 32768 samples is 64 KiB of PCM, which with the WAV
  * header still fits the 128 KiB API response body. */
 #define LE_VOICE_CLIP_MAX_SAMPLES 32768U
-#define LE_VOICE_CLIP_MAX_COUNT 32U
-#define LE_VOICE_CLIP_MAX_BYTES (4U * 1024U * 1024U)
+/* About 250 wake-length clips: enough positives and negatives for a
+ * training run, small next to /data. */
+#define LE_VOICE_CLIP_MAX_COUNT 256U
+#define LE_VOICE_CLIP_MAX_BYTES (16U * 1024U * 1024U)
 #define LE_VOICE_CLIP_ID_MAX 40U
 #define LE_VOICE_CLIP_KIND_MAX 8U
 
 struct le_voice_clip_settings {
     int near_miss_enabled;
+    int wake_enabled;
 };
+
+/* Clip kinds. Unlabelled clips are "near" and "wake"; labels are "pos" and
+ * "neg". */
+#define LE_VOICE_CLIP_KIND_NEAR "near"
+#define LE_VOICE_CLIP_KIND_WAKE "wake"
+#define LE_VOICE_CLIP_KIND_POSITIVE "pos"
+#define LE_VOICE_CLIP_KIND_NEGATIVE "neg"
 
 struct le_voice_clip_entry {
     char id[LE_VOICE_CLIP_ID_MAX];
@@ -48,7 +63,7 @@ struct le_voice_clip_entry {
 /* Upper bound on clips a single list or clear pass will examine. The writer
  * keeps the store at LE_VOICE_CLIP_MAX_COUNT, so this is only a guard against
  * stray files in the directory. */
-#define LE_VOICE_CLIP_LIST_MAX 256U
+#define LE_VOICE_CLIP_LIST_MAX 512U
 
 /* Directory in use: LIBREECHO_VOICE_CLIP_DIR when set and non-empty, otherwise
  * the device default. Never NULL. */
@@ -73,6 +88,11 @@ int le_voice_clip_id_valid(const char *id);
  * choice; anything above it is rejected rather than truncated. */
 int le_voice_clip_write(const char *directory, const char *kind,
                         const int16_t *samples, size_t count, long long now);
+/* As le_voice_clip_write, and copies the new clip's id to stored_id when it
+ * is non-NULL and large enough. */
+int le_voice_clip_write_id(const char *directory, const char *kind,
+                           const int16_t *samples, size_t count, long long now,
+                           char *stored_id, size_t stored_id_size);
 
 /* List up to `capacity` clips, oldest first. Returns the number written, or
  * -1 on error. A missing directory lists as empty. */
@@ -84,11 +104,73 @@ int le_voice_clip_list(const char *directory, struct le_voice_clip_entry *entrie
 int le_voice_clip_path(const char *directory, const char *id,
                        char *path, size_t size);
 
+/* 1 when the kind is an owner label ("pos" or "neg"). */
+int le_voice_clip_kind_labelled(const char *kind);
+
+/* Label one clip by renaming it to the "pos" or "neg" kind, keeping its time
+ * and sequence; the new id is written to new_id. Relabelling is allowed and
+ * labelling with the clip's current kind is a no-op. Returns 1 when done, 0
+ * when the clip is absent, -1 on a bad id or label, or an I/O error. */
+int le_voice_clip_label(const char *directory, const char *id,
+                        const char *label, char *new_id, size_t new_id_size);
+
 /* Delete one clip. 1 when removed, 0 when absent, -1 on error or bad id. */
 int le_voice_clip_delete(const char *directory, const char *id);
 
 /* Delete every clip. Returns the number removed, or -1 on error. */
 int le_voice_clip_clear(const char *directory);
+
+/*
+ * Upload to an owner-chosen server. Off until the owner saves a URL. Each new
+ * clip, each relabelled clip and an explicit "send all" are POSTed one at a
+ * time as multipart/form-data (field "clip" = the WAV, plus "id", "kind" and
+ * "device") by the device's curl, in a detached process, so the caller never
+ * waits on the network. The token is kept in a separate mode 0600 file in curl
+ * config syntax and passed with --config, so it never appears in argv and is
+ * never reported back by the API. Results land in an "upload-status" file.
+ *
+ * LIBREECHO_VOICE_CLIP_CURL overrides the curl binary (/usr/bin/curl) and
+ * LIBREECHO_VOICE_CLIP_CA the CA bundle used for https.
+ */
+#define LE_VOICE_CLIP_UPLOAD_URL_MAX 256U
+#define LE_VOICE_CLIP_UPLOAD_TOKEN_MAX 128U
+#define LE_VOICE_CLIP_DEVICE_MAX 33U
+
+struct le_voice_clip_upload {
+    char url[LE_VOICE_CLIP_UPLOAD_URL_MAX]; /* empty: uploads are off */
+    char device[LE_VOICE_CLIP_DEVICE_MAX];  /* empty: the hostname */
+    int delete_after;                       /* delete a clip once sent */
+    int token_set;                          /* reported only, never the token */
+};
+
+struct le_voice_clip_upload_status {
+    long long last_success; /* unix seconds of the last clip accepted, 0 = never */
+    long long last_attempt; /* unix seconds the last batch finished, 0 = never */
+    int last_error;         /* curl exit code of the last failure in that batch, 0 = none */
+    unsigned sent;          /* clips accepted in the last batch */
+    unsigned failed;        /* clips refused or unreachable in the last batch */
+};
+
+/* http:// or https:// with a host, printable ASCII without spaces or quotes. */
+int le_voice_clip_upload_url_valid(const char *url);
+/* 1..127 bytes of [A-Za-z0-9._~+/=-]. */
+int le_voice_clip_upload_token_valid(const char *token);
+/* 1..32 bytes of [A-Za-z0-9._-]. */
+int le_voice_clip_upload_device_valid(const char *device);
+
+/* Load returns 0 with uploads off when nothing is saved. Save writes url,
+ * device and delete_after atomically at mode 0600 (token_set is ignored). */
+int le_voice_clip_upload_load(const char *directory, struct le_voice_clip_upload *upload);
+int le_voice_clip_upload_save(const char *directory, const struct le_voice_clip_upload *upload);
+/* Store the token (mode 0600), or remove it when token is empty. */
+int le_voice_clip_upload_token_save(const char *directory, const char *token);
+int le_voice_clip_upload_status_load(const char *directory,
+                                     struct le_voice_clip_upload_status *status);
+
+/* Send the named clips in a detached process. Returns 1 when started, 0 when
+ * uploads are off or there is nothing to send, -1 on error. */
+int le_voice_clip_upload_send(const char *directory, const char *const *ids,
+                              unsigned count);
 
 /* Serialize a 44-byte RIFF/WAVE header for `count` mono S16 samples. */
 void le_voice_clip_wav_header(unsigned char header[44], size_t count);
