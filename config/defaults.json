@@ -14,7 +14,7 @@
   "led_visualizer_enabled": true,
   "wake_word": "Alexa",
   "wake_enabled": true,
-  "wake_sensitivity": 68,
+  "wake_sensitivity": 50,
   "voice_pipeline_mode": "home-assistant",
   "privacy_active_ping": false,
   "bind": "127.0.0.1:8080"

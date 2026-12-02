@@ -11,6 +11,51 @@ def text(f,v):
  if isinstance(v,str):v=v.encode()
  return var((f<<3)|2)+var(len(v))+v
 def frame(t,b=b''):return b'\0'+var(len(b))+var(t)+b
+# Minimal ONNX protobuf writer, matching tests/test_wake_model.c: the daemon
+# validates graph names/opsets, not tensor shapes, so these fixtures pass the
+# same contract a staged folder must pass.
+def pb_varint(v):
+ out=bytearray()
+ while v>127:out.append((v&127)|128);v>>=7
+ out.append(v);return bytes(out)
+def pb_tag(field,wire):return pb_varint((field<<3)|wire)
+def pb_len(field,body):return pb_tag(field,2)+pb_varint(len(body))+body
+def pb_str(field,value):return pb_len(field,value.encode())
+def pb_uint(field,value):return pb_tag(field,0)+pb_varint(value)
+def tflite_model():
+ # A minimal microWakeWord-shaped TFLite FlatBuffer (int8 [1,3,40] in, uint8
+ # [1,1] out, one LOGISTIC operator), as tests/test_wake_model.c builds it.
+ b=bytearray()
+ def alloc(n):
+  while len(b)%4:b.append(0)
+  at=len(b);b.extend(bytes(n));return at
+ def u16(at,v):struct.pack_into('<H',b,at,v)
+ def u32(at,v):struct.pack_into('<I',b,at,v&0xffffffff)
+ def field(t,i,v):u32(t+4+4*i,v)
+ def offset(at,child):u32(at,child-at)
+ def end(t,present):
+  vt=alloc(4+2*len(present));u16(vt,4+2*len(present));u16(vt+2,4+4*len(present))
+  for i,on in enumerate(present):u16(vt+4+2*i,4+4*i if on else 0)
+  u32(t,t-vt)
+ def ints(values):
+  v=alloc(4+4*len(values));u32(v,len(values))
+  for i,x in enumerate(values):u32(v+4+4*i,x)
+  return v
+ def tables(n):v=alloc(4+4*n);u32(v,n);return v
+ def tensor(kind,dims):
+  t=alloc(12);offset(t+4,ints(dims));field(t,1,kind);end(t,[1,1]);return t
+ root=alloc(4);model=alloc(36);codes=tables(1);code=alloc(20);field(code,3,14);end(code,[0,0,0,1])
+ offset(codes+4,code);offset(model+8,codes);subgraphs=tables(1)
+ sub=alloc(20);tensors=tables(2);offset(tensors+4,tensor(9,[1,3,40]));offset(tensors+8,tensor(3,[1,1]))
+ offset(sub+4,tensors);offset(sub+8,ints([0]));offset(sub+12,ints([1]))
+ ops=tables(1);op=alloc(8);field(op,0,0);end(op,[1]);offset(ops+4,op);offset(sub+16,ops);end(sub,[1,1,1,1])
+ offset(subgraphs+4,sub);offset(model+12,subgraphs);end(model,[0,1,1,0,0,0,0,0]);u32(root,model)
+ b.extend(bytes(max(0,1200-len(b))));return bytes(b)
+def write_staged_wake_model(root,name):
+ d=root/'wakeword-models'/name;d.mkdir(parents=True,exist_ok=True)
+ (d/(name+'.tflite')).write_bytes(tflite_model())
+ (d/(name+'.json')).write_text(json.dumps({'type':'micro','version':2,'wake_word':name.replace('_',' ').title(),'model':name+'.tflite','micro':{'probability_cutoff':0.97,'sliding_window_size':5,'feature_step_size':10,'tensor_arena_size':26080}}))
+ return d
 def recvvar(s):
  v=0
  for i in range(5):
@@ -82,7 +127,7 @@ class Daemon(unittest.TestCase):
   self.assertTrue(os.access(BIN,os.X_OK), 'daemon executable is missing')
   self.tmp=tempfile.TemporaryDirectory(prefix='esphomed-',dir=os.environ.get('TMPDIR'));self.p=pathlib.Path(self.tmp.name)
   self.config=self.p/'config.json';self.config.write_text(json.dumps(getattr(self,'config_fields',{'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':''})))
-  self.privacy=self.p/'privacy';self.privacy.write_text('0\n');self.bus=self.p/'system.pcm';os.mkfifo(self.bus);self.busfd=os.open(self.bus,os.O_RDONLY|os.O_NONBLOCK);self.busbytes=bytearray()
+  self.privacy=self.p/'privacy';self.privacy.write_text('0\n');self.audio_dir=self.p/(getattr(self,'audio_subdir',''));self.audio_dir.mkdir(exist_ok=True);self.bus=self.audio_dir/'system.pcm';os.mkfifo(self.bus);self.busfd=os.open(self.bus,os.O_RDONLY|os.O_NONBLOCK);self.busbytes=bytearray()
   self.adapters={k:Adapter(self.p/(k+'.sock'),k) for k in ('audio','wake','radio','timer','led','agent')}
   s=socket.socket();s.bind(('127.0.0.1',0));self.port=s.getsockname()[1];s.close();self.clients=[]
   cmd=[BIN,'--port',str(self.port),'--bind','127.0.0.1']+(['--plaintext'] if getattr(self,'plaintext',True) else [])+['--config',str(self.config),'--status-file',str(self.p/'status.json'),'--privacy-state',str(self.privacy),'--audio-bus',str(self.bus),'--mdns-socket',str(self.p/'missing-mdns')]
@@ -165,8 +210,8 @@ class Fixture(Daemon):
   self.assertEqual(len([r for r in self.adapters['audio'].calls if r['cmd']=='set_mute']),before)
   self.s.sendall(frame(115,num(1,0)+text(2,'fixture-timer')+text(3,'tea')+num(4,60)+num(5,45)+num(6,1)))
   self.assertEqual(self.wait_call('timer','remote_event')['args'],{'event_type':0,'timer_id':'fixture-timer','name':'tea','total_seconds':60,'seconds_left':45,'is_active':True})
-  self.s.sendall(frame(121));self.assertEqual(receive(self.s)[0],122);self.s.sendall(frame(123,text(1,'alexa_v0.1')));self.assertEqual(receive(self.s)[0],122)
-  self.assertEqual(self.wait_call('wake','set_word')['args'],{'word':'Alexa'});self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'alexa_v0.1')
+  self.s.sendall(frame(121));self.assertEqual(receive(self.s)[0],122);self.s.sendall(frame(123,text(1,'alexa')));self.assertEqual(receive(self.s)[0],122)
+  self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'alexa');self.assertFalse(any(r['cmd']=='set_word' for r in self.adapters['wake'].calls),'selection restarts the wake service instead of reloading its word')
  def test_owner_overlap_error_cleanup_and_negative_announcement(self):
   self.hello();self.s.sendall(frame(89,num(1,1)+num(2,4)));time.sleep(.05)
   other=self.connect();other.sendall(frame(1));self.assertEqual(receive(other)[0],2);other.sendall(frame(89,num(1,1)+num(2,4)));self.assertEqual(other.recv(1),b'')
@@ -326,10 +371,30 @@ class Fixture(Daemon):
   import signal
   saved=json.loads(self.config.read_text());saved['wake_word']='Local saved word';self.config.write_text(json.dumps(saved));self.hello();self.s.sendall(frame(123));self.assertEqual(receive(self.s)[0],122)
   saved=json.loads(self.config.read_text());self.assertEqual(saved.get('esphome_active_wake_word'),'');self.assertEqual(saved['wake_word'],'Local saved word');self.proc.send_signal(signal.SIGHUP);time.sleep(.1)
-  self.s=self.connect();self.hello();self.s.sendall(frame(121));t,b=receive(self.s);self.assertEqual(t,122);self.assertNotIn(text(2,'alexa_v0.1'),b)
+  self.s=self.connect();self.hello();self.s.sendall(frame(121));t,b=receive(self.s);self.assertEqual(t,122);self.assertNotIn(text(2,'alexa'),b)
   a=self.adapters['wake'];a.wait_streams();a.samples(0);a.wake(100);self.s.sendall(frame(7));self.assertEqual(receive(self.s),(8,b''))
-  self.s.sendall(frame(123,text(1,'alexa_v0.1')));self.assertEqual(receive(self.s)[0],122);self.assertEqual(self.wait_call('wake','set_word')['args'],{'word':'Alexa'});self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'alexa_v0.1');self.assertEqual(json.loads(self.config.read_text())['wake_word'],'Local saved word')
- def test_finite_chunked_wav_decodes_before_completion(self):
+  self.s.sendall(frame(123,text(1,'alexa')));self.assertEqual(receive(self.s)[0],122);self.assertFalse(any(r['cmd']=='set_word' for r in self.adapters['wake'].calls));self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'alexa');self.assertEqual(json.loads(self.config.read_text())['wake_word'],'Local saved word')
+ def test_wake_models_list_phrases_and_apply_selection(self):
+  write_staged_wake_model(self.p,'ok_nabu');write_staged_wake_model(self.p,'hey_jarvis')
+  self.hello();self.s.sendall(frame(121));t,b=receive(self.s);self.assertEqual(t,122)
+  self.assertIn(text(1,'alexa'),b);self.assertIn(text(2,'Alexa'),b)
+  self.assertIn(text(1,'ok_nabu'),b);self.assertIn(text(2,'Ok Nabu'),b)
+  self.assertIn(text(1,'hey_jarvis'),b);self.assertIn(text(2,'Hey Jarvis'),b)
+  self.s.sendall(frame(123,text(1,'ok_nabu')));self.assertEqual(receive(self.s)[0],122)
+  self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'ok_nabu')
+  self.assertEqual((self.p/'wake-model').read_text().strip(),'ok_nabu')
+  self.s.sendall(frame(121));t,b=receive(self.s);self.assertIn(text(2,'ok_nabu'),b)
+  self.assertFalse(any(r['cmd']=='set_word' for r in self.adapters['wake'].calls),'a model change restarts the wake service instead of reloading its word')
+def test_unknown_wake_model_id_closes_the_client(self):
+  self.hello();self.s.sendall(frame(123,text(1,'no_such_model')));self.assertEqual(self.s.recv(1),b'')
+def test_vanished_selected_model_falls_back_to_stock(self):
+  import signal,shutil
+  folder=write_staged_wake_model(self.p,'ok_nabu');self.hello();self.s.sendall(frame(123,text(1,'ok_nabu')));self.assertEqual(receive(self.s)[0],122)
+  self.assertEqual((self.p/'wake-model').read_text().strip(),'ok_nabu')
+  shutil.rmtree(folder);self.proc.send_signal(signal.SIGHUP);time.sleep(.3);self.s=self.connect();self.hello();self.s.sendall(frame(121));t,b=receive(self.s);self.assertEqual(t,122)
+  self.assertIn(text(2,'alexa'),b);self.assertFalse((self.p/'wake-model').exists(),'a vanished selection file is dropped')
+  self.assertEqual(json.loads(self.config.read_text())['esphome_active_wake_word'],'alexa')
+def test_finite_chunked_wav_decodes_before_completion(self):
   wav=io.BytesIO()
   with wave.open(wav,'wb') as w:w.setnchannels(1);w.setsampwidth(2);w.setframerate(48000);w.writeframes(struct.pack('<h',1700)*1000)
   data=wav.getvalue()
@@ -548,4 +613,68 @@ class ServerWakeDefaultOff(Daemon):
   time.sleep(.3);self.s.settimeout(.3)
   with self.assertRaises(TimeoutError):receive(self.s)
   a.wake(4000);self.s.settimeout(3);t,b=receive(self.s);self.assertEqual(t,90);self.assertIn(num(1,1),b);self.assertNotIn(num(3,3),b)
+# Media duck across an HA voice turn. The production engine republishes
+# <bus root>/status.json on every bus-state change; these fixtures stand in for
+# the engine, and the bus FIFO shows whether esphomed feeds the system bus.
+def media_status(playing):
+ # Byte-for-byte the engine's document (playback_status.c) for the media bus
+ # alone: "active" is a bus name, so a naive substring lookup for "media"
+ # would read its value instead of the buses.media flag.
+ return ('{"state":"%s","active":%s,"buses":{"media":%s,"system":false,'
+  '"announcement":false,"alarm":false}}\n' % ('playing' if playing else 'idle',
+  '"media"' if playing else 'null','true' if playing else 'false'))
+class DuckCase(Daemon):
+ audio_subdir='audio'
+ config_fields=API_HA_CONFIG
+ def setUp(self):
+  super().setUp();(self.audio_dir/'status.json').write_text(media_status(True))
+ def drain(self):
+  got=0
+  while True:
+   try:b=os.read(self.busfd,65536)
+   except BlockingIOError:return got
+   if not b:return got
+   self.busbytes+=b;got+=len(b)
+ def feed_started(self,seconds=2):
+  end=time.monotonic()+seconds
+  while time.monotonic()<end:
+   self.drain()
+   if self.busbytes:return True
+   time.sleep(.01)
+  return False
+ def open_turn(self):
+  self.hello();self.s.sendall(frame(89,num(1,1)+num(2,4)));self.adapters['wake'].wait_streams()
+  for i in range(0,6400,320):self.adapters['wake'].samples(i)
+  time.sleep(.1);self.adapters['wake'].wake(4000);self.assertEqual(receive(self.s)[0],90)
+class DuckOnWake(DuckCase):
+ def test_wake_during_media_feeds_the_system_bus(self):
+  self.open_turn()
+  self.assertTrue(self.feed_started(),'wake during media playback must duck before the reply')
+class DuckIdle(Daemon):
+ def test_wake_without_media_feeds_nothing(self):
+  self.hello();self.s.sendall(frame(89,num(1,1)+num(2,4)));self.adapters['wake'].wait_streams()
+  for i in range(0,6400,320):self.adapters['wake'].samples(i)
+  time.sleep(.1);self.adapters['wake'].wake(4000);self.assertEqual(receive(self.s)[0],90)
+  time.sleep(.3)
+  try:b=os.read(self.busfd,65536)
+  except BlockingIOError:b=b''
+  self.assertEqual(b,b'','a turn with no media must not power the output early')
+class DuckReleasesOnError(DuckCase):
+ def test_failed_turn_stops_the_feed(self):
+  self.open_turn()
+  self.assertTrue(self.feed_started(),'duck must be engaged before the failure')
+  self.s.sendall(frame(92,num(1,0)))
+  time.sleep(.3);self.drain();self.busbytes=bytearray()
+  time.sleep(.3);self.drain()
+  self.assertEqual(self.busbytes,bytearray(),'a failed turn must release the duck')
+class DuckServerWakeStartsOnHaWake(DuckCase):
+ config_fields=dict(SERVER_WAKE_CONFIG)
+ def test_continuous_stream_is_quiet_until_ha_reports_wake(self):
+  self.hello();self.s.sendall(frame(89,num(1,1)+num(2,4)));self.adapters['wake'].wait_streams()
+  for i in range(0,6400,320):self.adapters['wake'].samples(i)
+  self.assertEqual(receive(self.s)[0],90)
+  time.sleep(.3);self.drain()
+  self.assertEqual(self.busbytes,bytearray(),'the continuous server-wake stream must not duck')
+  self.s.sendall(frame(92,num(1,10)))
+  self.assertTrue(self.feed_started(),'HA reporting the wake word must start the duck')
 if __name__=='__main__':unittest.main()

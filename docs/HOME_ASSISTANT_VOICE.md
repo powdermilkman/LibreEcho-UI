@@ -5,7 +5,7 @@ Home Assistant owns the STT, conversation/intent and TTS pipeline after wake:
 
 ```text
 Echo microphones -> calibration / AEC / beam selection
-                 -> local openWakeWord
+                 -> local microWakeWord
                  -> ESPHome native API (Noise, TCP 6053)
                  -> Home Assistant Assist
                     -> selected STT / conversation agent / TTS
@@ -274,12 +274,13 @@ before it resumes, giving one pause instead of a stutter. If no data arrives for
 3 s after the reply started, typically TCP backing off after the Wi-Fi dropped
 frames, the device opens a new connection to the same URL. Home Assistant
 serves the stream again from its cache, so the device skips the bytes it
-already has. A replay that starts with different bytes, or ends before them, fails. From the end of speech until the first audio, and whenever the stream
-stalls between sentences, the device feeds the speaker silence. This hides the
+already has. A replay that starts with different bytes, or ends before them, fails. From the start of a turn, the device feeds the speaker silence. This hides the
 audio output's power-up behind STT and the agent, and keeps the output from
-shutting down mid-reply. Media is ducked from the end of speech, as it is
-during the reply. A reply fails if no data arrives
-for 20 s, or if it runs past 180 s or 32 MiB.
+shutting down mid-reply. When music is playing, the same silence keeps the
+engine's media duck engaged from the wake (on-device or Home Assistant's
+server-side wake) through listening, the agent, the reply and any continued
+listening, and it is released when the turn ends by any path. A reply fails if
+no data arrives for 20 s, or if it runs past 180 s or 32 MiB.
 
 These protocol contracts are host-verification targets, not a claim that this
 image has been deployed or acoustically tested. Protocol/framing, audio and
@@ -310,13 +311,18 @@ an unrelated listener reports false. Audio/capture readiness remains separately
 gated by adapter and privacy state; neither field probes dormant Custom
 Whisper/Piper endpoints in HA mode.
 
-Native wake selection is persisted independently as `esphome_active_wake_word`
-(default Alexa, empty disabled, or `alexa_v0.1`) and survives ordinary config
-saves. Validated `set_word` reloads
-the existing inference worker with a bounded five-second wait; the satellite
-allows six seconds for that transaction while ordinary adapter deadlines stay
-at 500 ms. Host lifecycle tests script only ONNX compute; trained-model quality
-and hardware capture through reload remain separate acceptance gates.
+Native wake selection is persisted independently and survives ordinary config
+saves. `esphome_active_wake_word`
+mirrors the selection file (`/data/libreecho/config/wake-model`): the stock
+`alexa`, an owner-staged folder name, or empty for disabled. The Home
+Assistant voice configuration lists the stock model plus every valid staged
+model with a derived phrase ("Ok Nabu" for `ok_nabu`); selecting a listed id or
+an empty list writes the same selection file the web UI uses and restarts the
+wake service, which bounces `micd` as well because it holds waked's only stream
+offer. Unknown ids close the session rather than silently keeping the old word.
+A staged model that disappears falls back to the stock model. Host lifecycle
+tests script only engine compute; trained-model quality and hardware capture
+through reload remain separate acceptance gates.
 
 ## Transitions and failures
 

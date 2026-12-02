@@ -1,5 +1,5 @@
-"""Media player state from the audio engine's media bus: music from Sendspin (Music Assistant), AirPlay
-or Bluetooth shows as playing in Home Assistant. Real daemon, private fixture files only; --media-status
+"""Media player state from the audio engine's media bus: music from Sendspin (Music Assistant), Bluetooth
+or any other sender shows as playing in Home Assistant. Real daemon, private fixture files only; --media-status
 points at a temp file standing in for /run/libreecho-audio/status.json. The radio's own paused state and
 the satellite's own playback keep priority; a missing or malformed file reads as idle."""
 import json,os,pathlib,tempfile,time,unittest
@@ -28,21 +28,24 @@ class MediaSources(Daemon):
   return seen
  def test_media_bus_shows_playing_and_returns_to_idle(self):
   self.hello();self.s.sendall(frame(20));self.assertEqual(self.state(IDLE),IDLE,'no status file reads as idle')
-  for source in ('sendspin','airplay2','bluetooth'):
-   self.engine(json.dumps({'state':'playing','active':source,'media':True,'system':False,'announcement':False,'alarm':False}))
+  for source in ('sendspin','bluetooth'):
+   self.engine(json.dumps({'state':'playing','active':'media','source':source,'buses':{'media':True,'system':False,'announcement':False,'alarm':False}}))
    self.assertEqual(self.state(PLAYING),PLAYING,source+' on the media bus is playing')
-   self.engine(json.dumps({'state':'idle','media':False}));self.assertEqual(self.state(IDLE),IDLE,source+' stopped')
+   self.engine(json.dumps({'state':'idle','active':None,'buses':{'media':False,'system':False,'announcement':False,'alarm':False}}));self.assertEqual(self.state(IDLE),IDLE,source+' stopped')
  def test_only_the_media_bus_counts(self):
   self.hello();self.s.sendall(frame(20));self.assertEqual(self.state(IDLE),IDLE)
   # Alarms, system sounds and announcements are not media; nor is a value that is not a real true.
-  for document in ('{"state":"alarm","media":false,"alarm":true}','{"state":"announcing","announcement":true}',
-                   '{"state":"playing","media":"true"}','{"state":"playing","media":1}','{"media":true','not json','',
-                   '{"nested":{"media":true}}','{"media":true,"media":false}'):
+  # The engine publishes {"state","active","buses":{"media","system","announcement","alarm"}}; "media" as
+  # the value of "active" or at the top level is not the media bus flag.
+  for document in ('{"state":"alarm","active":"alarm","buses":{"media":false,"alarm":true}}',
+                   '{"state":"announcing","active":"announcement","buses":{"media":false,"announcement":true}}',
+                   '{"state":"playing","active":"media","buses":{"media":"true"}}','{"state":"playing","buses":{"media":1}}',
+                   '{"buses":{"media":true}','not json','','{"media":true}','{"nested":{"media":true}}'):
    self.engine(document);time.sleep(.6);self.assertEqual(self.state(IDLE,seconds=.6),IDLE,document)
-  self.engine('{"media":true}');self.assertEqual(self.state(PLAYING),PLAYING)
+  self.engine('{"state":"playing","active":"media","buses":{"media":true}}');self.assertEqual(self.state(PLAYING),PLAYING)
   self.media.unlink();self.assertEqual(self.state(IDLE),IDLE,'a removed status file reads as idle')
  def test_paused_radio_keeps_its_state_over_the_media_bus(self):
   self.hello();self.s.sendall(frame(20));self.assertEqual(self.state(IDLE),IDLE)
   self.adapters['radio'].status={'playing':False,'paused':True};self.assertEqual(self.state(PAUSED),PAUSED)
-  self.engine('{"media":true}');time.sleep(.6);self.assertEqual(self.state(PAUSED,seconds=.6),PAUSED)
+  self.engine('{"state":"playing","active":"media","buses":{"media":true}}');time.sleep(.6);self.assertEqual(self.state(PAUSED,seconds=.6),PAUSED)
 if __name__=='__main__':unittest.main()
