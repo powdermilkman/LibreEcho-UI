@@ -49,6 +49,22 @@ static void test_code_and_key_id(void)
     CHECK(!strstr(CODE, a.id));
 }
 
+static void test_phrase(void)
+{
+    struct le_peer_key a, b, c;
+    char longest[66];
+    CHECK(!le_peer_key_from_phrase(&a, "LibreEcho wake arbitration open v1") && a.set);
+    CHECK(!le_peer_key_from_phrase(&b, "LibreEcho wake arbitration open v1") && !memcmp(a.secret, b.secret, LE_PEER_KEY_BYTES) && !strcmp(a.id, b.id));
+    CHECK(!le_peer_key_from_phrase(&c, "LibreEcho wake arbitration open v2") && memcmp(a.secret, c.secret, LE_PEER_KEY_BYTES));
+    CHECK(le_peer_key_from_phrase(&c, "short") < 0);
+    CHECK(le_peer_key_from_phrase(&c, " leading space") < 0 && le_peer_key_from_phrase(&c, "trailing space ") < 0);
+    CHECK(le_peer_key_from_phrase(&c, "new\nline in it") < 0 && le_peer_key_from_phrase(&c, NULL) < 0);
+    memset(longest, 'x', 65); longest[65] = 0;
+    CHECK(le_peer_key_from_phrase(&c, longest) < 0);
+    longest[64] = 0;
+    CHECK(!le_peer_key_from_phrase(&c, longest));
+}
+
 static void test_key_file(void)
 {
     char dir[] = "/tmp/le-peer-auth-XXXXXX", path[128], tmp[140];
@@ -179,6 +195,7 @@ int main(void)
 {
     test_hmac_vectors();
     test_code_and_key_id();
+    test_phrase();
     test_key_file();
     test_seal_open();
     test_replay_cache_fails_closed();

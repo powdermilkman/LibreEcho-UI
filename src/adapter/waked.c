@@ -50,7 +50,8 @@
  * the house key beside it. Fixed paths, not arguments: the init script ships
  * in the ramdisk and must work with older waked payloads. */
 #define DEFAULT_WEB_CONFIG "/data/libreecho/config/web-config.json"
-#define DEFAULT_PEER_KEY "/data/libreecho/config/peer.key"
+/* Wake arbitration trusts the devices on the network: no key file. */
+#define DEFAULT_PEER_KEY ""
 /* The wake word's level is measured over this much audio before detection. */
 #define ARB_LEVEL_SAMPLES (LE_VOICE_AEC_RATE * 8U / 10U)
 
@@ -426,10 +427,15 @@ static uint64_t monotonic_milliseconds(void) {
   return monotonic_nanoseconds() / 1000000ULL;
 }
 
-/* Level of the ARB_LEVEL_SAMPLES before the detection, from the preroll. */
-static int wake_level(const struct waked_ipc *ipc, uint64_t detection_sample) {
-  static int16_t window[ARB_LEVEL_SAMPLES];
+/* Level of the ARB_LEVEL_SAMPLES before the detection and the wake word's
+ * signal-to-noise ratio over the whole preroll before it. */
+static int wake_level(const struct waked_ipc *ipc, uint64_t detection_sample,
+                      int *snr) {
+  static int16_t window[PREROLL_SAMPLES];
   uint64_t end = detection_sample, start, held;
+  size_t level_count;
+
+  *snr = 0;
   size_t count, i, position;
 
   if (!ipc->preroll || !ipc->samples_written)
@@ -438,7 +444,7 @@ static int wake_level(const struct waked_ipc *ipc, uint64_t detection_sample) {
     end = ipc->samples_written;
   held = ipc->samples_written < PREROLL_SAMPLES ? ipc->samples_written
                                                 : PREROLL_SAMPLES;
-  start = end > ARB_LEVEL_SAMPLES ? end - ARB_LEVEL_SAMPLES : 0;
+  start = end > PREROLL_SAMPLES ? end - PREROLL_SAMPLES : 0;
   if (start < ipc->samples_written - held)
     start = ipc->samples_written - held;
   if (end <= start)
@@ -450,23 +456,25 @@ static int wake_level(const struct waked_ipc *ipc, uint64_t detection_sample) {
              PREROLL_SAMPLES;
   for (i = 0; i < count; ++i)
     window[i] = ipc->preroll[(position + i) % PREROLL_SAMPLES];
-  return le_wake_level(window, count);
+  *snr = le_wake_snr(window, count);
+  level_count = count < ARB_LEVEL_SAMPLES ? count : ARB_LEVEL_SAMPLES;
+  return le_wake_level(window + count - level_count, level_count);
 }
 
 /* A wake was detected here. With nearest-device answering on, it is held
  * until the other devices' claims are in; otherwise it goes out at once. */
 static void wake_detected_here(struct waked_ipc *ipc,
                                const struct le_wake_event *event) {
-  int level, rc;
+  int level, snr, rc;
 
   if (ipc->arb_pending) {
     fprintf(stderr, "waked: wake ignored: the previous one is "
                     "still being settled\n");
     return;
   }
-  level = wake_level(ipc, event->detection_sample);
+  level = wake_level(ipc, event->detection_sample, &snr);
   rc = le_wake_arbiter_claim(&ipc->arbiter, monotonic_milliseconds(),
-                             (long long)time(NULL), level,
+                             (long long)time(NULL), snr, level,
                              le_wake_score_milli(event->score));
   if (rc == LE_WAKE_ARB_OFF) {
     publish_wake_event(ipc, event);
@@ -623,8 +631,8 @@ static void handle_control_client(struct waked_ipc *ipc,
                                   int client_fd) {
   char message[LE_ADAPTER_MSG_MAX];
   char command[64];
-  char status[1536];
-  char arbitration[192];
+  char status[1664];
+  char arbitration[320];
   char *args = NULL;
   unsigned long id = 0;
 
