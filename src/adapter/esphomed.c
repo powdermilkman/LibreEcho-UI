@@ -376,7 +376,8 @@ static void device_info(struct client *c){unsigned char b[512];struct ep_writer 
 #define SERVICE_SET_RING_KEY 62U
 #define LIST_SERVICES_TYPE 41U
 #define EXECUTE_SERVICE_TYPE 42U
-#define SERVICE_TEXT_MAX 200U
+/* audiod speak takes at most 511 bytes of text (#542). */
+#define SERVICE_TEXT_MAX 500U
 #define SERVICE_NAME_MAX 48U
 #define SERVICE_RING_MAX_SECONDS 300U
 #define SERVICE_RING_OWNER "esphome-action"
@@ -412,9 +413,9 @@ static int svc_colour(const char *s,unsigned *r,unsigned *g,unsigned *b){unsigne
 /* Index into led_effects (Solid, Pulse, Flash), exact match as listed to Home Assistant. */
 static int svc_effect(const char *s){for(unsigned i=0;i<NELEM(led_effects);i++)if(!strcmp(s,led_effects[i]))return (int)i;return -1;}
 static int service_execute(const void *p,size_t n){struct svc_value v[3];unsigned count=0;unsigned key=(unsigned)ep_get_uint(p,n,1,0);
- char text[SERVICE_TEXT_MAX+1],escaped[2*SERVICE_TEXT_MAX+16],args[512];
+ char text[SERVICE_TEXT_MAX+1],escaped[2*SERVICE_TEXT_MAX+16],args[2*SERVICE_TEXT_MAX+64];
  if(service_call(p,n,v,NELEM(v),&count))return -1;
- if(key==SERVICE_ANNOUNCE_KEY){if(count!=1||svc_text(&v[0],text,sizeof text)||!svc_plain_text(text))return -1;
+ if(key==SERVICE_ANNOUNCE_KEY){if(count!=1||svc_text(&v[0],text,sizeof text)||!svc_plain_text(text)){fprintf(stderr,"esphomed: announce refused: text must be 1 to %u bytes with no control characters\n",SERVICE_TEXT_MAX);return -1;}
   if(S.turn||S.playing)return 0;json_escape(escaped,sizeof escaped,text);snprintf(args,sizeof args,"{\"text\":\"%s\"}",escaped);return job(S.audio_path,"speak",args,0,0)?-1:0;}
  if(key==SERVICE_PLAY_SOUND_KEY){char name[SERVICE_NAME_MAX+2];if(count!=1||svc_text(&v[0],name,sizeof name)||!svc_sound_name(name))return -1;
   if(S.turn||S.playing)return 0;snprintf(args,sizeof args,"{\"name\":\"%s\"}",name);return job(S.audio_path,"sample",args,0,0)?-1:0;}

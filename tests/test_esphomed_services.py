@@ -1,7 +1,7 @@
 """User-defined ESPHome services (#397): announce, play_sound and set_ring. Real daemon, fake
 audiod/ledd sockets, raw frames. Each call reaches the existing daemon command (audiod speak,
 audiod sample, ledd pattern); malformed arguments close that client before any change."""
-import struct,time,unittest
+import os,struct,time,unittest
 from test_esphomed import Daemon,frame,num,receive,text
 from test_esphomed_led_light import all_fields,fixed
 
@@ -60,9 +60,17 @@ class Announce(Services):
   self.subscribe();self.s.sendall(call(ANNOUNCE,string_arg('Dinner is ready "now"')))
   self.assertEqual(self.wait_for(lambda:self.last_args('audio','speak')),{'text':'Dinner is ready "now"'})
  def test_malformed_text_closes_client_without_speaking(self):
-  for bad in ('','a'*201,'hi\nthere'):
+  for bad in ('','a'*501,'hi\nthere'):
    self.fresh_client();self.s.sendall(call(ANNOUNCE,string_arg(bad)));self.assert_closed()
   time.sleep(.1);self.assertEqual(self.calls('audio','speak'),[])
+  # A refused announcement is named in the daemon log (#542), once per refusal.
+  os.set_blocking(self.proc.stderr.fileno(),False);log=self.proc.stderr.read() or b''
+  self.assertEqual(log.count(b'esphomed: announce refused: text must be 1 to 500 bytes'),3)
+ def test_long_announcement_up_to_the_speak_limit_is_spoken(self):
+  # audiod speak holds 511 bytes of text; 500 is accepted whole, quotes and all (#542).
+  long='"'*250+'a'*250
+  self.subscribe();self.s.sendall(call(ANNOUNCE,string_arg(long)))
+  self.assertEqual(self.wait_for(lambda:self.last_args('audio','speak')),{'text':long})
 
 class PlaySound(Services):
  def test_play_sound_plays_the_bundled_sample(self):
