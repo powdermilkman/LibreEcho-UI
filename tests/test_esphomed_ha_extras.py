@@ -6,7 +6,7 @@ import os,pathlib,socket,struct,tempfile,time,unittest
 from test_esphomed import Daemon,frame,receive
 from test_esphomed_light import fields
 WIRELESS='Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\n  wlan0: 0000   54.  %s.  -256        0      0      0      0      0        0\n'
-LIST=[63,17,61,49,17,49,49,49,107,107,107,107,107,107,107,15,18,61,16,41,41,41,19]
+LIST=[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,16,17,18,97,17,17,103,103,52,49,41,41,41,41,41,41,41,41,19]
 def key_of(b):return struct.unpack('<I',fields(b)[2])[0]
 def state_key(b):return struct.unpack('<I',fields(b)[1])[0]
 class Extras(Daemon):
@@ -18,7 +18,10 @@ class Extras(Daemon):
  def set_level(self,level):
   tmp=self.wireless.with_suffix('.tmp');tmp.write_text(WIRELESS%level if level is not None else WIRELESS.split('  wlan0')[0]);os.replace(tmp,self.wireless)
  def listed(self):
-  self.hello();self.s.sendall(frame(11));return [receive(self.s) for _ in range(len(LIST))]
+  # Read the whole listing (up to ListEntitiesDone), so later entities never leak into the next read.
+  self.hello();self.s.sendall(frame(11));got=[]
+  while not got or got[-1][0]!=19:got.append(receive(self.s))
+  return got
  def wifi_states(self,seconds,stop_after=None):
   got=[];end=time.monotonic()+seconds
   while time.monotonic()<end and (stop_after is None or len(got)<stop_after):
@@ -30,9 +33,10 @@ class Extras(Daemon):
   self.s.settimeout(3);return got
  def test_lists_stop_button_and_wifi_signal(self):
   msgs=self.listed();self.assertEqual([t for t,_ in msgs],LIST)
-  button=fields(msgs[17][1]);self.assertEqual((button[1],key_of(msgs[17][1]),button[3],button[5]),(b'stop_ringing',405,b'Stop alarms and timers',b'mdi:alarm-off'))
-  wifi=fields(msgs[18][1])
-  self.assertEqual((wifi[1],key_of(msgs[18][1]),wifi[3],wifi[6],wifi[9],wifi[10],wifi[13]),(b'wifi_signal',74,b'Wi-Fi signal',b'dBm',b'signal_strength',1,2),'measurement, diagnostic')
+  stop=[b for t,b in msgs if t==61 and key_of(b)==405];self.assertEqual(len(stop),1)
+  button=fields(stop[0]);self.assertEqual((button[1],button[3],button[5]),(b'stop_ringing',b'Stop alarms and timers',b'mdi:alarm-off'))
+  sensors=[b for t,b in msgs if t==16 and key_of(b)==74];self.assertEqual(len(sensors),1);wifi=fields(sensors[0])
+  self.assertEqual((wifi[1],wifi[3],wifi[6],wifi[9],wifi[10],wifi[13]),(b'wifi_signal',b'Wi-Fi signal',b'dBm',b'signal_strength',1,2),'measurement, diagnostic')
  def test_stop_button_dismisses_everything_ringing(self):
   self.listed();self.s.sendall(frame(62,b'\x0d'+struct.pack('<I',405)))
   end=time.monotonic()+2
@@ -51,6 +55,7 @@ class Extras(Daemon):
 class NoWireless(Daemon):
  def test_no_interface_no_sensor(self):
   # The shared fixture points --wireless at a missing file, as with Wi-Fi down.
-  self.hello();self.s.sendall(frame(11));types=[receive(self.s)[0] for _ in range(22)]
-  self.assertEqual(types,[63,17,61,49,17,49,49,49,107,107,107,107,107,107,107,15,18,61,41,41,41,19])
+  self.hello();self.s.sendall(frame(11));types=[]
+  while not types or types[-1]!=19:types.append(receive(self.s)[0])
+  self.assertEqual(types,[t for t in LIST if t!=16])
 if __name__=='__main__':unittest.main()
