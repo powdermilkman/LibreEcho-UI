@@ -176,6 +176,15 @@ nothing from that run is played afterwards:
   cancels the request. While listening and replying the wake word does not
   cancel (your own command, or the reply's echo, could contain it); use the
   button, Home Assistant or "stop" there.
+- **"Stop"**: while a reply or announcement plays, or a timer or alarm rings,
+  saying "stop" on its own (no wake word) ends it. The reply stops at once and
+  no follow-up question opens; every ringing timer and alarm is dismissed, and
+  music and pending timers are left alone. A "stop" heard while nothing plays
+  only dismisses ringing timers. The word is recognised on the device by the
+  microWakeWord "stop" model, which runs only while something is sounding;
+  nothing is sent anywhere. It needs a build that ships the model (the
+  `stop` folder beside `vad`); without it, `waked` status reports
+  `"stop_word":"missing"` and the wake word is still needed.
 
 For about 1.5 seconds after a cancel, a new wake word is ignored, so late events
 from the stopped run can never attach to a new one. `buttond` reaches

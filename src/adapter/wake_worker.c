@@ -68,6 +68,12 @@ struct wake_worker_impl {
   char second_classifier[WAKE_MODEL_DIRECTORY_BYTES];
   int has_second;
   struct wake_word words[WAKE_MAX_WORDS];
+  /* The stop word: armed by the control thread, read by the inference
+   * thread. Its cutoff is the manifest's; owner sensitivity is for wakes. */
+  int stop_requested;
+  int stop_loaded;
+  float stop_cutoff;
+  uint64_t stop_ignore_low_samples;
   unsigned int threads;
   pthread_t thread;
   pthread_mutex_t mutex;
@@ -324,7 +330,8 @@ static void decode_word(struct wake_worker_impl *worker, struct wake_word *word,
     if (worker->callback) {
       struct le_wake_event event = {block->observation.detection_sample, score,
                                     vad_score, cutoff,
-                                    block->observation.playback_active, ""};
+                                    block->observation.playback_active, "",
+                                    0};
 
       /* The event names the word that fired, at most 23 characters. */
       snprintf(event.model_name, sizeof(event.model_name), "%.*s",
@@ -374,6 +381,39 @@ static void decode_word(struct wake_worker_impl *worker, struct wake_word *word,
   }
 }
 
+/*
+ * The stop word decodes like a wake word, with its own refractory, but it has
+ * no near-miss or clip path: it is a command, not a wake, and it is armed
+ * only while something is sounding.
+ */
+static void decode_stop(struct wake_worker_impl *worker,
+                        const struct wake_block *block, float vad_score,
+                        uint64_t samples) {
+  float score = le_wake_engine_stop_score(worker->engine);
+  float cutoff = worker->stop_cutoff;
+
+  if (worker->stop_ignore_low_samples > 0) {
+    if (score < cutoff) {
+      if (worker->stop_ignore_low_samples <= samples)
+        worker->stop_ignore_low_samples = 0;
+      else
+        worker->stop_ignore_low_samples -= samples;
+    }
+    return;
+  }
+  if (score >= cutoff && vad_score >= WAKE_VAD_ACCEPT) {
+    worker->stop_ignore_low_samples = WAKE_IGNORE_SAMPLES;
+    if (worker->callback) {
+      struct le_wake_event event = {block->observation.detection_sample, score,
+                                    vad_score, cutoff,
+                                    block->observation.playback_active, "stop",
+                                    1};
+
+      worker->callback(&event, worker->callback_opaque);
+    }
+  }
+}
+
 static void decode_score(struct wake_worker_impl *worker,
                          const struct wake_block *block, const float *scores,
                          uint64_t samples) {
@@ -397,6 +437,7 @@ static void *wake_thread(void *opaque) {
    * but reports only the newest score per fed block, so this is the only
    * measure of how much audio one decode call stands for. */
   uint64_t unscored_samples = 0;
+  int stop_armed = 0, stop_was_armed = 0;
 
   for (;;) {
     struct wake_block block;
@@ -432,6 +473,8 @@ static void *wake_thread(void *opaque) {
           memset(&worker->words[i].decoder, 0,
                  sizeof(worker->words[i].decoder));
         apply_sensitivity(worker);
+        worker->stop_loaded = le_wake_engine_has_stop(replacement);
+        worker->stop_ignore_low_samples = 0;
         worker->inference_failed = 0;
         worker->last_inference_ns = 0;
         worker->reload_result = 0;
@@ -444,6 +487,8 @@ static void *wake_thread(void *opaque) {
       pthread_cond_broadcast(&worker->condition);
       pthread_mutex_unlock(&worker->mutex);
       unscored_samples = 0;
+      /* A new engine starts disarmed; re-arm it on the next block. */
+      stop_was_armed = 0;
       continue;
     }
     if ((worker->queued == 0 || worker->inference_failed) && worker->stopping) {
@@ -453,7 +498,15 @@ static void *wake_thread(void *opaque) {
     block = worker->queue[worker->read_position];
     worker->read_position = (worker->read_position + 1U) % WAKE_QUEUE_BLOCKS;
     --worker->queued;
+    stop_armed = worker->stop_requested;
     pthread_mutex_unlock(&worker->mutex);
+    /* The engine clears the stop window on every change, and only this
+     * thread touches the engine. */
+    if (stop_armed != stop_was_armed) {
+      le_wake_engine_set_stop_active(worker->engine, stop_armed);
+      worker->stop_ignore_low_samples = 0;
+      stop_was_armed = stop_armed;
+    }
 
     if (le_wake_engine_feed_words(worker->engine, block.samples,
                                   WAKE_BLOCK_SAMPLES, scores, WAKE_MAX_WORDS,
@@ -478,6 +531,12 @@ static void *wake_thread(void *opaque) {
     push_history(&worker->words[0].decoder, &block);
     unscored_samples += WAKE_BLOCK_SAMPLES;
     decode_score(worker, &block, scores, unscored_samples);
+    if (stop_armed)
+      decode_stop(worker, &block,
+                  le_wake_engine_has_vad(worker->engine)
+                      ? le_wake_engine_vad_score(worker->engine)
+                      : 1.0f,
+                  unscored_samples);
     unscored_samples = 0;
   }
   return NULL;
@@ -561,6 +620,17 @@ int le_wake_worker_start_words(struct le_wake_worker *worker,
       impl->has_second ? impl->second_classifier : NULL);
   if (!impl->engine)
     goto fail_condition;
+  impl->stop_loaded = le_wake_engine_has_stop(impl->engine);
+  {
+    /* The stop folder sits beside the word folder, as vad does. */
+    char stop_directory[WAKE_MODEL_DIRECTORY_BYTES + 8];
+    const char *slash = strrchr(model_directory, '/');
+    int parent = slash ? (int)(slash - model_directory) : 1;
+
+    snprintf(stop_directory, sizeof(stop_directory), "%.*s/stop", parent,
+             slash ? model_directory : ".");
+    impl->stop_cutoff = manifest_cutoff(stop_directory);
+  }
   if (pthread_create(&impl->thread, NULL, wake_thread, impl) != 0)
     goto fail_engine;
   impl->thread_started = 1;
@@ -693,6 +763,32 @@ int le_wake_worker_reload(struct le_wake_worker *worker) {
   result = impl->reload_result;
   pthread_mutex_unlock(&impl->mutex);
   return result;
+}
+
+int le_wake_worker_set_stop_active(struct le_wake_worker *worker,
+                                   int active) {
+  struct wake_worker_impl *impl;
+
+  if (!worker || !worker->implementation)
+    return -1;
+  impl = worker->implementation;
+  pthread_mutex_lock(&impl->mutex);
+  impl->stop_requested = active ? 1 : 0;
+  pthread_mutex_unlock(&impl->mutex);
+  return 0;
+}
+
+int le_wake_worker_has_stop(struct le_wake_worker *worker) {
+  struct wake_worker_impl *impl;
+  int loaded;
+
+  if (!worker || !worker->implementation)
+    return 0;
+  impl = worker->implementation;
+  pthread_mutex_lock(&impl->mutex);
+  loaded = impl->stop_loaded;
+  pthread_mutex_unlock(&impl->mutex);
+  return loaded;
 }
 
 void le_wake_worker_stop(struct le_wake_worker *worker,

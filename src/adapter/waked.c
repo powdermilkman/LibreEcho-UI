@@ -54,6 +54,12 @@
 /* The wake word's level is measured over this much audio before detection. */
 #define ARB_LEVEL_SAMPLES (LE_VOICE_AEC_RATE * 8U / 10U)
 
+/* Stop-word owners, and how long one hold lasts unless renewed. */
+#define WAKE_STOP_OWNERS 2
+#define WAKE_STOP_HOLD_MS 60000ULL
+static const char *const wake_stop_owner_names[WAKE_STOP_OWNERS] = {"esphome",
+                                                                   "timer"};
+
 struct waked_config {
   const char *socket_path;
   const char *led_socket;
@@ -79,6 +85,12 @@ struct waked_ipc {
   unsigned int detected_count;
   unsigned int clap_count;
   unsigned int smoke_alarm_count;
+  /* The stop word is armed while any owner holds it: esphomed while a reply
+   * or announcement plays, timerd while a timer rings. Each hold lapses on
+   * its own, so an owner that dies cannot leave the model running. */
+  uint64_t stop_until_ms[WAKE_STOP_OWNERS];
+  int stop_armed;
+  unsigned int stop_count;
   int sensitivity;
   struct le_wake_event last_event;
   /* The phrase and model name of the model this process runs. */
@@ -347,6 +359,34 @@ static void wake_near_miss_received(const struct le_wake_near_miss *miss,
 }
 #endif
 
+/*
+ * "stop" heard while armed. It goes out at once on the subscriber stream as
+ * its own event type: no arbitration (only the device that is sounding is
+ * armed), no wake LED, and no wake_detected, so it never starts a turn.
+ */
+static void publish_stop_event(struct waked_ipc *ipc,
+                               const struct le_wake_event *event) {
+  char data[160];
+  char message[LE_ADAPTER_MSG_MAX];
+  int length;
+
+  ++ipc->stop_count;
+  fprintf(stderr, "waked: stop word sample=%llu score=%.6f vad_score=%.3f\n",
+          (unsigned long long)event->detection_sample, event->score,
+          event->vad_score);
+  if (snprintf(data, sizeof(data),
+               "{\"detection_sample\":%llu,\"score\":%.6f,"
+               "\"cutoff\":%.3f}",
+               (unsigned long long)event->detection_sample, event->score,
+               event->cutoff) >= (int)sizeof(data))
+    return;
+  length =
+      le_adapter_format_event(message, sizeof(message), "stop_detected", data);
+  if (length < 0)
+    return;
+  send_to_wake_subscribers(ipc, message, length);
+}
+
 static void publish_wake_event(struct waked_ipc *ipc,
                                const struct le_wake_event *event) {
   char data[512];
@@ -552,13 +592,36 @@ static void publish_audio_frame(struct waked_ipc *ipc, uint64_t first_sample,
   }
 }
 
+/* Arm the stop word while any owner's hold is live. */
+static void stop_update(struct waked_ipc *ipc,
+                        struct le_wake_worker *wake_worker) {
+  uint64_t now = monotonic_milliseconds();
+  int armed = 0, i;
+
+  for (i = 0; i < WAKE_STOP_OWNERS; ++i) {
+    if (ipc->stop_until_ms[i] && ipc->stop_until_ms[i] <= now)
+      ipc->stop_until_ms[i] = 0;
+    if (ipc->stop_until_ms[i])
+      armed = 1;
+  }
+  if (armed == ipc->stop_armed)
+    return;
+  ipc->stop_armed = armed;
+#ifdef LE_WAKE_ENABLED
+  (void)le_wake_worker_set_stop_active(wake_worker, armed);
+#else
+  (void)wake_worker;
+#endif
+  fprintf(stderr, "waked: stop word %s\n", armed ? "armed" : "disarmed");
+}
+
 static void handle_control_client(struct waked_ipc *ipc,
                                   struct le_wake_worker *wake_worker,
                                   const struct waked_metrics *metrics,
                                   int client_fd) {
   char message[LE_ADAPTER_MSG_MAX];
   char command[64];
-  char status[1408];
+  char status[1536];
   char arbitration[192];
   char *args = NULL;
   unsigned long id = 0;
@@ -574,13 +637,14 @@ static void handle_control_client(struct waked_ipc *ipc,
     return;
   }
   if (!strcmp(command, "status")) {
-    int model_loaded = 0, inference_age_ms = -1;
+    int model_loaded = 0, inference_age_ms = -1, stop_loaded = 0;
     int capture_age_ms =
         le_wake_age_ms(monotonic_nanoseconds(), metrics->last_capture_ns);
     uint64_t dropped_blocks = 0;
     unsigned int max_inference_us = 0;
 #ifdef LE_WAKE_ENABLED
     model_loaded = le_wake_worker_health(wake_worker, &inference_age_ms);
+    stop_loaded = le_wake_worker_has_stop(wake_worker);
     /* The owner asked for these live: they used to appear only in the
      * shutdown summary, after the moment they are useful for. */
     (void)le_wake_worker_status(wake_worker, &dropped_blocks,
@@ -603,6 +667,7 @@ static void handle_control_client(struct waked_ipc *ipc,
              "\"clap_enabled\":%s,\"clap_count\":%u,"
              "\"smoke_alarm_enabled\":%s,\"smoke_alarm_count\":%u,"
              "\"nearest_answers\":%s,"
+             "\"stop_word\":\"%s\",\"stop_armed\":%s,\"stop_count\":%u,"
              "\"model\":\"%s\"}",
              ipc->wake_phrase, model_loaded ? "loaded" : "unavailable",
              ipc->sensitivity, ipc->detected_count,
@@ -623,7 +688,10 @@ static void handle_control_client(struct waked_ipc *ipc,
              inference_age_ms, (unsigned long long)dropped_blocks,
              max_inference_us, ipc->clap.enabled ? "true" : "false",
              ipc->clap_count, ipc->smoke_alarm.enabled ? "true" : "false",
-             ipc->smoke_alarm_count, arbitration, ipc->wake_model);
+             ipc->smoke_alarm_count, arbitration,
+             stop_loaded ? "available" : "missing",
+             ipc->stop_armed ? "true" : "false", ipc->stop_count,
+             ipc->wake_model);
     (void)respond(client_fd, id, 1, status);
   } else if (!strcmp(command, "subscribe")) {
     if (add_subscriber(ipc, client_fd) < 0) {
@@ -723,11 +791,36 @@ static void handle_control_client(struct waked_ipc *ipc,
       (void)respond(client_fd, id, 1,
                     enabled ? "{\"enabled\":true}" : "{\"enabled\":false}");
     }
+  } else if (!strcmp(command, "set_stop")) {
+    size_t length = args ? strnlen(args, LE_ADAPTER_MSG_MAX) : 0;
+    char owner[16];
+    int active = 0, slot = -1, i;
+
+    if (args && length < LE_ADAPTER_MSG_MAX &&
+        json_valid_object(args, length) &&
+        !json_duplicate_key(args, length, "owner") &&
+        !json_duplicate_key(args, length, "active") &&
+        json_get_string_top_level(args, "owner", owner, sizeof(owner)) == 1 &&
+        json_get_top_level_bool(args, length, "active", &active) == 1)
+      for (i = 0; i < WAKE_STOP_OWNERS; ++i)
+        if (!strcmp(owner, wake_stop_owner_names[i]))
+          slot = i;
+    if (slot < 0)
+      (void)respond(client_fd, id, 0,
+                    "set_stop needs an owner (esphome or timer) and a "
+                    "boolean active");
+    else {
+      ipc->stop_until_ms[slot] =
+          active ? monotonic_milliseconds() + WAKE_STOP_HOLD_MS : 0;
+      stop_update(ipc, wake_worker);
+      (void)respond(client_fd, id, 1,
+                    ipc->stop_armed ? "{\"armed\":true}" : "{\"armed\":false}");
+    }
   } else if (!strcmp(command, "test")) {
     const struct le_wake_event event = {metrics->processed_frames *
                                             LE_VOICE_AEC_FRAME_SAMPLES,
                                         1.0f, 1.0f, 0.0f, 0,
-                                        "synthetic-test"};
+                                        "synthetic-test", 0};
 
     /* Settled like a real wake, so the owner can try the
      * nearest-device setting from any device. */
@@ -744,7 +837,7 @@ static void handle_control_client(struct waked_ipc *ipc,
      */
     const struct le_wake_event event = {
         metrics->processed_frames * LE_VOICE_AEC_FRAME_SAMPLES, 1.0f, 1.0f,
-        0.0f, metrics->playback_active, "button"};
+        0.0f, metrics->playback_active, "button", 0};
 
     publish_wake_event(ipc, &event);
     (void)respond(client_fd, id, 1, "{\"listening\":true}");
@@ -1008,8 +1101,12 @@ static int run_waked(const struct waked_config *config) {
 
       while ((count = read(ipc.event_pipe[0], &event, sizeof(event))) ==
              (ssize_t)sizeof(event))
-        wake_detected_here(&ipc, &event);
+        if (event.stop)
+          publish_stop_event(&ipc, &event);
+        else
+          wake_detected_here(&ipc, &event);
     }
+    stop_update(&ipc, &wake_worker);
     arbiter_tick(&ipc);
     reap_subscribers(&ipc);
     if (descriptors[2].revents & POLLIN) {

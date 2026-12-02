@@ -121,6 +121,23 @@ int le_wake_engine_has_vad(const struct le_wake_engine *engine) {
   return 1;
 }
 
+/* This fixture has no stop model. */
+int le_wake_engine_has_stop(const struct le_wake_engine *engine) {
+  (void)engine;
+  return 0;
+}
+
+void le_wake_engine_set_stop_active(struct le_wake_engine *engine,
+                                    int active) {
+  (void)engine;
+  (void)active;
+}
+
+float le_wake_engine_stop_score(const struct le_wake_engine *engine) {
+  (void)engine;
+  return 0.0f;
+}
+
 void le_wake_engine_destroy(struct le_wake_engine *engine) {
   if (slow_destroy) {
     struct timespec delay = {5, 500000000};

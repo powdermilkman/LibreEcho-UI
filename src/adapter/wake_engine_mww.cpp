@@ -354,6 +354,15 @@ public:
       std::fprintf(stderr, "wake: VAD model not loaded from %s\n",
                    vad_directory.c_str());
 
+    /* The stop word sits beside vad. It is optional: without it the device
+     * simply has no stop word. It runs only while a caller has armed it. */
+    const std::string stop_directory =
+        JoinPath(DirectoryOf(word_directory), "stop");
+    std::unique_ptr<WordModel> stop(new WordModel);
+
+    if (LoadManifest(stop_directory, stop.get()) && stop->stride == stride_)
+      stop_ = std::move(stop);
+
     FillFrontendConfig(&config);
     if (!FrontendPopulateState(&config, &frontend_, 16000))
       throw std::runtime_error("unable to initialise the frontend");
@@ -375,6 +384,22 @@ public:
 
   /* A missing vad model is reported, not faked with a score of 0. */
   int HasVad() const { return vad_ ? 1 : 0; }
+
+  int HasStop() const { return stop_ ? 1 : 0; }
+
+  /* Arming starts a fresh window, so audio from before it cannot count. */
+  void SetStopActive(bool active) {
+    if (active != stop_active_)
+      stop_window_.clear();
+    stop_active_ = active && stop_;
+  }
+
+  float StopScore() const {
+    if (!stop_ || !stop_active_ ||
+        stop_window_.size() < stop_->sliding_window_size)
+      return 0.0f;
+    return static_cast<float>(WindowMean(stop_window_));
+  }
 
   int Feed(const int16_t *samples, std::size_t count, float *scores,
            std::size_t score_slots, int *new_score) {
@@ -437,6 +462,10 @@ private:
         invoked = true;
         stride_us = std::max(stride_us, invoke_us_);
       }
+    }
+    if (stop_active_ && Invoke(stop_.get(), stop_window_)) {
+      invoked = true;
+      stride_us = std::max(stride_us, invoke_us_);
     }
     if (vad_ && Invoke(vad_.get(), vad_window_)) {
       invoked = true;
@@ -512,6 +541,9 @@ private:
   std::unique_ptr<WordModel> vad_;
   std::deque<float> word_window_[2];
   std::deque<float> vad_window_;
+  std::unique_ptr<WordModel> stop_;
+  std::deque<float> stop_window_;
+  bool stop_active_ = false;
   unsigned int invoke_us_ = 0;
   unsigned int last_inference_us_ = 0;
 };
@@ -588,4 +620,20 @@ extern "C" int le_wake_engine_has_vad(const struct le_wake_engine *engine) {
 
 extern "C" void le_wake_engine_destroy(struct le_wake_engine *engine) {
   delete engine;
+}
+
+extern "C" int le_wake_engine_has_stop(const struct le_wake_engine *engine) {
+  return engine && engine->implementation && engine->implementation->HasStop();
+}
+
+extern "C" void le_wake_engine_set_stop_active(struct le_wake_engine *engine,
+                                               int active) {
+  if (engine && engine->implementation)
+    engine->implementation->SetStopActive(active != 0);
+}
+
+extern "C" float
+le_wake_engine_stop_score(const struct le_wake_engine *engine) {
+  return engine && engine->implementation ? engine->implementation->StopScore()
+                                          : 0.0f;
 }

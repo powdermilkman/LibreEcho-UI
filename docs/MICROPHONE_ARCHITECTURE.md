@@ -216,3 +216,26 @@ standard and a real alarm before any conformance claim. Only the T3 pattern is
 covered; the CO (T4) pattern has short pulses that do not fit these windows.
 The setting is not persisted, not exposed in the HTTP API and not forwarded to
 Home Assistant yet.
+
+### Stop word
+
+With the microWakeWord engine, an optional `stop` model folder beside `vad`
+gives a bare "stop". It runs only while an owner holds it:
+
+```text
+{"v":1,"id":1,"cmd":"set_stop","args":{"owner":"esphome","active":true}}
+```
+
+The owners are `esphome` (a reply or announcement is playing) and `timer` (a
+timer or alarm is ringing); either one arms the model, and both must release it
+to disarm. A hold lapses after 60 s unless renewed, so an owner that dies cannot
+leave the model running; `esphomed` and `timerd` renew every 20 s. Arming
+starts a fresh score window. The model uses its manifest cutoff (the owner's
+wake sensitivity does not move it), the same vad veto and one-second refractory
+as a wake word, and never produces a wake, a near miss or a training clip.
+
+A detection goes to the wake subscriber stream as `stop_detected` with
+`{"detection_sample":N,"score":S,"cutoff":C}`, without nearest-device
+arbitration (only the device that is sounding holds it). `esphomed` ends the
+reply quietly and sends `dismiss_all` to `timerd`. `status` reports
+`stop_word` (`available` or `missing`), `stop_armed` and `stop_count`.

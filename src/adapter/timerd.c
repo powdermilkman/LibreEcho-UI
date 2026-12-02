@@ -103,6 +103,13 @@ struct context {
     int sunrise_active;
     unsigned int sunrise_id;
     long long sunrise_due;
+    /* Stop word: waked runs its stop model while this holds it, which is
+       while anything rings. The hold is renewed every 20 s because waked
+       lets one lapse after 60 s. */
+    const char *wake_sock;
+    int stop_held;
+    long long stop_refresh_ms;
+    long long stop_retry_ms;
 };
 
 static volatile sig_atomic_t stop_requested;
@@ -824,6 +831,41 @@ static void sunrise_send(const struct context *ctx, const char *args)
 }
 
 /*
+ * Hold the stop word while a timer or alarm rings, so a bare "stop" can end
+ * it. Best effort: without waked there is no stop word, and the ring still
+ * ends by button, voice or its own limit. Whoever hears the stop sends
+ * dismiss_all here.
+ */
+static void stop_hold_tick(struct context *ctx, long long now_ms)
+{
+    struct le_adapter *adapter;
+    int want = ringing_count(ctx) > 0;
+    int result;
+
+    if (want == ctx->stop_held && (!want || now_ms < ctx->stop_refresh_ms))
+        return;
+    if (now_ms < ctx->stop_retry_ms)
+        return;
+    adapter = le_adapter_connect(ctx->wake_sock, LED_TIMEOUT_MS);
+    if (!adapter) {
+        ctx->stop_retry_ms = now_ms + 2000;
+        return;
+    }
+    le_adapter_set_io_timeout(adapter, LED_TIMEOUT_MS);
+    result = le_adapter_call(adapter, "set_stop",
+                             want ? "{\"owner\":\"timer\",\"active\":true}"
+                                  : "{\"owner\":\"timer\",\"active\":false}",
+                             NULL, 0);
+    le_adapter_close(adapter);
+    if (result != LE_ADAPTER_OK) {
+        ctx->stop_retry_ms = now_ms + 2000;
+        return;
+    }
+    ctx->stop_held = want;
+    ctx->stop_refresh_ms = now_ms + 20000;
+}
+
+/*
  * Start the fade when a pending alarm enters its lead window, and end it when
  * that alarm is dismissed, snoozed, cancelled or its ring runs out. A snooze
  * or a repeat moves the due instant, a one-off is cleared: either ends the
@@ -1484,6 +1526,7 @@ int main(int argc, char **argv)
     ctx.tts_socket = TTS_SOCK;
     ctx.sunrise_path = SUNRISE_STATE_PATH;
     ctx.led_sock = LE_ADAPTER_LED_SOCK;
+    ctx.wake_sock = LE_ADAPTER_WAKEWORD_SOCK;
     ctx.listen_fd = -1;
     for (i = 0; i < MAX_CLIENTS; ++i)
         ctx.clients[i] = -1;
@@ -1500,6 +1543,8 @@ int main(int argc, char **argv)
             ctx.tts_socket = argv[++i];
         else if (!strcmp(argv[i], "--sunrise-state") && i + 1 < argc)
             ctx.sunrise_path = argv[++i];
+        else if (!strcmp(argv[i], "--wake-socket") && i + 1 < argc)
+            ctx.wake_sock = argv[++i];
         else if (!strcmp(argv[i], "--led-socket") && i + 1 < argc)
             ctx.led_sock = argv[++i];
         else if (!strcmp(argv[i], "--foreground"))
@@ -1567,6 +1612,7 @@ int main(int argc, char **argv)
         }
         ring_tick(&ctx, now_ms);
         sunrise_tick(&ctx, now_epoch);
+        stop_hold_tick(&ctx, monotonic_ms());
         /* ring_tick may wait for audiod. Refresh both snapshots before a save
            and before deriving the poll deadline from the schedule. */
         now_ms = monotonic_ms();

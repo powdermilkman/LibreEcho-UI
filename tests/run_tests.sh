@@ -164,6 +164,7 @@ sh tests/test_watchdog_voice_mode.sh
 make build/libreecho-waked
 WAKED_REQUIRED=1 python3 tests/test_waked_subscriber_slots.py
 WAKED_REQUIRED=1 python3 tests/test_waked_listen.py
+WAKED_REQUIRED=1 python3 tests/test_waked_stop.py
 WAKED_REQUIRED=1 python3 tests/test_waked_clap.py
 WAKED_REQUIRED=1 python3 tests/test_waked_smoke_alarm.py
 WAKED_REQUIRED=1 python3 tests/test_waked_nearest_answers.py
@@ -409,6 +410,7 @@ make build/test-timer-persistence build/libreecho-audiod build/libreecho-timerd
 ./build/test-timer-persistence
 sh tests/test_timerd.sh
 sh tests/test_timerd_event_sound.sh
+sh tests/test_timerd_stop_word.sh
 # Wake clips are kept under a suite-private directory, never /data.
 LIBREECHO_VOICE_CLIP_DIR="$SUITE_TMP/voice-clips"
 export LIBREECHO_VOICE_CLIP_DIR
