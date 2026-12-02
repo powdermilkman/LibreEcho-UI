@@ -1,11 +1,10 @@
 'use strict';
 /*
  * Browser verification for the System > Features toggle, the feature-gated
- * Simulation nav entry, and the Integrations > Internet radio panel.
+ * Simulation nav entry, and the Integrations page's kept cards.
  *
- * The preview mock backend does not serve /system/features or
- * /integrations/radio, so the first pass checks the graceful-degradation path
- * against the real 404/405 and the rest supplies responses with page.route().
+ * The first pass refuses /system/features to check the graceful-degradation
+ * path; the rest supplies responses with page.route().
  */
 const assert = require('node:assert/strict');
 const { chromium } = require('playwright');
@@ -43,14 +42,8 @@ async function navNames(page) {
   return page.$$eval('#nav .nav-item', els => els.map(e => e.textContent.trim()));
 }
 
-/* The radio panel is a <details>; everything the assertions below look at
-   lives inside the disclosure, and a re-render closes it again. */
-async function openRadioPanel(page) {
-  const panel = page.locator('.radio-stations');
-  await panel.waitFor({ timeout: 5000 });
-  if (!(await panel.evaluate(el => el.open))) await panel.locator('summary').click();
-  return panel;
-}
+const INTEGRATION_CARDS = ['Voice Assistants', 'Home Assistant', 'Local REST API',
+  'Bluetooth audio', 'Sendspin (Music Assistant)'];
 
 async function main() {
   const browser = await chromium.launch();
@@ -69,11 +62,6 @@ async function main() {
     route.fulfill({ status: 404, contentType: 'application/json',
       body: JSON.stringify({ ok: false, data: null,
         error: { code: 'not_found', message: 'Not supported' } }) }));
-  await page.route('**/api/v1/integrations/radio', route =>
-    route.fulfill({ status: 404, contentType: 'application/json',
-      body: JSON.stringify({ ok: false, data: null,
-        error: { code: 'not_found', message: 'Not supported' } }) }));
-
   await page.goto('/');
   await waitForPage(page, 'Overview');
   assert.ok(!(await navNames(page)).includes('Simulation'),
@@ -90,9 +78,8 @@ async function main() {
 
   await page.locator('#nav').getByText('Integrations', { exact: true }).click();
   await waitForPage(page, 'Integrations');
-  const radio = await openRadioPanel(page);
-  assert.match(await radio.innerText(), /Not supported/);
-  pass('endpoint unavailable: radio panel explains rather than throwing');
+  assert.equal(await page.locator('.radio-stations').count(), 0);
+  pass('integrations: the internet radio station list is gone');
 
   await page.goto('/simulation');
   await waitForPage(page, 'Overview');
@@ -100,12 +87,10 @@ async function main() {
   pass('direct /simulation route falls back to Overview and rewrites the URL');
 
   await page.unroute('**/api/v1/system/features');
-  await page.unroute('**/api/v1/integrations/radio');
 
-  // ---- Pass 2: supply the two endpoints -----------------------------------
-  const backend = { simulation: false, radio: { max_stations: 32, playback_supported: false, stations: [] } };
-  const puts = { features: [], radio: [] };
-  let radioPutStatus = 200, radioPutError = null;
+  // ---- Pass 2: supply the endpoint -----------------------------------
+  const backend = { simulation: false };
+  const puts = { features: [] };
 
   await page.route('**/api/v1/system/features', async route => {
     const req = route.request();
@@ -117,25 +102,6 @@ async function main() {
     await route.fulfill({ status: 200, contentType: 'application/json',
       body: JSON.stringify({ ok: true, data: { simulation: backend.simulation }, error: null }) });
   });
-  await page.route('**/api/v1/integrations/radio', async route => {
-    const req = route.request();
-    if (req.method() === 'PUT') {
-      const body = JSON.parse(req.postData());
-      puts.radio.push(body);
-      if (radioPutStatus !== 200) {
-        await route.fulfill({ status: radioPutStatus, contentType: 'application/json',
-          body: JSON.stringify({ ok: false, data: null, error: { code: 'invalid_request', message: radioPutError } }) });
-        return;
-      }
-      backend.radio.stations = [];
-      for (let i = 0; i < body.station_count; i++) {
-        backend.radio.stations.push({ word: body['station_' + i + '_word'], name: body['station_' + i + '_name'] || body['station_' + i + '_word'], url: body['station_' + i + '_url'], enabled: body['station_' + i + '_enabled'] });
-      }
-    }
-    await route.fulfill({ status: 200, contentType: 'application/json',
-      body: JSON.stringify({ ok: true, data: backend.radio, error: null }) });
-  });
-
   await page.goto('/system');
   await waitForPage(page, 'System');
   assert.ok(!(await navNames(page)).includes('Simulation'), 'off by default keeps the entry hidden');
@@ -171,91 +137,6 @@ async function main() {
   assert.deepEqual(puts.features[1], { simulation: false, https: false });
   pass('features off again: Simulation entry disappears without a reload');
 
-  // ---- Radio panel --------------------------------------------------------
-  await page.goto('/integrations');
-  await waitForPage(page, 'Integrations');
-  const panelText = await (await openRadioPanel(page)).innerText();
-  assert.match(panelText, /cannot be played yet/);
-  assert.match(panelText, /Example station/);
-  assert.equal(await page.locator('.radio-row').count(), 1);
-  assert.equal(await page.locator('.radio-row .radio-word').first().inputValue(), 'groove');
-  assert.equal(await page.locator('.radio-row .radio-name').first().inputValue(), 'Groove Salad');
-  assert.equal(await page.locator('.radio-row .radio-url').first().inputValue(), 'http://ice1.somafm.com/groovesalad-128-mp3');
-  assert.equal(await page.locator('#radio-count').innerText(), '1 of 32 stations');
-  assert.equal(await page.locator('#save-radio').isDisabled(), false, 'the unsaved example counts as dirty');
-  pass('radio: empty list seeds the Groove Salad example and says playback is unavailable');
-
-  await page.locator('#radio-add').click();
-  assert.equal(await page.locator('.radio-row').count(), 2);
-  assert.equal(await page.locator('#radio-count').innerText(), '2 of 32 stations');
-  assert.match(await page.locator('.radio-row').nth(1).locator('.radio-row-error').innerText(), /needs a word/);
-  pass('radio: add row, count updates, empty row reports a missing word');
-
-  await page.locator('.radio-row').nth(1).locator('.radio-word').fill('News Radio!');
-  assert.match(await page.locator('.radio-row').nth(1).locator('.radio-row-error').innerText(), /lowercase letters, digits, spaces and hyphens/);
-  await page.locator('.radio-row').nth(1).locator('.radio-word').fill('groove');
-  assert.match(await page.locator('.radio-row').nth(1).locator('.radio-row-error').innerText(), /Another station already uses/);
-  await page.locator('.radio-row').nth(1).locator('.radio-word').fill('news');
-  await page.locator('.radio-row').nth(1).locator('.radio-url').fill('ftp://example.invalid/stream');
-  assert.match(await page.locator('.radio-row').nth(1).locator('.radio-row-error').innerText(), /must start with http:\/\/ or https:\/\//);
-  pass('radio: word charset, duplicate word and URL scheme all report before saving');
-
-  // an invalid row must not be sent at all
-  await page.locator('#save-radio').click();
-  await page.waitForSelector('#toast.show', { timeout: 4000 });
-  assert.match(await page.locator('#toast').innerText(), /must start with http:\/\/ or https:\/\//);
-  assert.equal(puts.radio.length, 0, 'nothing is PUT while a row is invalid');
-  pass('radio: save with an invalid row toasts the rule and sends nothing');
-
-  await page.locator('.radio-row').nth(1).locator('.radio-url').fill('http://example.invalid/news.mp3');
-  await flip(page.locator('.radio-row').nth(1).locator('.radio-enabled'));  // -> disabled
-  assert.equal(await page.locator('.radio-row .radio-row-error:visible').count(), 0);
-
-  // server rejects: its message, not a generic failure
-  radioPutStatus = 400; radioPutError = 'Each station needs a unique word of lowercase letters, digits, spaces or hyphens, and an http:// or https:// URL';
-  await page.locator('#save-radio').click();
-  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('unique word'), null, { timeout: 5000 });
-  assert.equal(puts.radio.length, 1);
-  assert.deepEqual(puts.radio[0], {
-    station_count: 2,
-    station_0_word: 'groove', station_0_name: 'Groove Salad',
-    station_0_url: 'http://ice1.somafm.com/groovesalad-128-mp3', station_0_enabled: true,
-    station_1_word: 'news', station_1_name: '',
-    station_1_url: 'http://example.invalid/news.mp3', station_1_enabled: false
-  });
-  pass('radio: PUT body is flat and numbered; a 400 shows the server message');
-  assert.equal(await page.locator('.radio-row').count(), 2, 'a rejected save keeps the edits on screen');
-  assert.equal(await page.locator('#save-radio').isDisabled(), false, 'save stays usable after a rejected save');
-  pass('radio: rejected save keeps the rows and re-enables the button');
-
-  radioPutStatus = 200;
-  await page.locator('#save-radio').click();
-  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('2 stations saved'), null, { timeout: 5000 });
-  await page.locator('.radio-stations').waitFor({ timeout: 5000 });
-  await page.waitForFunction(() => document.querySelectorAll('.radio-row').length === 2, null, { timeout: 5000 });
-  const savedText = await page.locator('.radio-stations').innerText();
-  assert.doesNotMatch(savedText, /Example station/, 'the example notice goes away once stations exist');
-  assert.equal(await page.locator('#save-radio').isDisabled(), true, 'a freshly loaded list is not dirty');
-  assert.equal(await page.locator('.radio-row').nth(1).locator('.radio-name').inputValue(), 'news', 'a blank name falls back to the word');
-  assert.equal(await page.locator('.radio-row').nth(1).locator('.radio-enabled').isChecked(), false);
-  pass('radio: successful save reloads the server list, clean and not dirty');
-
-  await openRadioPanel(page);   /* the reload re-rendered the panel, closing it */
-  await page.locator('.radio-row').first().locator('.radio-name').fill('Groove Salad HD');
-  assert.equal(await page.locator('#save-radio').isDisabled(), false);
-  await page.locator('.radio-row').nth(1).locator('.radio-remove').click();
-  assert.equal(await page.locator('.radio-row').count(), 1);
-  assert.equal(await page.locator('#radio-count').innerText(), '1 of 32 stations');
-  pass('radio: editing marks dirty, remove drops the row and updates the count');
-
-  // the radio panel survives an unrelated re-render of the Integrations page
-  await page.locator('#save-radio').click();
-  await page.waitForFunction(() => document.querySelector('#toast').textContent.includes('1 station saved'), null, { timeout: 5000 });
-  await page.waitForFunction(() => document.querySelectorAll('.radio-row').length === 1, null, { timeout: 5000 });
-  assert.equal(await page.locator('.radio-stations').count(), 1, 'exactly one radio panel after a re-render');
-  pass('radio: panel is present exactly once after integrationsPage re-renders');
-
-
   // ---- Device hardware / audio capability card ---------------------------
   const device = {
     name: 'Kitchen LibreEcho', hostname: 'libreecho-dev',
@@ -272,7 +153,7 @@ async function main() {
       output: { rate_hz: 48000, channels: 2, format: 'pcm_s16_le',
         mixer_volume_range: '0-175, unity at 127',
         buses: ['media', 'system', 'announcement', 'alarm'] },
-      streaming: { decoders: [], available: ['airplay2', 'bluetooth-a2dp'],
+      streaming: { decoders: [], available: ['sendspin', 'bluetooth-a2dp'],
         note: 'no compressed-audio decoder on this image' }
     }
   };
@@ -289,11 +170,11 @@ async function main() {
                           '16 kHz', '9 raw channels', '7 microphones', '2 transport',
                           'pcm_s24_3le', '16 valid bits', '80 Hz', '4.0x', '-65.3 dBFS', 'up to 0.2 %',
                           '48 kHz', 'pcm_s16_le', '0-175, unity at 127', 'media, system, announcement, alarm',
-                          'AirPlay 2, Bluetooth A2DP', 'None on this image']) {
+                          'Sendspin, Bluetooth A2DP', 'None on this image']) {
     assert.ok(hwText.includes(expected), `hardware card is missing ${JSON.stringify(expected)}`);
   }
   assert.match(hwText, /no compressed-audio decoder, so the device cannot play a stream URL by itself/);
-  assert.match(hwText, /already decoded, over AirPlay 2 and Bluetooth A2DP/);
+  assert.match(hwText, /already decoded, over Sendspin and Bluetooth A2DP/);
   assert.doesNotMatch(hwText, /undefined|\[object/);
   pass('device: hardware and audio capability card renders every reported field');
 
@@ -318,50 +199,21 @@ async function main() {
   pass('device: a partial audio object renders only the fields that are present');
   await page.unroute('**/api/v1/device');
 
-  // ---- Home location card -------------------------------------------------
-  await page.route('**/api/v1/assistant', async route => {
-    if (route.request().method() !== 'GET') return route.fallback();
-    await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ ok: true, data: {
-      enabled: false, provider: 'openai-codex', provider_name: 'ChatGPT', model: 'gpt-5.4', prompt: 'Reply briefly.',
-      authenticated: false, auth_state: 'idle', weather_provider: 'open-meteo',
-      home_location: 'Austin, Texas', latitude: '30.2672', longitude: '-97.7431' }, error: null }) });
-  });
+  // ---- Removed assistant panels ------------------------------------------
+  /* The on-device assistant, its providers and the home location card are
+     gone: the page must not render them, nor ask the daemon for them. */
+  const assistantRequests = [];
+  page.on('request', request => { if (/\/api\/v1\/(assistant|live)(\/|$|\?)/.test(request.url())) assistantRequests.push(request.url()); });
   await page.goto('/integrations');
   await waitForPage(page, 'Integrations');
-  const home = page.locator('.weather-provider');
-  await home.waitFor({ timeout: 5000 });
-  assert.equal(await home.count(), 1, 'exactly one home-location card');
-  assert.match(await home.locator('summary h3').innerText(), /Home location & weather/);
-  /* Non-auth panels remain collapsed. The signed-out ChatGPT panel is the
-     exception: account setup must be reachable before activation (#272).
-     GPT-Live is deferred from 0.14 and its panel is not rendered. */
-  assert.equal(await home.evaluate(el => el.open), false, 'the card starts collapsed');
-  const providerPanels = page.locator('.assistant-provider');
-  assert.equal(await providerPanels.count(), 2, 'Local LLM and ChatGPT provider panels render; deferred GPT-Live is hidden');
-  assert.deepEqual(await providerPanels.evaluateAll(els => els.map(el => el.open)), [false, true], 'only the signed-out ChatGPT account panel starts open');
-  assert.equal(await page.locator('#assistant-auth-start').isVisible(), true, 'Connect is visible before activation');
-  assert.equal(await page.locator('#use-device-provider').isDisabled(), true, 'ChatGPT cannot enable while signed out');
-  assert.equal(await page.locator('#use-live-provider').count(), 0, 'deferred GPT-Live toggle is not rendered');
-  assert.equal(await page.locator('#use-local-provider').isDisabled(), false, 'Local LLM is independent of ChatGPT sign-in');
-  await home.locator('summary').click();
-  assert.match(await home.innerText(), /Home address or place/);
-  assert.match(await home.innerText(), /weather, local time and, in future, directions/);
-  assert.equal(await page.locator('#wx-location').inputValue(), 'Austin, Texas');
-  assert.equal(await page.locator('#wx-lat').inputValue(), '30.2672');
-  assert.equal(await page.locator('#wx-lon').inputValue(), '-97.7431');
-  assert.equal(await page.locator('#save-wx').isDisabled(), true);
-  await page.locator('#wx-location').fill('Round Rock, Texas');
-  /* A place edit makes the existing coordinates stale: Save stays shut until
-     the new place is looked up or both coordinates are entered explicitly. */
-  assert.equal(await page.locator('#save-wx').isDisabled(), true);
-  assert.match(await page.locator('#wx-lookup-note').innerText(), /look it up again/i);
-  assert.deepEqual(
-    await page.$$eval('.integration-grid > *', els => els.map(e => (e.querySelector('h3') || {}).textContent)),
-    ['Voice Assistants', 'Home location & weather', 'Home Assistant', 'Local REST API',
-     'Bluetooth audio', 'AirPlay 2', 'Spotify Connect', 'Sendspin (Music Assistant)', 'Internet radio'],
-    'the home location card sits directly under Voice Assistants, not buried at the bottom'
-  );
-  pass('home location: retitled, expanded, labelled as an address, prefilled and dirty-tracked');
+  await page.locator('.integration-grid').waitFor({ timeout: 5000 });
+  for (const selector of ['.weather-provider', '.assistant-provider', '#assistant-auth-start',
+    '#use-device-provider', '#use-live-provider', '#use-local-provider', '#wx-location'])
+    assert.equal(await page.locator(selector).count(), 0, selector + ' is not rendered');
+  const cards = await page.$$eval('.integration-grid > *', els => els.map(e => (e.querySelector('h3') || {}).textContent));
+  assert.deepEqual(cards, INTEGRATION_CARDS, 'only the kept integrations render');
+  assert.deepEqual(assistantRequests, [], 'the page never requests the removed assistant endpoints');
+  pass('integrations: assistant, provider and home location panels are gone');
 
   await page.route('**/api/v1/light', route => route.fulfill({
     status: 200,

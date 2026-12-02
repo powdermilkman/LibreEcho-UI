@@ -681,13 +681,12 @@ static int load_configuration(void){char b[16384],key[45],mac[64],name[64],wake[
  {int room=0;(void)json_get_bool(b,"esphome_room_level_sensor",&room);S.room_level_sensor=room!=0;S.level_known=S.level_sent_ok=0;S.level_n=0;S.level_sum=0;}
  /* esphome_server_wake: Home Assistant runs wake detection on a continuous stream. Absent or invalid means off. */
  {int server=0;S.server_wake=json_get_bool(b,"esphome_server_wake",&server)>0&&server;}
- /* HA ownership is what the web API persists: integrations bit 1 or the
-  * home-assistant pipeline mode (api.c applies the same rule on load).
-  * voice_assistant_mode is a legacy field the API never writes. */
- {unsigned integrations=0;char pipeline[32];int mode=0;
-  S.ha_selected=(json_get_uint(b,"integrations",&integrations)==1&&(integrations&1u))||
-   (json_get_string_top_level(b,"voice_pipeline_mode",pipeline,sizeof pipeline)>0&&!strcmp(pipeline,"home-assistant"))||
-   (json_get_int(b,"voice_assistant_mode",&mode)>0&&(mode&1));}memcpy(key,cfg.esphome_noise_key,sizeof key);
+ /* Home Assistant is the only voice pipeline, so it owns the device unless
+  * the owner turned the integration off: the web API then persists
+  * voice_pipeline_mode "off". Any other saved mode, or none, is Home
+  * Assistant (api.c and watchdogd apply the same rule). */
+ {char pipeline[32];
+  S.ha_selected=!(json_get_string_top_level(b,"voice_pipeline_mode",pipeline,sizeof pipeline)>0&&!strcmp(pipeline,"off"));}memcpy(key,cfg.esphome_noise_key,sizeof key);
  /* Like an ESPHome YAML `api: encryption: key:`, the satellite always owns a
   * key. Generate one on first start so the owner can copy it from the web UI
   * into Home Assistant; a key Home Assistant later pushes replaces it. */

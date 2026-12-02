@@ -49,10 +49,8 @@
 #define PROBE_TIMEOUT_MS 1500
 #define DEFAULT_INTERVAL_S 5
 /* Seconds a re-armed voice service may take to answer before it can be
-   restarted. It must cover the slowest API-started init: agentd waits up to
-   AGENT_DEPENDENCY_TIMEOUT_SECONDS (90 s) for the STT/TTS sockets before it
-   writes its pidfile, and restarting inside that window would stop its
-   runtime under the original start and race it. */
+   restarted. It must cover the slowest API-started init, so a restart never
+   stops a runtime under its original start and races it. */
 #define DEFAULT_REARM_GRACE_S 120
 #define MAX_SERVICES 24
 
@@ -60,10 +58,9 @@
  * Most daemons answer on a control socket, which is the better signal: it is
  * what their callers depend on, so it catches a wedged daemon as well as a
  * dead one. Some -- buttond, timed, logd, esphomed -- serve no socket at all;
- * they read input events, poll the clock or talk outward. sttd, ttsd and
- * agentd do serve sockets, but their status path can be occupied by expected
- * voice work (recognition, synthesis or a provider response). Those three
- * deliberately use their pidfiles to avoid interrupting an active turn. It is
+ * they read input events, poll the clock or talk outward. ttsd does serve a
+ * socket, but its status path can be occupied by expected synthesis work, so
+ * it deliberately uses its pidfile to avoid interrupting an utterance. It is
  * a weaker check (it cannot tell a wedged process from a working one) but it
  * still catches the common failure, which is the process being gone.
  */
@@ -74,14 +71,14 @@ enum probe_kind {
 
 enum voice_owner {
     OWNER_ANY = 0,     /* not tied to a voice mode */
-    OWNER_LOCAL,       /* wanted unless Home Assistant owns voice */
+    OWNER_OFF,         /* wanted only while voice is turned off */
     OWNER_HA           /* wanted only while Home Assistant owns voice */
 };
 
 /* What the saved configuration says about voice ownership. */
 enum voice_mode {
     MODE_UNKNOWN = 0,  /* unreadable: supervise everything, as before */
-    MODE_LOCAL,
+    MODE_OFF,
     MODE_HA
 };
 
@@ -95,12 +92,11 @@ struct service_desc {
     /* Services sharing a group name are stopped and started together, in
        table order. NULL means this service stands alone. */
     const char *group;
-    /* Which voice mode owns this service. Local voice (sttd, ttsd, agentd)
-       and the Home Assistant satellite (esphomed) hold the microphone path
-       exclusively, and the web API stops one set and starts the other on a
-       mode switch. Restarting a service the saved mode does not want undoes
-       that switch, so such a service is not supervised until its mode is
-       selected again. */
+    /* Which voice mode owns this service. The Home Assistant satellite
+       (esphomed) holds the microphone path, and the web API stops it when
+       the owner turns the integration off. Restarting a service the saved
+       mode does not want undoes that switch, so such a service is not
+       supervised until its mode is selected again. */
     enum voice_owner owner;
 };
 
@@ -225,17 +221,16 @@ static int run_init(const char *script, const char *action)
 
 /*
  * Read the voice owner from the configuration the web API persists. The rule
- * is the API's own load rule: Home Assistant owns voice when integration bit
- * 1 is set or the pipeline mode is "home-assistant". Anything unreadable is
+ * is the API's own load rule: Home Assistant owns voice unless the pipeline
+ * mode is "off". Anything unreadable is
  * MODE_UNKNOWN, never "nothing wanted": a missing or half-written file must
  * not switch supervision off.
  */
 static enum voice_mode read_voice_mode(const char *path)
 {
     static char text[CONFIG_MAX];
-    unsigned int integrations = 0;
     char mode[32];
-    int have_bits, have_mode;
+    int have_mode;
     size_t n;
     FILE *file;
 
@@ -253,22 +248,19 @@ static enum voice_mode read_voice_mode(const char *path)
     text[n] = '\0';
     if (!json_valid_object(text, n))
         return MODE_UNKNOWN;
-    have_bits = json_get_uint(text, "integrations", &integrations) == 1;
     have_mode = json_get_string_top_level(text, "voice_pipeline_mode", mode,
                                           sizeof(mode)) > 0;
-    if (!have_bits && !have_mode)
-        return MODE_UNKNOWN;
-    if ((have_bits && (integrations & 1u)) ||
-        (have_mode && !strcmp(mode, "home-assistant")))
-        return MODE_HA;
-    return MODE_LOCAL;
+    /* Home Assistant unless the owner turned it off (api.c, esphomed). */
+    if (have_mode && !strcmp(mode, "off"))
+        return MODE_OFF;
+    return MODE_HA;
 }
 
 static int wanted(const struct service_desc *desc, enum voice_mode mode)
 {
     if (mode == MODE_UNKNOWN || desc->owner == OWNER_ANY)
         return 1;
-    return desc->owner == (mode == MODE_HA ? OWNER_HA : OWNER_LOCAL);
+    return desc->owner == (mode == MODE_HA ? OWNER_HA : OWNER_OFF);
 }
 
 static int in_group(const struct supervised *services, size_t index,
@@ -357,20 +349,11 @@ int main(int argc, char **argv)
          "/etc/init.d/libreecho-btd.init", 1, NULL, OWNER_ANY},
         {"radiod", PROBE_SOCKET, "/run/libreecho/radio.sock",
          "/etc/init.d/libreecho-radiod.init", 1, NULL, OWNER_ANY},
-        /* Lived stays available while disarmed so the UI can select GPT-Live. */
-        {"lived", PROBE_SOCKET, "/run/libreecho/live.sock",
-         "/etc/init.d/libreecho-lived.init", 1, NULL, OWNER_ANY},
-        /* Status can wait behind an in-flight provider response. */
-        {"agentd", PROBE_PIDFILE, "/var/run/libreecho-agentd.pid",
-         "/etc/init.d/libreecho-agentd.init", 1, NULL, OWNER_LOCAL},
         /* In-process synthesis can occupy the status path for one utterance.
            Home Assistant mode keeps ttsd up too: reminders and the esphomed
            announce action speak through it. */
         {"ttsd", PROBE_PIDFILE, "/var/run/libreecho-ttsd.pid",
          "/etc/init.d/libreecho-ttsd.init", 1, NULL, OWNER_ANY},
-        /* Streaming recognition owns the request loop until the turn ends. */
-        {"sttd", PROBE_PIDFILE, "/var/run/libreecho-sttd.pid",
-         "/etc/init.d/libreecho-sttd.init", 1, NULL, OWNER_LOCAL},
         {"mdnsd", PROBE_SOCKET, "/run/libreecho/mdns.sock",
          "/etc/init.d/libreecho-mdnsd.init", 1, NULL, OWNER_ANY},
         {"airplayd", PROBE_SOCKET, "/run/libreecho/airplay.sock",
@@ -457,12 +440,12 @@ int main(int argc, char **argv)
                 owner = strchr(group, ':');
                 if (owner) {
                     *owner++ = '\0';
-                    if (!strcmp(owner, "local"))
-                        custom_descs[custom].owner = OWNER_LOCAL;
+                    if (!strcmp(owner, "off"))
+                        custom_descs[custom].owner = OWNER_OFF;
                     else if (!strcmp(owner, "home-assistant"))
                         custom_descs[custom].owner = OWNER_HA;
                     else if (*owner) {
-                        fprintf(stderr, "--service owner must be local or "
+                        fprintf(stderr, "--service owner must be off or "
                                 "home-assistant\n");
                         return 2;
                     }
@@ -534,7 +517,7 @@ int main(int argc, char **argv)
         if (mode != last_mode) {
             le_log_info("watchdog: voice is owned by %s",
                         mode == MODE_HA ? "Home Assistant" :
-                        mode == MODE_LOCAL ? "the local pipeline" :
+                        mode == MODE_OFF ? "nothing (voice is off)" :
                         "an unknown mode (supervising all)");
             last_mode = mode;
         }

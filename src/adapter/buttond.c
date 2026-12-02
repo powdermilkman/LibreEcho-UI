@@ -166,7 +166,7 @@ struct context {
     int indicator_warned;          /* mute state the ring is currently showing; -1 unknown */
     int audio_poll_warned;       /* so an unreachable audiod is reported once, not every tick */
     int tones;                   /* press cues; read from the web config, on by default */
-    char action[24];             /* what the action button does: "sound" and "noise" are wired */
+    char action[24];             /* what the action button does, by its saved name */
     /*
      * The sounds the action button rotates through, as a comma-separated list
      * of names in the order they play. Curated in the UI, so a press walks
@@ -186,11 +186,9 @@ struct context {
     int action_long_fired;       /* the long action ran for the press still held */
     /*
      * What play/pause last paused, so the next press can resume it. Radio is
-     * resumed through radiod; a sleep sound cannot be paused, so it is stopped
-     * and started again from the settings it had (resume_noise).
+     * resumed through radiod.
      */
-    int paused_source;           /* PAUSED_NONE, PAUSED_RADIO or PAUSED_NOISE */
-    char resume_noise[128];
+    int paused_source;           /* PAUSED_NONE or PAUSED_RADIO */
     unsigned int action_brightness;
     unsigned int mute_brightness;   /* the ring that accompanies mute; the lamp itself has no PWM */
     int volume_capable;
@@ -535,6 +533,12 @@ static void refresh_tone_setting(struct context *ctx)
                           sizeof(ctx->action));
     (void)json_get_string(buffer, "button_action_long", ctx->action_long,
                           sizeof(ctx->action_long));
+    /* The sleep-sound action was removed; a configuration that still names
+       it gets the defaults back rather than a button that does nothing. */
+    if (!strcmp(ctx->action, "noise"))
+        strcpy(ctx->action, "sound");
+    if (!strcmp(ctx->action_long, "noise"))
+        strcpy(ctx->action_long, "same");
     /*
      * Re-read every tick like the rest, so curating the list in the UI takes
      * effect on the next press. The rotation index is deliberately not reset
@@ -686,39 +690,6 @@ static int voice_request_cancel(const struct context *ctx)
     return n == 6;
 }
 
-/*
- * Action "noise": the button is a sleep-sound switch. A press stops whatever
- * sleep sound is playing (audiod ramps it down), or starts white noise with no
- * timer, so it plays until the next press. The state is read from audiod at
- * each press rather than remembered here, so a sound started or stopped from
- * the web page is toggled correctly too.
- */
-#define ACTION_NOISE_START_ARGS \
-    "{\"source\":\"white\",\"bed\":\"none\",\"level\":40,\"minutes\":0}"
-
-static int action_noise_toggle(struct context *ctx)
-{
-    char data[1024];
-    int active;
-
-    if (audio_call(ctx, "status", NULL, data, sizeof(data)) != LE_ADAPTER_OK ||
-        json_get_bool(data, "noise_active", &active) < 1) {
-        le_log_warn("buttond: sleep sound state unavailable; action ignored");
-        return -1;
-    }
-    if (active) {
-        if (audio_call(ctx, "noise_stop", NULL, NULL, 0) != LE_ADAPTER_OK)
-            return -1;
-        le_log_info("buttond: action button stopped the sleep sound");
-        return 0;
-    }
-    if (audio_call(ctx, "noise_start", ACTION_NOISE_START_ARGS, NULL, 0) !=
-        LE_ADAPTER_OK)
-        return -1;
-    le_log_info("buttond: action button started white noise");
-    return 1;
-}
-
 #define CUE_LOW_HZ   660U
 #define CUE_HIGH_HZ  990U
 #define CUE_MUTE_HZ  440U
@@ -744,7 +715,7 @@ static void action_flourish(struct context *ctx)
     le_adapter_close(adapter);
 }
 
-enum { PAUSED_NONE, PAUSED_RADIO, PAUSED_NOISE };
+enum { PAUSED_NONE, PAUSED_RADIO };
 
 static int adapter_call_at(const char *sock, const char *cmd, const char *args,
                            char *out, size_t out_size)
@@ -798,38 +769,21 @@ static int action_listen(struct context *ctx)
     return 0;
 }
 
-/* A sleep-sound name from audiod, before it goes back into a request. */
-static int noise_name_valid(const char *name)
-{
-    size_t i;
-
-    if (!name[0])
-        return 0;
-    for (i = 0; name[i]; i++)
-        if (!((name[i] >= 'a' && name[i] <= 'z') ||
-              (name[i] >= '0' && name[i] <= '9') ||
-              name[i] == '-' || name[i] == '_'))
-            return 0;
-    return 1;
-}
-
 /*
  * Action "playpause" (#372): toggle what LibreEcho itself is playing.
  *
  * Internet radio pauses and resumes through radiod (the same control Home
- * Assistant's media player uses). A sleep sound has no pause, so it is
- * stopped and its source, bed and level are kept; the next press starts it
- * again without a timer. AirPlay and Bluetooth are driven from the phone --
- * LibreEcho is the speaker and cannot send them transport commands -- so with
- * only those playing, or nothing at all, the press is refused audibly.
+ * Assistant's media player uses). Bluetooth is driven from the phone --
+ * LibreEcho is the speaker and cannot send it transport commands -- so with
+ * only that playing, or nothing at all, the press is refused audibly.
  *
  * Returns 1 when something was paused, 2 resumed, 0 when nothing could be
  * toggled, and -1 when a daemon refused.
  */
 static int action_play_pause(struct context *ctx)
 {
-    char data[2048], source[32], bed[32];
-    int radio_known, playing = 0, paused = 0, noise = 0, level = 40;
+    char data[2048];
+    int radio_known, playing = 0, paused = 0;
 
     radio_known = adapter_call_at(ctx->radio_sock, "status", NULL, data,
                                   sizeof(data)) == LE_ADAPTER_OK;
@@ -845,39 +799,6 @@ static int action_play_pause(struct context *ctx)
         le_log_info("buttond: action button paused the radio");
         return 1;
     }
-    if (audio_call(ctx, "status", NULL, data, sizeof(data)) == LE_ADAPTER_OK &&
-        json_get_bool(data, "noise_active", &noise) > 0 && noise) {
-        if (json_get_string(data, "noise_source", source, sizeof(source)) < 1 ||
-            !noise_name_valid(source))
-            strcpy(source, "white");
-        if (json_get_string(data, "noise_bed", bed, sizeof(bed)) < 1 ||
-            !noise_name_valid(bed))
-            strcpy(bed, "none");
-        if (json_get_int(data, "noise_level", &level) < 1 || level < 1 ||
-            level > 100)
-            level = 40;
-        if (audio_call(ctx, "noise_stop", NULL, NULL, 0) != LE_ADAPTER_OK)
-            return -1;
-        snprintf(ctx->resume_noise, sizeof(ctx->resume_noise),
-                 "{\"source\":\"%s\",\"bed\":\"%s\",\"level\":%d,"
-                 "\"minutes\":0}", source, bed, level);
-        ctx->paused_source = PAUSED_NOISE;
-        le_log_info("buttond: action button paused the sleep sound");
-        return 1;
-    }
-    /*
-     * Nothing is playing: resume what this button paused last. A sleep sound
-     * it stopped comes first, since a radio left paused by something else
-     * (Home Assistant) is not this press's to pick over it.
-     */
-    if (ctx->paused_source == PAUSED_NOISE && ctx->resume_noise[0]) {
-        if (audio_call(ctx, "noise_start", ctx->resume_noise, NULL, 0) !=
-            LE_ADAPTER_OK)
-            return -1;
-        ctx->paused_source = PAUSED_NONE;
-        le_log_info("buttond: action button resumed the sleep sound");
-        return 2;
-    }
     if (paused) {
         if (adapter_call_at(ctx->radio_sock, "resume", NULL, NULL, 0) !=
             LE_ADAPTER_OK)
@@ -888,7 +809,7 @@ static int action_play_pause(struct context *ctx)
     }
     ctx->paused_source = PAUSED_NONE;
     le_log_info("buttond: play/pause: nothing LibreEcho can pause or resume "
-                "(AirPlay and Bluetooth are controlled from the phone)");
+                "(Bluetooth is controlled from the phone)");
     return 0;
 }
 
@@ -913,11 +834,6 @@ static void run_action(struct context *ctx, const char *action,
         return;
     if (voice_request_cancel(ctx)) {
         le_log_info("buttond: action button cancelled the voice request");
-        return;
-    }
-    if (!strcmp(action, "noise")) {
-        (void)action_noise_toggle(ctx);
-        action_flourish(ctx);
         return;
     }
     if (!strcmp(action, "listen")) {

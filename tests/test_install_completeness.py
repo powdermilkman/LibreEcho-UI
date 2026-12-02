@@ -21,9 +21,6 @@ INIT = os.path.join(ROOT, "init")
 NO_INIT_SCRIPT = {
     # micd spawns it as part of the capture chain.
     "libreecho-capture-mux",
-    # Selected by Custom STT/TTS init scripts, not the ESPHome satellite.
-    "libreecho-sttd-wyoming",
-    "libreecho-ttsd-wyoming",
 }
 
 # Shipped some other way than the init/ directory.

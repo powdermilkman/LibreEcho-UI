@@ -346,7 +346,7 @@ class Fixture(Daemon):
 # The web API persists HA ownership as integrations bit 1 plus
 # voice_pipeline_mode; it never writes voice_assistant_mode. These fixtures use
 # exactly that saved shape so the daemon is tested against the real contract.
-API_HA_CONFIG={'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','esphome_noise_key':'','integrations':21,'voice_pipeline_mode':'home-assistant','voice_pipeline_previous_mode':'local'}
+API_HA_CONFIG={'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','esphome_noise_key':'','integrations':21,'voice_pipeline_mode':'home-assistant'}
 class ApiSavedHomeAssistant(Daemon):
  config_fields=API_HA_CONFIG
  def test_api_saved_ha_selection_starts_wake_turn(self):
@@ -354,7 +354,7 @@ class ApiSavedHomeAssistant(Daemon):
   for i in range(0,6400,320):a.samples(i)
   time.sleep(.1);a.wake(4000);t,b=receive(self.s);self.assertEqual(t,90,'API-saved HA mode must let a wake word start a satellite run');self.assertIn(num(1,1),b)
 class ApiSavedLocalMode(Daemon):
- config_fields=dict(API_HA_CONFIG,integrations=20,voice_pipeline_mode='local')
+ config_fields=dict(API_HA_CONFIG,integrations=20,voice_pipeline_mode='off')
  def test_api_saved_local_mode_never_starts_turn(self):
   self.hello();self.s.sendall(frame(89,num(1,1)+num(2,4)));a=self.adapters['wake'];a.wait_streams()
   for i in range(0,6400,320):a.samples(i)
