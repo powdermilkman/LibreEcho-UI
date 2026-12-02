@@ -52,6 +52,13 @@ DUMP_MAX_SECONDS=${DUMP_MAX_SECONDS:-20}
 # file to return to stock.
 WAKE_MODEL_FILE=${WAKE_MODEL_FILE:-/data/libreecho/config/wake-model}
 WAKE_MODEL_BASE=${WAKE_MODEL_BASE:-/data/libreecho/wakeword-models}
+# The image's default owner word. When the signed payload carries a bundled
+# folder of this name, the first start copies it into $WAKE_MODEL_BASE and,
+# unless the owner already chose a model, selects it. $WAKE_MODEL_DEFAULT_SEEDED
+# records that this happened, so an owner who later picks the stock word or
+# deletes the copy keeps that choice. Empty turns the default off.
+WAKE_MODEL_DEFAULT_NAME=${WAKE_MODEL_DEFAULT_NAME-hey_subtlety}
+WAKE_MODEL_DEFAULT_SEEDED=${WAKE_MODEL_DEFAULT_SEEDED:-/data/libreecho/config/wake-model-default-seeded}
 # Optional second wake word. Write an owner-staged model folder name to
 # $WAKE_SECOND_FILE: waked then also listens for that word and reports
 # detections under the manifest's wake_word. Only the folder's <name>.tflite
@@ -169,6 +176,40 @@ ensure_owner_vad() {
     for suffix in tflite json; do
         cp "$source_dir/vad.$suffix" "$target_dir/vad.$suffix" || return 1
     done
+}
+
+# Copies the payload's default owner word into $WAKE_MODEL_BASE once and selects
+# it when nothing is selected yet. Any problem leaves the stock word in place.
+seed_default_owner_model() {
+    [ -e "$WAKE_MODEL_DEFAULT_SEEDED" ] && return 0
+    name=$WAKE_MODEL_DEFAULT_NAME
+    case "$name" in
+        ''|.*|*[!A-Za-z0-9._-]*|vad|alexa|stop) return 0 ;;
+    esac
+    default_root=$BUNDLED_MODEL_ROOT
+    [ -d "$default_root/$name" ] || return 0
+    model_files_present "$default_root/$name" "$name" || {
+        model_note "default owner word '$name' is incomplete in the payload; skipping"
+        return 0
+    }
+    target=$WAKE_MODEL_BASE/$name
+    if [ ! -e "$target" ]; then
+        mkdir -p "$WAKE_MODEL_BASE" || return 0
+        rm -rf "$target.seeding"
+        mkdir "$target.seeding" || return 0
+        for suffix in tflite json; do
+            cp "$default_root/$name/$name.$suffix" "$target.seeding/$name.$suffix" || {
+                rm -rf "$target.seeding"; return 0; }
+        done
+        mv "$target.seeding" "$target" || { rm -rf "$target.seeding"; return 0; }
+    fi
+    if [ ! -s "$WAKE_MODEL_FILE" ]; then
+        mkdir -p "$(dirname "$WAKE_MODEL_FILE")" &&
+        printf '%s\n' "$name" >"$WAKE_MODEL_FILE.tmp" &&
+        mv "$WAKE_MODEL_FILE.tmp" "$WAKE_MODEL_FILE" || return 0
+        model_note "selected the image's default wake word '$name'"
+    fi
+    mkdir -p "$(dirname "$WAKE_MODEL_DEFAULT_SEEDED")" && : >"$WAKE_MODEL_DEFAULT_SEEDED" || true
 }
 
 # Prints the owner-selected model directory, or nothing for stock.
@@ -305,6 +346,7 @@ start_service() {
     fi
     ARG_OVERRIDE=${ARGS:-}
     build_args "$STOCK_MODEL_ROOT"
+    seed_default_owner_model
     SELECTED_MODEL_ROOT=$(custom_model_root)
     if [ -n "$SELECTED_MODEL_ROOT" ]; then
         if ensure_owner_vad; then

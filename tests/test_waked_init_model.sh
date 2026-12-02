@@ -174,3 +174,32 @@ echo linked >"$T/wake-second"
 expect_second "a second word with a symlinked model is ignored" ""
 echo missing >"$T/wake-second"
 expect_second "a second word with no folder is ignored" ""
+
+# A default owner word in the payload is copied and selected once, and an
+# owner's later choice (stock, or another word) is kept on the next start.
+rm -f "$T/wake-model" "$T/wake-second"
+rm -rf "$T/models/hey_test"
+word "$STOCK/hey_test" hey_test
+run_seed() { WAKE_MODEL_DEFAULT_NAME=hey_test WAKE_MODEL_DEFAULT_SEEDED="$T/seeded" run "$1"; }
+: >"$T/args"; run_seed start; wait_args 1
+case "$(tail -n 1 "$T/args")" in *"--model-dir $T/models/hey_test "*) ;; *)
+    echo "FAIL: the default owner word was not selected" >&2; cat "$T/args" "$T/stderr" >&2; exit 1 ;; esac
+[ "$(cat "$T/wake-model")" = hey_test ] && [ -e "$T/seeded" ] || {
+    echo "FAIL: default seeding did not record its choice" >&2; exit 1; }
+run_seed stop
+echo "waked init: the image's default owner word is selected on first start"
+rm -f "$T/wake-model"
+: >"$T/args"; run_seed start; wait_args 1
+case "$(tail -n 1 "$T/args")" in *"--model-dir $STOCK_WORD "*) ;; *)
+    echo "FAIL: returning to stock was overridden by the default word" >&2; exit 1 ;; esac
+run_seed stop
+echo "waked init: an owner's return to stock is kept"
+rm -f "$T/seeded" "$T/wake-model"; rm -rf "$T/models/hey_test"
+echo mine >"$T/wake-model"
+: >"$T/args"; run_seed start; wait_args 1
+case "$(tail -n 1 "$T/args")" in *"--model-dir $T/models/mine "*) ;; *)
+    echo "FAIL: the default word replaced the owner's selection" >&2; exit 1 ;; esac
+[ -f "$T/models/hey_test/hey_test.tflite" ] || { echo "FAIL: default word not copied" >&2; exit 1; }
+run_seed stop
+echo "waked init: an existing selection is kept and the default word is still offered"
+rm -rf "$STOCK/hey_test"
