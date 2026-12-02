@@ -75,7 +75,7 @@ database) and set from Device settings, the setup wizard, or Home Assistant:
   configured zone, which esphomed stores. Only the zone is taken; the clock
   itself still comes from NTP and the RTC.
 - The initramfs exports the stored zone as `TZ` before the service graph
-  starts. LED night mode, the assistant's clock, the live-session time tool and
+  starts. Do not disturb, the assistant's clock, the live-session time tool and
   `timerd` also re-read it within seconds of a change (`src/timezone.h`);
   `timerd` then moves pending alarms and reminders to the same local time of
   day (countdowns, a ringing alarm and a snoozed alarm stay as they are).

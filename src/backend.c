@@ -37,5 +37,7 @@ int le_set_room_eq(struct le_backend*b,const struct le_room_eq*r){if(!r||!le_roo
 int le_room_ident(struct le_backend*b,int slot,int slots){if(!le_room_ident_valid(slot,slots))return LE_INVALID;return b&&b->ops->room_ident?b->ops->room_ident(b,slot,slots):LE_NOT_SUPPORTED;}
 int le_room_sweep(struct le_backend*b,int repeats){if(repeats<0||repeats>LE_ROOM_SWEEP_REPEATS_MAX)return LE_INVALID;return b&&b->ops->room_sweep?b->ops->room_sweep(b,repeats):LE_NOT_SUPPORTED;}
 int le_set_speaker_boost(struct le_backend*b,int db){if(!le_boost_valid(db))return LE_INVALID;return b&&b->ops->speaker_boost?b->ops->speaker_boost(b,db):LE_NOT_SUPPORTED;}
+int le_get_dnd(struct le_backend*b,struct le_dnd*d,int*active){return b&&b->ops->dnd_get?b->ops->dnd_get(b,d,active):LE_NOT_SUPPORTED;}
+int le_set_dnd(struct le_backend*b,const struct le_dnd*d){return b&&b->ops->dnd_put?b->ops->dnd_put(b,d):LE_NOT_SUPPORTED;}
 int le_set_do_not_disturb(struct le_backend*b,int enabled){return b&&b->ops->do_not_disturb?b->ops->do_not_disturb(b,enabled):LE_NOT_SUPPORTED;}
 int le_tuner_command(struct le_backend*b,const char*cmd,const char*args){if(!cmd)return LE_INVALID;return b&&b->ops->tuner_command?b->ops->tuner_command(b,cmd,args):LE_NOT_SUPPORTED;}

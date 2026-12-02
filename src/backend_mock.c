@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "dnd.h"
 
 struct mock_state { int sendspin_enabled; int sendspin_unpaired; int sendspin_unpaired_access; struct le_audio_state audio;struct le_led_state led;struct le_network_state net;struct le_wake_word_state wake;struct le_bluetooth_state bluetooth;struct le_airplay_state airplay;struct le_playback_state playback;struct le_wifi_scan scan;char device_name[64],config_path[384],pending_ssid[64],fail_next[32],power[24];unsigned rng;time_t started,connect_at,recover_at,bt_scan_ends;int temp_base,update_progress,wake_available; struct le_timer_entry timers[16];long long timer_due[16];int timer_count;unsigned next_timer_id,timer_missed;};
 /* How long a mock Bluetooth discovery runs before the controller reports it
@@ -262,7 +263,12 @@ static int room_eq_mock(struct le_backend*b,const struct le_room_eq*r){if(fail(M
 static int room_ident_mock(struct le_backend*b,int slot,int slots){(void)slot;(void)slots;if(fail(M(b),"room-ident"))return LE_IO;return LE_OK;}
 static int room_sweep_mock(struct le_backend*b,int repeats){if(fail(M(b),"room-sweep"))return LE_IO;M(b)->audio.room_sweep_playing=repeats>0;return LE_OK;}
 static int speaker_boost_mock(struct le_backend*b,int db){if(fail(M(b),"speaker-boost"))return LE_IO;M(b)->audio.boost_db=db;return save(M(b));}
-static int do_not_disturb_mock(struct le_backend*b,int enabled){(void)b;(void)enabled;return LE_OK;}
+/* Do not disturb: the mock keeps the settings in memory; the mode follows the same rules as the device. */
+static struct le_dnd mock_dnd;static int mock_dnd_ready;
+static struct le_dnd*mock_dnd_state(void){if(!mock_dnd_ready){le_dnd_defaults(&mock_dnd);mock_dnd_ready=1;}return &mock_dnd;}
+static int dnd_get_mock(struct le_backend*b,struct le_dnd*d,int*active){(void)b;*d=*mock_dnd_state();*active=le_dnd_active(d,time(NULL));return LE_OK;}
+static int dnd_put_mock(struct le_backend*b,const struct le_dnd*d){(void)b;(void)mock_dnd_state();mock_dnd=*d;return LE_OK;}
+static int do_not_disturb_mock(struct le_backend*b,int enabled){(void)b;le_dnd_set(mock_dnd_state(),enabled,time(NULL));return LE_OK;}
 /* Threshold tuner. The mock has no waked, so it plays one: a wake word and a
    stop word whose scores are synthesised from the clock, with a peak every
    seven seconds and a short tone as each peak's audio. Watching writes the
@@ -316,5 +322,6 @@ static const struct le_backend_ops ops={destroy,status,device,audio,volume,gain,
  owner_eq_mock, speaker_boost_mock,
  duck_percent_mock,
  tuner_command_mock,
- room_eq_mock, room_sweep_mock, room_ident_mock};
+ room_eq_mock, room_sweep_mock, room_ident_mock,
+ dnd_get_mock, dnd_put_mock};
 int le_mock_create(struct le_backend*b,const char*mock,const char*cfg,unsigned seed){struct mock_state*m=calloc(1,sizeof(*m));if(!m)return LE_IO;defaults(m,seed);load_profile(m,mock,seed);if(cfg){strncpy(m->config_path,cfg,sizeof(m->config_path)-1);load(m,cfg);}b->data=m;b->ops=&ops;return LE_OK;}

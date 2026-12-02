@@ -79,6 +79,7 @@ with tempfile.TemporaryDirectory(prefix='esphomed-suite-',dir=scratch) as direct
  run([sys.executable,'tests/test_esphomed_media_commands.py'],env)
  run([sys.executable,'tests/test_esphomed_voice_sounds.py'],env)
  run([sys.executable,'tests/test_esphomed_whisper.py'],env)
+ run([sys.executable,'tests/test_esphomed_dnd.py'],env)
  run([sys.executable,'tests/test_esphomed_services.py'],env)
  run([sys.executable,'tests/test_esphomed_stop_word.py'],env)
  run([sys.executable,'tests/test_esphomed_ha_extras.py'],env)

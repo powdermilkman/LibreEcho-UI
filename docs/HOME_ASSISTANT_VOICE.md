@@ -183,6 +183,19 @@ overlay; the ring returns to the saved ring settings. The light's state is kept
 in the daemon, so a restart of the satellite turns the light off and returns
 the ring to its saved settings.
 
+**Do not disturb** is offered as a switch, with its settings beside it in the
+device's configuration section: **Do not disturb schedule** (switch), **Do not
+disturb start** and **Do not disturb end** (times, local to the device), **Do
+not disturb ring** (select: `Dim`, `Off` or `Night light`) and **Do not
+disturb brightness** (number, 0-100 %). They share one settings file with the
+web page and the device, so a change made in either place shows in the other
+within a couple of seconds. Turning the switch on or off while the schedule is
+on holds until the next start or end; changing the schedule or its times
+applies the schedule at once. While the mode is on, announcements are
+acknowledged as finished without playing, unless they are allowed in the web
+page (`PUT /api/v1/dnd` with `"announcements": true`). The ring look's pulse,
+the indicator dot and the announcement setting are only in the web page.
+
 The satellite also offers six **device actions** for Home Assistant automations
 (ESPHome user services, under the device's ESPHome services in HA, for example
 `esphome.<device>_announce`). Each validates its arguments first; a malformed

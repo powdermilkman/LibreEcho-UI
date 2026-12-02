@@ -18,6 +18,12 @@
 #include "../wake_model.h"
 #include "../wake_model_store.h"
 #include "../service_env.h"
+/* Do not disturb settings; LE_DND_PATH is the old flag file, read only until ledd migrates it. */
+#ifndef LE_DND_PATH
+#define LE_DND_PATH "/data/libreecho/config/do-not-disturb"
+#endif
+#define LE_DND_LEGACY_FLAG_PATH LE_DND_PATH
+#include "../dnd.h"
 #include "adapter.h"
 #include "esphome_ble_proxy.h"
 #include "../room_eq.h"
@@ -118,6 +124,15 @@
 #define SENSITIVITY_NUMBER_KEY 41U
 #define LED_BRIGHTNESS_KEY 42U
 #define SETTINGS_POLL_MS 2000U
+/* Do not disturb (src/dnd.h) as entities: the mode itself (a switch), and in the config category
+ * its schedule switch, start and end times, the ring while quiet (a select) and the quiet brightness.
+ * dnd.json is the state; esphomed re-reads it (at most once a second) and publishes only changes. */
+#define DND_SWITCH_KEY 81U
+#define DND_SCHEDULE_KEY 82U
+#define DND_RING_KEY 46U
+#define DND_BRIGHTNESS_KEY 47U
+#define DND_START_KEY 48U
+#define DND_END_KEY 49U
 /* Last-turn text sensors (#398): the last wake word (waked's model name) is always listed; the last
  * transcript and reply carry speech, so they are listed and published only when the owner sets
  * esphome_speech_text_sensors. All three clear when the voice history is cleared (agentd's generation). */
@@ -206,6 +221,7 @@ struct state {
  /* Last-turn text sensors (#398) and the voice-history generation they clear on. */
  char last_wake[TEXT_VALUE_MAX],last_transcript[TEXT_VALUE_MAX],last_reply[TEXT_VALUE_MAX];int speech_text,history_known;long long history_generation;
  /* Room level sensor (#399), opt-in through esphome_room_level_sensor; the LEQ window and what was last published. */
+ struct le_dnd dnd_sent;int dnd_active_sent,dnd_sent_known;
  int ble_proxy,room_level_sensor,level_known,level_sent_ok;float level_db,level_sent_db;double level_sum;unsigned level_n;uint64_t level_at,level_sent_at;
  const char *agent_path;
 };
@@ -513,13 +529,35 @@ static int button_socket_open(const char *path){struct sockaddr_un a;int fd;
  fd=socket(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);if(fd<0)return -1;unlink(path);
  if(bind(fd,(struct sockaddr*)&a,sizeof a)<0){close(fd);return -1;}return fd;}
 static void all_states(void){for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].states)states_send(&S.clients[i]);}
-/* Owner's do-not-disturb switch, written by audiod (same file, "on"/"off").
- * While it is on, a Home Assistant announcement is acknowledged as finished
- * without playing, so the automation that sent it does not see an error. */
-#ifndef LE_DND_PATH
-#define LE_DND_PATH "/data/libreecho/config/do-not-disturb"
-#endif
-static int dnd_on(void){char t[8];ssize_t n;int fd=open(LE_DND_PATH,O_RDONLY|O_CLOEXEC|O_NOFOLLOW);if(fd<0)return 0;n=read(fd,t,sizeof t-1);close(fd);if(n<=0)return 0;t[n]=0;return !strcmp(t,"on\n")||!strcmp(t,"on");}
+/* Do not disturb (src/dnd.h). While it is on and announcements are not
+ * allowed, a Home Assistant announcement is acknowledged as finished without
+ * playing, so the automation that sent it does not see an error. */
+static int dnd_on(void){(void)le_timezone_follow(NULL);return le_dnd_now();}
+static int dnd_blocks_announcements(void){le_dnd_follow_invalidate();return dnd_on()&&!le_dnd_follow(NULL,NULL)->announcements;}
+static const char *const dnd_ring_labels[3]={"Dim","Off","Night light"};
+static void dnd_switch_state(struct client *c,unsigned key,int on){unsigned char b[16];struct ep_writer w={b,sizeof b,0,0};ep_fixed32(&w,1,key);ep_uint(&w,2,on?1:0);(void)send_writer(c,26,&w);}
+static void dnd_time_state(struct client *c,unsigned key,int minute){unsigned char b[24];struct ep_writer w={b,sizeof b,0,0};ep_fixed32(&w,1,key);ep_uint(&w,3,(unsigned)(minute/60));ep_uint(&w,4,(unsigned)(minute%60));ep_uint(&w,5,0);(void)send_writer(c,104,&w);}
+static void dnd_states(struct client *c,const struct le_dnd *d,int active){unsigned char b[48];struct ep_writer w={b,sizeof b,0,0};
+ dnd_switch_state(c,DND_SWITCH_KEY,active);dnd_switch_state(c,DND_SCHEDULE_KEY,d->schedule);
+ ep_fixed32(&w,1,DND_RING_KEY);ep_string(&w,2,dnd_ring_labels[d->ring>=0&&d->ring<3?d->ring:0]);(void)send_writer(c,53,&w);
+ w.length=0;ep_fixed32(&w,1,DND_BRIGHTNESS_KEY);put_float(&w,2,(float)d->quiet_brightness);(void)send_writer(c,50,&w);
+ dnd_time_state(c,DND_START_KEY,d->start_minute);dnd_time_state(c,DND_END_KEY,d->end_minute);}
+/* Publish when the mode or a setting changed: a schedule boundary, the web UI or another HA client. */
+static void dnd_sync(void){const struct le_dnd *d=le_dnd_follow(NULL,NULL);int active=dnd_on();
+ if(S.dnd_sent_known&&active==S.dnd_active_sent&&!memcmp(d,&S.dnd_sent,sizeof *d))return;
+ S.dnd_sent=*d;S.dnd_active_sent=active;S.dnd_sent_known=1;
+ for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].states)dnd_states(&S.clients[i],d,active);}
+/* Save, tell ledd at once (it would also notice within seconds) and publish. A change to the schedule or
+ * its times drops a hand-made change, so the new schedule applies at once (as in the web UI). */
+static int dnd_write(struct le_dnd *d){if(le_dnd_save(NULL,d))return -1;le_dnd_follow_invalidate();(void)job(S.led_path,"dnd_changed","{}",0,0);dnd_sync();return 0;}
+static int dnd_command(unsigned type,const void *p,size_t n){struct le_dnd d;unsigned key=(unsigned)ep_get_uint(p,n,1,0);time_t now=time(NULL);
+ if(le_dnd_load(NULL,&d)<0)return -1;
+ if(type==33&&key==DND_SWITCH_KEY){le_dnd_set(&d,!!ep_get_uint(p,n,2,0),now);return dnd_write(&d);}
+ if(type==33&&key==DND_SCHEDULE_KEY){d.schedule=!!ep_get_uint(p,n,2,0);d.manual=LE_DND_MANUAL_SCHEDULE;d.manual_until=0;return dnd_write(&d);}
+ if(type==54&&key==DND_RING_KEY){char label[32];int ring=-1;if(ep_get_text(p,n,2,label,sizeof label))return -1;for(int i=0;i<3;i++)if(!strcmp(label,dnd_ring_labels[i]))ring=i;if(ring<0)return -1;d.ring=ring;return dnd_write(&d);}
+ if(type==51&&key==DND_BRIGHTNESS_KEY){uint32_t bits=(uint32_t)ep_get_uint(p,n,2,0);float v;memcpy(&v,&bits,4);if(!isfinite(v)||v<0.0f||v>100.0f||v!=truncf(v))return -1;d.quiet_brightness=(int)v;return dnd_write(&d);}
+ if(type==105&&(key==DND_START_KEY||key==DND_END_KEY)){uint64_t h=ep_get_uint(p,n,2,0),m=ep_get_uint(p,n,3,0);if(h>23||m>59)return -1;if(key==DND_START_KEY)d.start_minute=(int)(h*60+m);else d.end_minute=(int)(h*60+m);d.manual=LE_DND_MANUAL_SCHEDULE;d.manual_until=0;return dnd_write(&d);}
+ return 1;}
 static int announce_done(int success){unsigned char b[4];struct ep_writer w={b,sizeof b,0,0};ep_uint(&w,1,(unsigned)success);return S.owner>=0?send_writer(&S.clients[S.owner],120,&w):-1;}
 static void capture_end(void){if(S.turn==2&&S.owner>=0){unsigned char b[4];struct ep_writer w={b,sizeof b,0,0};ep_uint(&w,2,1);(void)send_writer(&S.clients[S.owner],106,&w);}if(S.turn==1||S.turn==2){S.turn=3;S.followup_deadline=0;if(!S.server_turn)earcon(2);event_send(ACTIVITY_VOICE_KEY,"thinking");}if(!S.speech_on)profile("thinking");}
 /* Playback ends through turn_clear or the tick; report it once, when S.playing drops. */
@@ -743,6 +781,13 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  w.length=0;ep_string(&w,1,"room_eq_filters");ep_fixed32(&w,2,ROOM_EQ_TEXT_KEY);ep_string(&w,3,"Room EQ filters");ep_string(&w,5,"mdi:sine-wave");ep_uint(&w,7,2);(void)send_writer(c,TEXT_LIST_TYPE,&w);
  /* ListEntitiesTextResponse: the room, config category, 0-48 bytes, plain text mode. */
  w.length=0;ep_string(&w,1,"room");ep_fixed32(&w,2,ROOM_TEXT_KEY);ep_string(&w,3,"Room");ep_string(&w,5,"mdi:floor-plan");ep_uint(&w,7,1);ep_uint(&w,8,0);ep_uint(&w,9,ROOM_TEXT_MAX);(void)send_writer(c,TEXT_ENTITY_LIST_TYPE,&w);
+ /* Do not disturb: the mode is a main switch; its settings are config entities (category 1). */
+ w.length=0;ep_string(&w,1,"do_not_disturb");ep_fixed32(&w,2,DND_SWITCH_KEY);ep_string(&w,3,"Do not disturb");ep_string(&w,5,"mdi:minus-circle");(void)send_writer(c,17,&w);
+ w.length=0;ep_string(&w,1,"do_not_disturb_schedule");ep_fixed32(&w,2,DND_SCHEDULE_KEY);ep_string(&w,3,"Do not disturb schedule");ep_string(&w,5,"mdi:calendar-clock");ep_uint(&w,8,1);(void)send_writer(c,17,&w);
+ w.length=0;ep_string(&w,1,"do_not_disturb_start");ep_fixed32(&w,2,DND_START_KEY);ep_string(&w,3,"Do not disturb start");ep_string(&w,5,"mdi:weather-night");ep_uint(&w,7,1);(void)send_writer(c,103,&w);
+ w.length=0;ep_string(&w,1,"do_not_disturb_end");ep_fixed32(&w,2,DND_END_KEY);ep_string(&w,3,"Do not disturb end");ep_string(&w,5,"mdi:weather-sunny");ep_uint(&w,7,1);(void)send_writer(c,103,&w);
+ w.length=0;ep_string(&w,1,"do_not_disturb_ring");ep_fixed32(&w,2,DND_RING_KEY);ep_string(&w,3,"Ring while quiet");ep_string(&w,5,"mdi:led-strip-variant");for(unsigned i=0;i<3;i++)ep_string(&w,6,dnd_ring_labels[i]);ep_uint(&w,8,1);(void)send_writer(c,52,&w);
+ w.length=0;ep_string(&w,1,"do_not_disturb_brightness");ep_fixed32(&w,2,DND_BRIGHTNESS_KEY);ep_string(&w,3,"Quiet brightness");ep_string(&w,5,"mdi:brightness-4");put_float(&w,6,0.0f);put_float(&w,7,100.0f);put_float(&w,8,1.0f);ep_uint(&w,10,1);ep_string(&w,11,"%");ep_uint(&w,12,2);(void)send_writer(c,49,&w);
  /* ListEntitiesServicesResponse (#397): the user-defined actions, before ListEntitiesDone. */
  services_list(c);
  (void)send_msg(c,19,NULL,0);
@@ -944,21 +989,21 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  switch(type){case 7:return send_msg(c,8,NULL,0);case 8:return 0;case 5:if(send_msg(c,6,NULL,0))return -1;c->closing=1;return 0;case 9:device_info(c);return 0;case 11:entities(c);return 0;
  /* The lux state goes once on subscribe, then only from light_poll: all_states() runs on every adapter status change.
   * Only clients whose entity list carried the sensor get it (a late-found sensor waits for the next list). */
- case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<6;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->update)update_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);room_eq_states(c);time_request(c);return 0;
+ case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<6;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->update)update_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);room_eq_states(c);le_dnd_follow_invalidate();dnd_states(c,le_dnd_follow(NULL,NULL),dnd_on());time_request(c);return 0;
  case 37:time_response(p,n);return 0;
  /* LightCommandRequest (#395): HA sets the LED ring light; device indicators keep priority. */
  case 32:return led_command(p,n);
  /* ExecuteServiceRequest (#397): announce, play_sound, set_ring. */
  case EXECUTE_SERVICE_TYPE:return service_execute(p,n);
  /* NumberCommandRequest (#396): volume, wake sensitivity, LED brightness. */
- case 51:return number_command(p,n);
+ case 51:{int rc=dnd_command(type,p,n);if(rc<=0)return rc;}return number_command(p,n);
  case 89:if(!ep_get_uint(p,n,1,0)){if(S.owner==(int)idx){cancel_turn("unsubscribed");S.owner=-1;timer_owner_end();}return 0;}if(S.owner>=0&&S.owner!=(int)idx)return -1;
  /* Pinned client API_AUDIO subscription flag is 1<<2 (4), not 1. */
  if(!(ep_get_uint(p,n,2,0)&4))return -1;S.owner=(int)idx;return 0;
  case 91:if(S.owner!=(int)idx||S.turn!=1)return 0;if(ep_get_uint(p,n,2,0)||ep_get_uint(p,n,1,0)){cancel_turn("ha_rejected");return 0;}S.turn=2;if(S.server_turn)status_write();return 0;
  case 92:if(S.owner==(int)idx)voice_event(p,n);return 0;
  case 119:if(S.owner!=(int)idx)return -1;if(S.turn){(void)announce_done(0);return 0;}
- if(dnd_on()){(void)announce_done(1);return 0;}
+ if(dnd_blocks_announcements()){(void)announce_done(1);return 0;}
  if(ep_get_text(p,n,1,url,sizeof url)||ep_get_text(p,n,3,S.next_url,sizeof S.next_url))return -1;S.turn=3;S.announcement=1;S.voice_open=1;S.turn_deadline=S.now+S.turn_limit;S.continue_turn=!!ep_get_uint(p,n,4,0);snprintf(S.tts_url,sizeof S.tts_url,"%s",url);
  /* Field 3 is HA's preannounce chime (an ffmpeg_proxy WAV), field 1 the announcement: the chime plays first while
   * next_url holds the announcement. A chime that cannot play is skipped, never the announcement. */
@@ -972,7 +1017,8 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  case LE_BLE_PROXY_MSG_SUBSCRIBE:if(!S.ble_proxy)return 0;return le_ble_proxy_subscribe(&B,(int)idx,p,n);
  case 124:return provision(c,p,n);
  case TEXT_ENTITY_COMMAND_TYPE:return room_command(p,n);
- case 33:if(ep_get_uint(p,n,1,0)==ROOM_EQ_SWITCH_KEY)return room_eq_set(!!ep_get_uint(p,n,2,0),NULL);if(ep_get_uint(p,n,1,0)==WAKE_SWITCH_KEY){if(wake_set_active(!!ep_get_uint(p,n,2,0)))return -1;all_states();settings_sync();return 0;}
+ case 33:case 54:case 105:{int rc=dnd_command(type,p,n);if(rc<=0)return rc;if(type!=33)return -1;}
+ if(ep_get_uint(p,n,1,0)==ROOM_EQ_SWITCH_KEY)return room_eq_set(!!ep_get_uint(p,n,2,0),NULL);if(ep_get_uint(p,n,1,0)==WAKE_SWITCH_KEY){if(wake_set_active(!!ep_get_uint(p,n,2,0)))return -1;all_states();settings_sync();return 0;}
   if(ep_get_uint(p,n,1,0)==SOUNDS_SWITCH_KEY){int on=!!ep_get_uint(p,n,2,0);if(config_set_bool("voice_sounds",on))return -1;S.sounds=on;settings_sync();return 0;}
   if(ep_get_uint(p,n,1,0)==WHISPER_SWITCH_KEY){int on=!!ep_get_uint(p,n,2,0);if(config_set_bool("voice_whisper_replies",on))return -1;S.whisper_on=on;if(!on)S.whispered=0;settings_sync();return 0;}if(ep_get_uint(p,n,1,0)!=MUTE_KEY)return -1;{int mute=!!ep_get_uint(p,n,2,0);if(!mute&&S.privacy!=0){all_states();return 0;}if(mute){S.local_mute_gate=1;S.muted=1;if(S.turn==1)cancel_turn("muted");else if(S.turn==2)stop_capture("muted");all_states();}snprintf(args,sizeof args,"{\"muted\":%s}",mute?"true":"false");return job(S.audio_path,"set_mute",args,3,mute);}
  case 118:if(ep_get_uint(p,n,1,0)!=UPDATE_KEY)return -1;update_command(p,n);return 0;
@@ -1215,7 +1261,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  if(S.now>=S.settings_poll+SETTINGS_POLL_MS){S.settings_poll=S.now;voice_sounds_poll();(void)job(S.led_path,"status","{}",10,0);(void)job(S.wake_path,"status","{}",11,0);(void)job(S.agent_path,"voice_history_generation","{}",HISTORY_GENERATION_KIND,0);room_poll();}
  if(S.now>=S.last_status_poll+250){S.last_status_poll=S.now;privacy_poll();light_poll();media_poll();wifi_poll();update_poll();(void)job(S.audio_path,"status","{}",1,0);(void)job(S.radio_path,"status","{}",2,0);}
  if(S.now>=S.sendspin_poll+SENDSPIN_POLL_MS){S.sendspin_poll=S.now;if(job(S.sendspin_path,"status","{}",JOB_SENDSPIN,0)&&++S.sendspin_misses>=3)S.sendspin_connected=S.sendspin_playing=0;}
- jobs_tick();media_volume_tick();wake_restart_tick();ble_tick();led_tick();action_ring_tick();stop_arm_tick();level_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
+ jobs_tick();media_volume_tick();wake_restart_tick();ble_tick();led_tick();dnd_sync();action_ring_tick();stop_arm_tick();level_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
  stream_tick(&S.mic,1);stream_tick(&S.wake,0);control_tick();capture_tick();
  if(!S.turn&&S.owner>=0)(void)server_listen_start();
  duck_hold_tick();

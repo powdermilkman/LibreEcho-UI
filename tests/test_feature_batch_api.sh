@@ -70,16 +70,10 @@ check "recovery no CSRF" 403 -X POST "$URL/api/v1/network/recovery/prepare" -H "
 check "recovery PUT no CSRF" 403 -X PUT "$URL/api/v1/network/recovery" -H "$JSON" --data '{"enabled":true,"auto_enabled":false,"timeout_seconds":60}'
 check "removed sleep-sound endpoint" 404 -X POST "$URL/api/v1/audio/noise" -H "$AUTH" -H "$JSON" --data '{"level":10}'
 check "led/idle GET method" 405 -X GET "$URL/api/v1/led/idle"
-check "led/sleep POST method" 405 -X POST "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"solid"}'
 check "network/recovery GET method" 405 -X GET "$URL/api/v1/network/recovery"
 
-check "led/sleep bad bool" 400 -X PUT "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"solid","restore_on_boot":"yes"}'
-check "led/sleep duplicate key" 400 -X PUT "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"solid","mode":"pulse"}'
-check "led/sleep malformed json" 400 -X PUT "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{'
 
 
-check "led/sleep set" 200 -X PUT "$URL/api/v1/led/sleep" -H "$AUTH" -H "$JSON" --data '{"mode":"pulse","brightness":6,"period_ms":6000,"timer_minutes":30,"restore_on_boot":true}'
-jcheck "led sleep_light reflected" '.data.sleep_light.mode == "pulse" and .data.sleep_light.brightness == 6 and .data.sleep_light.period_ms == 6000 and .data.sleep_light.timer_minutes == 30 and .data.sleep_light.restore_on_boot == true' "$URL/api/v1/led"
 jcheck "led existing controls preserved" '.data.visualizer_enabled == true and (.data.brightness | type == "number") and (.data.night.enabled | type == "boolean")' "$URL/api/v1/led"
 
 echo "== success: recovery =="

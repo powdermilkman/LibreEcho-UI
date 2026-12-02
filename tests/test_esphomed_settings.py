@@ -20,7 +20,7 @@ class Settings(Daemon):
   self.adapters['led'].track=self.adapters['wake'].track=self.adapters['audio'].track=True
   self.adapters['led'].status={'brightness':40};self.adapters['wake'].status={'sensitivity':55}
  def subscribe(self):
-  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(30)];self.s.sendall(frame(20))
+  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(36)];self.s.sendall(frame(20))
  def calls(self,kind,cmd):return [r for r in self.adapters[kind].calls if r['cmd']==cmd]
  def wait_call(self,kind,cmd,seconds=3):
   end=time.monotonic()+seconds
@@ -68,8 +68,8 @@ class SettingsEntities(Settings):
   self.adapters['audio'].volume=30
   self.subscribe()
   latest=self.number_states(5,want={VOLUME:30.0,SENSITIVITY:55.0,LED_BRIGHTNESS:40.0})
-  # Key 50 is the separate reply volume number (#409): it follows the master volume and is covered by test_esphomed_aio.
-  self.assertEqual({k:v for k,v in latest.items() if k!=50},{VOLUME:30.0,SENSITIVITY:55.0,LED_BRIGHTNESS:40.0})
+  # Only the settings numbers: key 50 (reply volume, #409) and the do not disturb brightness are covered elsewhere.
+  self.assertEqual({k:v for k,v in latest.items() if k in (VOLUME,SENSITIVITY,LED_BRIGHTNESS)},{VOLUME:30.0,SENSITIVITY:55.0,LED_BRIGHTNESS:40.0})
 
  def test_unchanged_settings_are_not_repeated_on_status_polls(self):
   self.subscribe();self.number_states(1)
