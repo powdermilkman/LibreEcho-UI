@@ -120,6 +120,28 @@ int bt_adv_query(const struct bt_adv_ring *ring, uint32_t after,
         count = ring->last_seq - start + 1;
     if (count > BT_ADV_BATCH)
         count = BT_ADV_BATCH;
+    /* Merged advertisements are up to 142 hex digits each: return only the
+     * records that fit, leaving room for the header and the closing "}. */
+    {
+        size_t budget = out_size > sizeof(head) + 3 ?
+                        out_size - sizeof(head) - 3 : 0;
+        size_t used = 0;
+        uint32_t fit = 0;
+
+        while (fit < count) {
+            const struct bt_adv_record *r =
+                &ring->records[(start + fit - 1) % BT_ADV_RING];
+            size_t need = 18 + 2 * (size_t)r->length;
+
+            if (need > budget - used)
+                break;
+            used += need;
+            fit++;
+        }
+        if (fit == 0 && count)
+            return -1;
+        count = fit;
+    }
     /* The cursor advances only past records actually returned. */
     last = count ? start + count - 1 : ring->last_seq;
 
