@@ -4,9 +4,10 @@
  * timerd sends the soonest timer as "timer" {remaining_ms, total_ms, paused}
  * or {ringing:true}, and {active:false} when nothing is left. ledd shows the
  * time left as an amber arc that shrinks clockwise, pulses the whole ring
- * while a timer rings, and keeps the layers in order: voice over everything,
- * a ringing timer over the HA light and music, the countdown only over the
- * idle ring.
+ * while a timer rings, and keeps the one layer order (see timer_layer()):
+ * voice over everything, a ringing timer over the HA light, the meter and
+ * music, the countdown over music and the ambient glance but under the HA
+ * light and the meter, and do not disturb only dims it.
  */
 
 #define _DEFAULT_SOURCE
@@ -63,10 +64,22 @@ static unsigned int lit_pixels(const struct daemon_context *ctx)
     return lit;
 }
 
+static unsigned int peak_red(const struct daemon_context *ctx)
+{
+    unsigned int peak = 0;
+    size_t i;
+
+    for (i = 0; i < RING_PIXELS; i++)
+        if (ctx->rendered_fine[i].r > peak)
+            peak = ctx->rendered_fine[i].r;
+    return peak;
+}
+
 int main(void)
 {
     struct daemon_context ctx;
     double now;
+    unsigned int bright;
 
     reset(&ctx);
     require_condition(!ctx.timer_active && !timer_layer(&ctx), "timer layer must start off");
@@ -93,10 +106,33 @@ int main(void)
     apply_timer(&ctx, now + 100.0);
     require_condition(ctx.timer_paused && lit_pixels(&ctx) == 9, "a paused timer keeps its arc");
 
-    /* Layer order. Music and other patterns hide a countdown... */
+    /* Layer order. A countdown outranks music and the ambient glance... */
     ctx.visualizer_active = 1;
-    require_condition(timer_layer(&ctx) == 0, "music outranks a countdown");
+    require_condition(timer_layer(&ctx) == 1, "a countdown outranks music");
     ctx.visualizer_active = 0;
+    require_condition(!base_layer_visible(&ctx), "a countdown outranks the ambient glance on the base");
+
+    apply_timer(&ctx, now + 100.0);
+    bright = peak_red(&ctx);
+    /* ...do not disturb with the ring off still shows it, at the quiet level... */
+    ctx.dnd_active = 1;
+    ctx.dnd.ring = LE_DND_RING_OFF;
+    ctx.dnd.quiet_brightness = 12;
+    require_condition(timer_layer(&ctx) == 1, "do not disturb must not hide a countdown");
+    apply_timer(&ctx, now + 100.0);
+    /* Dimmed to a few PWM steps the arc still reads: its nine pixels stay
+       brighter than the three of track. */
+    require_condition(ctx.rendered_fine[8].r > ctx.rendered_fine[9].r &&
+                      ctx.rendered_fine[0].r == ctx.rendered_fine[8].r,
+                      "a countdown still draws its arc in do not disturb");
+    require_condition(peak_red(&ctx) > 0 && peak_red(&ctx) < bright,
+                      "do not disturb dims the countdown to the quiet brightness");
+    ctx.dnd_active = 0;
+
+    /* ...the volume meter and the HA light hide it... */
+    ctx.meter_active = 1;
+    require_condition(timer_layer(&ctx) == 0, "the volume meter outranks a countdown");
+    ctx.meter_active = 0;
     ctx.pattern_active = 1;
     strcpy(ctx.pattern_owner, "esphome-light");
     require_condition(timer_layer(&ctx) == 0, "the HA light outranks a countdown");
@@ -110,6 +146,9 @@ int main(void)
     ctx.visualizer_active = 1;
     require_condition(timer_layer(&ctx) == 2, "a ringing timer beats music");
     ctx.visualizer_active = 0;
+    ctx.meter_active = 1;
+    require_condition(timer_layer(&ctx) == 2, "a ringing timer beats the volume meter");
+    ctx.meter_active = 0;
     apply_timer(&ctx, ctx.timer_ring_started + 0.2);
     require_condition(lit_pixels(&ctx) == RING_PIXELS, "a ringing timer lights the whole ring");
 

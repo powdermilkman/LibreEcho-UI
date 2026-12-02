@@ -81,7 +81,8 @@
  * whole ring until it is dismissed. Warm amber, so it is not mistaken for
  * listening (blue), thinking (purple) or an error (red). The arc is drawn at
  * a fixed level rather than the idle brightness, so it stays visible when the
- * idle ring is dimmed or off; night mode still caps it in the output stage.
+ * idle ring is dimmed or off; do not disturb still caps it to the quiet
+ * brightness in the output stage.  Layer order: see timer_layer().
  */
 #define TIMER_R 255U
 #define TIMER_G 150U
@@ -2673,16 +2674,26 @@ static int pattern_is_voice(const struct daemon_context *ctx)
             !strcmp(ctx->pattern_owner, "voice-listening"));
 }
 
-/* Which layer the timer takes: 2 ringing (over everything but voice and the
-   meter), 1 countdown (only over the idle base and its animation), 0 none. */
+/*
+ * The ring's one layer order, highest first:
+ *
+ *   voice turn  >  ringing timer  >  HA light, set_ring and the volume meter
+ *   >  timer countdown  >  music visualiser  >  ambient glance  >  idle ring
+ *
+ * Do not disturb sits outside the order: it caps whatever is drawn at the
+ * quiet brightness, and its ring setting only changes the idle base.  So a
+ * countdown still shows, dimmed, when do not disturb has the ring off.
+ *
+ * Which layer the timer takes: 2 ringing, 1 countdown, 0 none.
+ */
 static int timer_layer(const struct daemon_context *ctx)
 {
-    if (!ctx->timer_active || ctx->test_active || ctx->meter_active ||
+    if (!ctx->timer_active || ctx->test_active ||
         ctx->startup_animation_active)
         return 0;
     if (ctx->timer_ringing)
         return pattern_is_voice(ctx) ? 0 : 2;
-    return ctx->pattern_active || ctx->visualizer_active ? 0 : 1;
+    return ctx->pattern_active || ctx->meter_active ? 0 : 1;
 }
 
 static void apply_timer(struct daemon_context *ctx, double now)
