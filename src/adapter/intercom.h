@@ -114,4 +114,18 @@ void le_intercom_stop(struct le_intercom *ic, int send_bye);
 
 const char *le_intercom_end_name(enum le_intercom_end end);
 
+/* Call tones, 16 kHz mono like the call audio, so they go out the same path.
+ * Both Echos always play them, whatever the voice sound settings say: a
+ * drop-in call must never open a microphone without a sound in the room.
+ *   LE_INTERCOM_TONE_START  two rising notes: a call just connected
+ *   LE_INTERCOM_TONE_END    two falling notes: the call ended */
+enum le_intercom_tone {
+    LE_INTERCOM_TONE_START = 0,
+    LE_INTERCOM_TONE_END = 1,
+};
+#define LE_INTERCOM_TONE_MAX 8000U             /* 500 ms */
+
+/* Render a tone into out (at most max samples). Returns the sample count. */
+size_t le_intercom_tone(enum le_intercom_tone tone, int16_t *out, size_t max);
+
 #endif

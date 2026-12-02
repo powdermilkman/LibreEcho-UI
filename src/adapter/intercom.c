@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -280,4 +281,41 @@ const char *le_intercom_end_name(enum le_intercom_end end)
     case LE_INTERCOM_RUNNING: break;
     }
     return "running";
+}
+
+/* Soft struck notes like the voice earcons (a sine with a little of the 4th
+ * harmonic, short attack, exponential decay), about -16 dBFS at the peak. */
+size_t le_intercom_tone(enum le_intercom_tone tone, int16_t *out, size_t max)
+{
+    static const double start_hz[2] = {659.25, 987.77};  /* E5 then B5 */
+    static const double end_hz[2] = {987.77, 587.33};    /* B5 then D5 */
+    const double *hz = tone == LE_INTERCOM_TONE_END ? end_hz : start_hz;
+    const double rate = 16000.0, pi = 3.14159265358979323846;
+    const unsigned note_len = 2800U, gap = 2400U;        /* 175 ms notes, 150 ms apart */
+    size_t total = gap + note_len, i;
+
+    if (!out)
+        return 0;
+    if (total > max)
+        total = max;
+    for (i = 0; i < total; i++)
+        out[i] = 0;
+    for (unsigned n = 0; n < 2; n++) {
+        size_t first = n * gap;
+
+        for (unsigned k = 0; k < note_len && first + k < total; k++) {
+            double t = k / rate, env = exp(-t / 0.055), v;
+
+            if (k < 48U)
+                env *= k / 48.0;                         /* 3 ms ramp: no click */
+            v = 0.16 * env * (sin(2 * pi * hz[n] * t) + 0.12 * sin(8 * pi * hz[n] * t));
+            v += out[first + k] / 32768.0;
+            if (v > 0.99)
+                v = 0.99;
+            if (v < -0.99)
+                v = -0.99;
+            out[first + k] = (int16_t)lrint(v * 32767.0);
+        }
+    }
+    return total;
 }

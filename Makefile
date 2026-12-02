@@ -69,7 +69,7 @@ ESPHOMED_TLS_LIBS ?= $(if $(strip $(ESPHOMED_TLS_PREFIX)),$(ESPHOMED_TLS_PREFIX)
 ifneq ($(strip $(ESPHOMED_TLS_PREFIX)),)
 override CPPFLAGS += -I$(ESPHOMED_TLS_PREFIX)/include
 endif
-ESPHOMED_SOURCES = src/adapter/esphomed.c src/adapter/esphome_proto.c src/adapter/esphome_ble_proxy.c \
+ESPHOMED_SOURCES = src/adapter/esphomed.c src/adapter/intercom.c src/adapter/esphome_proto.c src/adapter/esphome_ble_proxy.c \
 	src/adapter/esphome_frame.c src/adapter/esphome_noise.c src/adapter/esphome_playback.c \
 	src/adapter/radio_resample.c src/adapter/mdns_client.c src/adapter/mdns_lease.c \
 	src/adapter/voice_ns.c src/adapter/voice_whisper.c src/adapter/sound_activity.c src/config_store.c src/json.c src/wake_model.c src/wake_model_store.c src/service_env.c
@@ -202,7 +202,7 @@ test-wake-arbiter:
 .PHONY: test-intercom
 test-intercom:
 	mkdir -p $(BUILD)
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_intercom.c src/adapter/intercom.c -o $(BUILD)/test-intercom
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_intercom.c src/adapter/intercom.c -lm -o $(BUILD)/test-intercom
 	./$(BUILD)/test-intercom
 
 # Sendspin adapter contract: dependency-free, safe for the default suite. It pins

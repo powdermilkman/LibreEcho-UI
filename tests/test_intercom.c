@@ -5,6 +5,7 @@
 #include "adapter/intercom.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -189,10 +190,29 @@ static int test_endings(void)
     return 0;
 }
 
+static int test_tones(void)
+{
+    int16_t a[LE_INTERCOM_TONE_MAX], b[LE_INTERCOM_TONE_MAX];
+    size_t na = le_intercom_tone(LE_INTERCOM_TONE_START, a, LE_INTERCOM_TONE_MAX);
+    size_t nb = le_intercom_tone(LE_INTERCOM_TONE_END, b, LE_INTERCOM_TONE_MAX);
+    int peak = 0;
+
+    CHECK(na > 3200 && na <= LE_INTERCOM_TONE_MAX && nb == na);
+    CHECK(a[0] == 0 && abs(a[1]) < 200);           /* ramps in, no click */
+    for (size_t i = 0; i < na; i++)
+        if (abs(a[i]) > peak)
+            peak = abs(a[i]);
+    CHECK(peak > 3000 && peak < 8000);              /* audible, about -16 dBFS */
+    CHECK(memcmp(a, b, na * sizeof *a) != 0);       /* start and end differ */
+    CHECK(le_intercom_tone(LE_INTERCOM_TONE_START, a, 100) == 100);
+    CHECK(le_intercom_tone(LE_INTERCOM_TONE_START, NULL, 100) == 0);
+    return 0;
+}
+
 int main(void)
 {
     if (test_token() || test_audio_both_ways_with_prebuffer() || test_reorder_gap_and_late() ||
-        test_wrong_token_dropped() || test_endings())
+        test_wrong_token_dropped() || test_endings() || test_tones())
         return 1;
     puts("intercom: PASS");
     return 0;
