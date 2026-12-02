@@ -190,7 +190,7 @@ static int decode(struct esp_playback *p){short pcm[MINIMP3_MAX_SAMPLES_PER_FRAM
   channels=info.channels;rate=info.hz;if(rate<8000||rate>48000||channels<1||channels>2)return -1;}
  if(p->source_rate&&p->source_rate!=rate)return -1;p->source_rate=rate;p->input_frames+=(unsigned)frames;
  /* A tiny streamed block may not yet complete an output frame. */
- rc=le_radio_resample(&p->resampler,pcm,frames,channels,rate,p->output,8192);if(rc<0)return -1;p->output_len=(size_t)rc*4;p->output_sent=0;p->buffering=0;return 1;
+ rc=le_radio_resample(&p->resampler,pcm,frames,channels,rate,p->output,8192);if(rc<0)return -1;p->output_len=(size_t)rc*4;if(p->gain_permille&&p->gain_permille<1000)for(int i=0;i<rc*2;i++)p->output[i]=(int16_t)((int32_t)p->output[i]*(int32_t)p->gain_permille/1000);p->output_sent=0;p->buffering=0;return 1;
 }
 /* Never catch up a deficit: after a late tick or a stalled engine, real time
  * restarts from what was written, so the queue (and the reply) is not delayed. */

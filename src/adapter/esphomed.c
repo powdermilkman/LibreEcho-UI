@@ -9,6 +9,7 @@
 #include "esphome_playback.h"
 #include "mdns_client.h"
 #include "voice_ns.h"
+#include "voice_whisper.h"
 #include "adapter.h"
 #include "../config_store.h"
 #include "../json.h"
@@ -85,6 +86,9 @@
  * owning daemons every SETTINGS_POLL_MS so changes made in the web UI reach HA too. */
 #define WAKE_SWITCH_KEY 43U
 #define SOUNDS_SWITCH_KEY 44U
+/* Whisper replies: a whispered request gets its spoken reply at voice_whisper_volume % (default 25). */
+#define WHISPER_SWITCH_KEY 180U
+#define WHISPER_PCM_MAX (LE_VOICE_WHISPER_MAX_ANALYSED_FRAMES*LE_VOICE_WHISPER_FRAME_SAMPLES)
 #define VOLUME_NUMBER_KEY 40U
 #define SENSITIVITY_NUMBER_KEY 41U
 #define LED_BRIGHTNESS_KEY 42U
@@ -114,7 +118,10 @@ struct state {
  int led_on,led_r,led_g,led_b,led_brightness,led_effect,led_dirty;
  /* Settings entities (#396): ledd global brightness and waked sensitivity, read back by status poll. */
  int led_master,led_master_known,sensitivity,sensitivity_known;uint64_t settings_poll;
- int set_sent_known[5],set_sent_value[5],reply_sent_known,reply_sent;
+ int set_sent_known[6],set_sent_value[6],reply_sent_known,reply_sent;
+ /* Whisper replies: the request audio after the 200 ms preroll (the wake word's tail), classified once
+  * the reply starts. whispered stays set through follow-ups that are too short to decide. */
+ int whisper_on,whisper_volume,whispered;int16_t whisper_pcm[WHISPER_PCM_MAX];size_t whisper_n,whisper_skip;
  /* Voice sounds: voice_sounds is the master (HA "Voice sounds" switch), voice_sound_<name> picks each one.
   * followup marks a turn the reply's question (or an announcement) reopened; followup_deadline is when it
   * gives up if Home Assistant has heard no speech, 0 once speech started. */
@@ -260,16 +267,17 @@ static int setting_now(unsigned i,int *v){switch(i){
  case 1:*v=S.sensitivity;return S.sensitivity_known;
  case 2:*v=S.led_master;return S.led_master_known;
  case 3:*v=S.active_wake;return 1;
- case 4:*v=S.sounds;return 1;}
+ case 4:*v=S.sounds;return 1;
+ case 5:*v=S.whisper_on;return 1;}
  return 0;}
 static void setting_send(struct client *c,unsigned i){int v=0,known=setting_now(i,&v);unsigned char b[64];struct ep_writer w={b,sizeof b,0,0};
- if(i==3||i==4){ep_fixed32(&w,1,i==3?WAKE_SWITCH_KEY:SOUNDS_SWITCH_KEY);ep_uint(&w,2,(unsigned)v);(void)send_writer(c,26,&w);return;}
+ if(i>=3){ep_fixed32(&w,1,i==3?WAKE_SWITCH_KEY:i==4?SOUNDS_SWITCH_KEY:WHISPER_SWITCH_KEY);ep_uint(&w,2,(unsigned)v);(void)send_writer(c,26,&w);return;}
  ep_fixed32(&w,1,i==0?VOLUME_NUMBER_KEY:i==1?SENSITIVITY_NUMBER_KEY:LED_BRIGHTNESS_KEY);if(known)put_float(&w,2,(float)v);else ep_uint(&w,3,1);(void)send_writer(c,50,&w);}
 /* Reply volume number (#409): state for one client, and broadcast only on change so the 250 ms status polls stay quiet (#396 rule). */
 static void reply_state(struct client *c){unsigned char b[16];struct ep_writer w={b,sizeof b,0,0};float f=(float)S.reply_volume;uint32_t bits;memcpy(&bits,&f,4);if(!S.last_audio_status)return;ep_fixed32(&w,1,REPLY_KEY);ep_fixed32(&w,2,bits);(void)send_writer(c,50,&w);}
 static void reply_sync(void){if(!S.last_audio_status||(S.reply_sent_known&&S.reply_volume==S.reply_sent))return;S.reply_sent_known=1;S.reply_sent=S.reply_volume;for(unsigned k=0;k<CLIENTS;k++)if(S.clients[k].fd>=0&&S.clients[k].states)reply_state(&S.clients[k]);}
 /* Sends a settings entity only when it changed (or was never sent), so the 250 ms status polls stay quiet. */
-static void settings_sync(void){for(unsigned i=0;i<5;i++){int v=0,known=setting_now(i,&v);
+static void settings_sync(void){for(unsigned i=0;i<6;i++){int v=0,known=setting_now(i,&v);
  if(known==S.set_sent_known[i]&&(!known||v==S.set_sent_value[i]))continue;
  S.set_sent_known[i]=known;S.set_sent_value[i]=v;
  for(unsigned k=0;k<CLIENTS;k++)if(S.clients[k].fd>=0&&S.clients[k].states)setting_send(&S.clients[k],i);}reply_sync();}
@@ -358,7 +366,7 @@ static int voice_start(uint64_t sample,int continued){unsigned char b[256];struc
     already detected here, so HA must start at STT -- with no HA wake engine the
     run otherwise fails instantly with wake-engine-missing. */
  ep_uint(&w,3,1);voice_audio_settings(&w);if(!continued)ep_string(&w,5,"Alexa");if(send_writer(&S.clients[S.owner],90,&w))return -1;
- S.capture_next=sample>3200?sample-3200:0;if(S.capture_next<S.ring_first)S.capture_next=S.ring_first;S.turn=1;S.turn_deadline=S.now+S.turn_limit;S.continue_turn=S.run_end=S.early_tts=S.tts_done=0;S.tts_url[0]=S.next_url[0]=0;S.announcement=0;S.pipeline=1;S.voice_open=1;S.followup=continued;S.followup_deadline=continued?S.now+S.followup_ms:0;if(!continued)event_send(ACTIVITY_VOICE_KEY,"wake_word");event_send(ACTIVITY_VOICE_KEY,"listening");earcon(continued?1:0);profile(continued?"followup":"listening");status_write();return 0;
+ S.capture_next=sample>3200?sample-3200:0;if(S.capture_next<S.ring_first)S.capture_next=S.ring_first;S.turn=1;S.turn_deadline=S.now+S.turn_limit;S.continue_turn=S.run_end=S.early_tts=S.tts_done=0;S.tts_url[0]=S.next_url[0]=0;S.announcement=0;S.pipeline=1;S.voice_open=1;S.followup=continued;S.followup_deadline=continued?S.now+S.followup_ms:0;S.whisper_n=0;S.whisper_skip=S.capture_next+3200>sample?(size_t)(sample-S.capture_next):3200;if(!continued)S.whispered=0;if(!continued)event_send(ACTIVITY_VOICE_KEY,"wake_word");event_send(ACTIVITY_VOICE_KEY,"listening");earcon(continued?1:0);profile(continued?"followup":"listening");status_write();return 0;
 }
 /* Server-side wake (esphome_server_wake, off by default): open an ESPHome run with
  * USE_VAD|USE_WAKE_WORD and no phrase, then stream the mic continuously so Home
@@ -370,7 +378,8 @@ static int server_listen_start(void){unsigned char b[160];struct ep_writer w={b,
  from=S.ring_end>16000?S.ring_end-16000:0;if(from<S.ring_first)from=S.ring_first;S.capture_next=from;
  S.turn=1;S.server_turn=1;S.turn_deadline=S.now+S.turn_limit;S.continue_turn=S.run_end=S.early_tts=S.tts_done=0;S.tts_url[0]=S.next_url[0]=0;S.announcement=0;S.pipeline=1;profile("listening");status_write();return 0;
 }
-static int playback_start(const char *url){if(!url[0]||S.playing)return -1;if(esp_playback_start(&S.playback,url,S.bus_path,S.ca_path,S.now)<0){esp_playback_close(&S.playback);return -1;}S.playing=1;S.turn=4;all_states();event_send(ACTIVITY_PLAYBACK_KEY,"started");return 0;}
+static unsigned whisper_gain(void);
+static int playback_start(const char *url){if(!url[0]||S.playing)return -1;if(esp_playback_start(&S.playback,url,S.bus_path,S.ca_path,S.now)<0){esp_playback_close(&S.playback);return -1;}if(S.pipeline&&!S.announcement)S.playback.gain_permille=whisper_gain();S.playing=1;S.turn=4;all_states();event_send(ACTIVITY_PLAYBACK_KEY,"started");return 0;}
 /* HA may await the drain ack before RUN_END. Ack once, but keep this pipeline
  * alive until RUN_END so its delayed event cannot address a new capture. */
 static void completed(void){if(!S.tts_done)(void)announce_done(1);S.tts_done=1;if(S.pipeline&&!S.run_end)return;char conv[128];int cont=S.continue_turn;snprintf(conv,sizeof conv,"%s",S.conversation);turn_clear("success",0);if(cont&&!mic_muted()){snprintf(S.conversation,sizeof S.conversation,"%s",conv);(void)voice_start(S.ring_end,1);}}
@@ -450,6 +459,7 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  /* Settings (#396), config category: wake word on/off (ListEntitiesSwitchResponse) ... */
  w.length=0;ep_string(&w,1,"wake_word");ep_fixed32(&w,2,WAKE_SWITCH_KEY);ep_string(&w,3,"Wake word");ep_string(&w,5,"mdi:account-voice");ep_uint(&w,7,1);(void)send_writer(c,17,&w);
  w.length=0;ep_string(&w,1,"voice_sounds");ep_fixed32(&w,2,SOUNDS_SWITCH_KEY);ep_string(&w,3,"Voice sounds");ep_string(&w,5,"mdi:bell-ring-outline");ep_uint(&w,7,1);(void)send_writer(c,17,&w);
+ w.length=0;ep_string(&w,1,"whisper_replies");ep_fixed32(&w,2,WHISPER_SWITCH_KEY);ep_string(&w,3,"Whisper replies");ep_string(&w,5,"mdi:account-voice-off");ep_uint(&w,7,1);(void)send_writer(c,17,&w);
  /* ... and the 0-100 numbers (ListEntitiesNumberResponse: min 8, max 9, step 10, unit 11). */
  for(unsigned i=0;i<NELEM(setting_numbers);i++){w.length=0;ep_string(&w,1,setting_numbers[i].id);ep_fixed32(&w,2,setting_numbers[i].key);ep_string(&w,3,setting_numbers[i].label);ep_string(&w,5,setting_numbers[i].icon);put_float(&w,6,0.0f);put_float(&w,7,100.0f);put_float(&w,8,1.0f);ep_uint(&w,10,1);if(setting_numbers[i].unit[0])ep_string(&w,11,setting_numbers[i].unit);ep_uint(&w,12,2);(void)send_writer(c,49,&w);}
  /* ListEntitiesEventResponse, one per button: the gesture is the event type. */
@@ -568,7 +578,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  switch(type){case 7:return send_msg(c,8,NULL,0);case 8:return 0;case 5:if(send_msg(c,6,NULL,0))return -1;c->closing=1;return 0;case 9:device_info(c);return 0;case 11:entities(c);return 0;
  /* The lux state goes once on subscribe, then only from light_poll: all_states() runs on every adapter status change.
   * Only clients whose entity list carried the sensor get it (a late-found sensor waits for the next list). */
- case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<5;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->led_light)led_state(c);text_states(c);time_request(c);return 0;
+ case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<6;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->led_light)led_state(c);text_states(c);time_request(c);return 0;
  case 37:time_response(p,n);return 0;
  /* LightCommandRequest (#395): HA sets the LED ring light; device indicators keep priority. */
  case 32:return led_command(p,n);
@@ -593,7 +603,8 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  case LE_BLE_PROXY_MSG_SUBSCRIBE:if(!S.ble_proxy)return 0;return le_ble_proxy_subscribe(&B,(int)idx,p,n);
  case 124:return provision(c,p,n);
  case 33:if(ep_get_uint(p,n,1,0)==WAKE_SWITCH_KEY){if(wake_set_active(!!ep_get_uint(p,n,2,0)))return -1;all_states();settings_sync();return 0;}
-  if(ep_get_uint(p,n,1,0)==SOUNDS_SWITCH_KEY){int on=!!ep_get_uint(p,n,2,0);if(config_set_bool("voice_sounds",on))return -1;S.sounds=on;settings_sync();return 0;}if(ep_get_uint(p,n,1,0)!=MUTE_KEY)return -1;{int mute=!!ep_get_uint(p,n,2,0);if(!mute&&S.privacy!=0){all_states();return 0;}if(mute){S.local_mute_gate=1;S.muted=1;if(S.turn==1)cancel_turn("muted");else if(S.turn==2)stop_capture("muted");all_states();}snprintf(args,sizeof args,"{\"muted\":%s}",mute?"true":"false");return job(S.audio_path,"set_mute",args,3,mute);}
+  if(ep_get_uint(p,n,1,0)==SOUNDS_SWITCH_KEY){int on=!!ep_get_uint(p,n,2,0);if(config_set_bool("voice_sounds",on))return -1;S.sounds=on;settings_sync();return 0;}
+  if(ep_get_uint(p,n,1,0)==WHISPER_SWITCH_KEY){int on=!!ep_get_uint(p,n,2,0);if(config_set_bool("voice_whisper_replies",on))return -1;S.whisper_on=on;if(!on)S.whispered=0;settings_sync();return 0;}if(ep_get_uint(p,n,1,0)!=MUTE_KEY)return -1;{int mute=!!ep_get_uint(p,n,2,0);if(!mute&&S.privacy!=0){all_states();return 0;}if(mute){S.local_mute_gate=1;S.muted=1;if(S.turn==1)cancel_turn("muted");else if(S.turn==2)stop_capture("muted");all_states();}snprintf(args,sizeof args,"{\"muted\":%s}",mute?"true":"false");return job(S.audio_path,"set_mute",args,3,mute);}
  case 62:if(ep_get_uint(p,n,1,0)!=CANCEL_KEY)return -1;user_cancel("Home Assistant");return 0;
  case 65:if(ep_get_uint(p,n,1,0)!=MEDIA_KEY)return -1;
  if(ep_get_uint(p,n,4,0)){uint32_t bits=(uint32_t)ep_get_uint(p,n,5,0);float volume;memcpy(&volume,&bits,4);if(!isfinite(volume)||volume<0||volume>1)return -1;snprintf(args,sizeof args,"{\"volume\":%d}",(int)lroundf(volume*100));if(job(S.audio_path,"set_volume",args,4,(int)lroundf(volume*100)))return -1;}
@@ -657,10 +668,16 @@ static void stream_tick(struct io *j,int audio){if(j->fd<0)return;
  size_t want=need-S.mic_n;if(j->rx_n){size_t z=j->rx_n<want?j->rx_n:want;memcpy(S.mic_rx+S.mic_n,j->rx,z);S.mic_n+=z;memmove(j->rx,j->rx+z,j->rx_n-z);j->rx_n-=z;continue;}
  ssize_t n=recv(j->fd,S.mic_rx+S.mic_n,want,MSG_DONTWAIT);if(n>0){S.mic_n+=(size_t)n;continue;}if(!n||(errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR))stream_loss(j);break;}
 }
+/* Whisper replies: keep the request (after the preroll) for the classifier, then decide once per reply. */
+static void whisper_keep(uint64_t first){if(!S.whisper_on)return;for(unsigned k=0;k<320;k++){if(S.whisper_skip){S.whisper_skip--;continue;}if(S.whisper_n>=WHISPER_PCM_MAX)return;S.whisper_pcm[S.whisper_n++]=S.ring[(first+k)%RING_SAMPLES];}}
+static unsigned whisper_gain(void){struct le_voice_whisper_result r={0};if(!S.whisper_on){S.whispered=0;return 1000;}
+ if(le_voice_whisper_classify(S.whisper_pcm,S.whisper_n,&r)==0)S.whispered=r.whispered;else if(!S.followup)S.whispered=0;
+ if(S.whisper_n)fprintf(stderr,"esphomed: whisper %s (active=%u unvoiced=%u harmonicity=%u)\n",S.whispered?"yes":"no",r.active_frames,r.unvoiced_frames,r.harmonicity_permille);
+ S.whisper_n=0;return S.whispered?(unsigned)S.whisper_volume*10U:1000U;}
 static void capture_tick(void){if(S.turn!=2||S.owner<0)return;if(mic_muted()){stop_capture("muted");return;}if(S.capture_next<S.ring_first){cancel_turn("capture_overrun");return;}
  /* 20 ms PCM frames, at most four per tick, retaining indexed 200 ms preroll. */
  for(unsigned i=0;i<4&&S.ring_end-S.capture_next>=320;i++){unsigned char pcm[640],b[660];struct ep_writer w={b,sizeof b,0,0};for(unsigned k=0;k<320;k++){uint16_t v=(uint16_t)S.ring[(S.capture_next+k)%RING_SAMPLES];pcm[2*k]=(unsigned char)v;pcm[2*k+1]=(unsigned char)(v>>8);}ep_bytes(&w,1,pcm,sizeof pcm);
- if(send_writer(&S.clients[S.owner],106,&w)){cancel_turn("backpressure");return;}S.capture_next+=320;}
+ if(send_writer(&S.clients[S.owner],106,&w)){cancel_turn("backpressure");return;}whisper_keep(S.capture_next);S.capture_next+=320;}
 }
 static void ble_job_done(struct io *j,int rc){int ok=0;if(rc>0&&j->kind==LE_BLE_JOB_POLL){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);if(ok){unsigned char out[2048];size_t m=le_ble_proxy_poll_result(&B,j->rx,j->rx_n,out,sizeof out);if(m&&B.owner>=0)(void)send_msg(&S.clients[B.owner],LE_BLE_PROXY_MSG_RAW_ADVS,out,m);}}io_close(j);}
 static void ble_tick(void){char args[160];for(unsigned n=0;n<3;n++){int k=le_ble_proxy_due(&B,S.now,args,sizeof args);if(!k)break;(void)job(LE_ADAPTER_BLUETOOTH_SOCK,k==LE_BLE_JOB_LEASE?"proxy_scan":"adverts",args,k,0);}}
@@ -697,7 +714,9 @@ static int normalize_mac(const char *input,char *out){unsigned char b[6];unsigne
  * on reload and on every settings poll, so a web change applies within seconds and reaches HA's switch. */
 static void voice_sounds_load(const char *b,size_t n){static const int defaults[4]={1,1,0,1};int on=1,secs=6;if(json_get_top_level_bool(b,n,"voice_sounds",&on)!=1)on=1;S.sounds=on!=0;
  for(unsigned i=0;i<4;i++){char k[32];int v=defaults[i];snprintf(k,sizeof k,"voice_sound_%s",earcon_names[i]);if(json_get_top_level_bool(b,n,k,&v)!=1)v=defaults[i];S.sound_on[i]=v!=0;}
- if(json_get_int(b,"voice_followup_seconds",&secs)<=0||secs<2||secs>15)secs=6;S.followup_ms=(uint64_t)secs*1000U;}
+ if(json_get_int(b,"voice_followup_seconds",&secs)<=0||secs<2||secs>15)secs=6;S.followup_ms=(uint64_t)secs*1000U;
+ {int w=1,vol=25;if(json_get_top_level_bool(b,n,"voice_whisper_replies",&w)!=1)w=1;S.whisper_on=w!=0;if(!S.whisper_on)S.whispered=0;
+  if(json_get_int(b,"voice_whisper_volume",&vol)<=0||vol<10||vol>100)vol=25;S.whisper_volume=vol;}}
 static void voice_sounds_poll(void){char b[16384];int n=config_read(S.config_path,b,sizeof b);if(n>0&&json_valid_object(b,(size_t)n)){voice_sounds_load(b,(size_t)n);settings_sync();}}
 static int load_configuration(void){char b[16384],key[45],mac[64],name[64],wake[64];int n=config_read(S.config_path,b,sizeof b);struct le_esphome_config cfg;size_t z;if(n<0||config_esphome_read(S.config_path,&cfg))return -1;
  int selected=json_get_string_top_level(b,"esphome_active_wake_word",wake,sizeof wake);if(selected<0||json_duplicate_key(b,(size_t)n,"esphome_active_wake_word")||(selected>0&&wake[0]&&strcmp(wake,"alexa_v0.1")))return -1;S.active_wake=selected<=0||!!wake[0];
