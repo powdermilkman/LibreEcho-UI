@@ -212,6 +212,7 @@ node tests/test_sidebar_status_startup.js
 python3 tests/test_wake_word_ui_contract.py
 node tests/test_wifi_security_interaction.js
 python3 tests/test_home_assistant_options_http.py
+python3 tests/test_config_keeps_unowned_keys.py
 python3 tools/test_virtual_echo.py
 python3 tests/test_now_playing_ui_contract.py
 python3 tests/test_config_persist_contract.py

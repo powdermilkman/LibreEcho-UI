@@ -1728,9 +1728,45 @@ static int *ha_option_slot(struct le_esphome_config *e,unsigned option,int **pre
     default:*present=&e->esphome_room_level_sensor_present;return &e->esphome_room_level_sensor;
     }
 }
+/* Keep what this file does not own. Other writers (esphomed, the HA options,
+ * later features) store top-level keys in web-config.json that the web API
+ * never names; a save rebuilt only from known keys used to drop them. Every
+ * top-level member of the stored file whose name is not in the new document is
+ * carried over verbatim. An unreadable or malformed stored file keeps nothing. */
+#define LE_CONFIG_MEMBERS_MAX 256U
+static int preserve_unowned_keys(const char *path,char *config,size_t size)
+{
+    static char old[16384];
+    static struct json_member stored[LE_CONFIG_MEMBERS_MAX],fresh[LE_CONFIG_MEMBERS_MAX];
+    size_t stored_count=0,fresh_count=0,length=strlen(config),i,j;
+    int n=path&&path[0]?config_read(path,old,sizeof old):-1;
+
+    if(n<=0||json_object_members(old,(size_t)n,stored,LE_CONFIG_MEMBERS_MAX,&stored_count))
+        return 0;
+    if(json_object_members(config,length,fresh,LE_CONFIG_MEMBERS_MAX,&fresh_count))
+        return -1;
+    while(length&&(config[length-1]=='\n'||config[length-1]==' '))length--;
+    if(!length||config[length-1]!='}')return -1;
+    length--;   /* the object's own closing brace; nested values keep theirs */
+    while(length&&(config[length-1]=='\n'||config[length-1]==' '))length--;
+    for(i=0;i<stored_count;i++){
+        int known=0,written;
+        for(j=0;j<fresh_count&&!known;j++)
+            known=fresh[j].name_len==stored[i].name_len&&!memcmp(fresh[j].name,stored[i].name,stored[i].name_len);
+        for(j=0;j<i&&!known;j++)   /* a repeated stored key is carried once */
+            known=stored[j].name_len==stored[i].name_len&&!memcmp(stored[j].name,stored[i].name,stored[i].name_len);
+        if(known)continue;
+        written=snprintf(config+length,size-length,",\n  \"%.*s\": %.*s",(int)stored[i].name_len,stored[i].name,(int)stored[i].value_len,stored[i].value);
+        if(written<0||(size_t)written>=size-length)return -1;
+        length+=(size_t)written;
+    }
+    if(size-length<3)return -1;
+    memcpy(config+length,"\n}",3);
+    return 0;
+}
 static int persist_configuration(struct api_context*c)
 {
-    char config[8192];
+    char config[16384];
     struct le_esphome_config esphome;
     struct voice_sounds voice_sounds;
     char mode[48], esphome_wake[672];
@@ -1771,6 +1807,8 @@ static int persist_configuration(struct api_context*c)
         return LE_IO;
     if (!c->config_path[0])
         return LE_OK;
+    if (preserve_unowned_keys(c->config_path, config, sizeof(config)))
+        return LE_IO;
     return config_write_atomic(c->config_path, config, strlen(config))
         ? LE_IO : LE_OK;
 }
