@@ -74,6 +74,23 @@
 /* Unlit gauge pixels keep a faint trace of the colour so the ring reads as a
    dial with an empty section rather than as a few disconnected pixels. */
 #define METER_TRACK_PERCENT 6U
+/*
+ * Timer layer (owner "timer", sent by timerd): a running timer shows the time
+ * left as an arc that shrinks around the ring, and a ringing timer pulses the
+ * whole ring until it is dismissed. Warm amber, so it is not mistaken for
+ * listening (blue), thinking (purple) or an error (red). The arc is drawn at
+ * a fixed level rather than the idle brightness, so it stays visible when the
+ * idle ring is dimmed or off; night mode still caps it in the output stage.
+ */
+#define TIMER_R 255U
+#define TIMER_G 150U
+#define TIMER_B 40U
+#define TIMER_BRIGHTNESS 55U
+#define TIMER_RING_BRIGHTNESS 100U
+#define TIMER_TRACK_PERCENT 5U
+/* The last stretch of a countdown breathes, so "almost done" is visible. */
+#define TIMER_FINAL_SECONDS 10.0
+#define TIMER_MAX_SECONDS 604800.0
 #define VISUALIZER_TIMEOUT_SECONDS 0.42
 /* v1 decays and the rhythm cooldown run on elapsed time so a faster producer
    frame rate does not speed them up.  The reference step matches the old
@@ -386,6 +403,15 @@ struct daemon_context {
     struct colour meter_colour;
     double meter_expires;
     char meter_owner[32];
+    /* Timer layer: timer_end is when the shown timer runs out (monotonic
+       seconds), or the frozen time left while paused. */
+    int timer_active;
+    int timer_ringing;
+    int timer_paused;
+    double timer_end;
+    double timer_total;
+    double timer_paused_left;
+    double timer_ring_started;
     struct pixel rendered_pixels[RING_PIXELS];
     double night_next_check;
     int night_last_active;
@@ -2568,6 +2594,83 @@ static void start_meter(struct daemon_context *ctx, unsigned int value,
         le_music_director_interrupt(&ctx->music_director);
 }
 
+/* Voice indicators keep the ring while a turn runs, even over a ringing timer. */
+static int pattern_is_voice(const struct daemon_context *ctx)
+{
+    return ctx->pattern_active &&
+           (!strcmp(ctx->pattern_owner, "esphome") ||
+            !strcmp(ctx->pattern_owner, "wakeword") ||
+            !strcmp(ctx->pattern_owner, "voice-listening"));
+}
+
+/* Which layer the timer takes: 2 ringing (over everything but voice and the
+   meter), 1 countdown (only over the idle base and its animation), 0 none. */
+static int timer_layer(const struct daemon_context *ctx)
+{
+    if (!ctx->timer_active || ctx->test_active || ctx->meter_active ||
+        ctx->startup_animation_active)
+        return 0;
+    if (ctx->timer_ringing)
+        return pattern_is_voice(ctx) ? 0 : 2;
+    return ctx->pattern_active || ctx->visualizer_active ? 0 : 1;
+}
+
+static void apply_timer(struct daemon_context *ctx, double now)
+{
+    struct pixel pixels[RING_PIXELS];
+    double left, fraction, wave = 1.0;
+    size_t i;
+
+    if (ctx->timer_ringing) {
+        double phase = (now - ctx->timer_ring_started) * 1.25;
+
+        phase -= (double)(long)phase;
+        wave = 0.25 + 0.75 * (0.5 + 0.5 * sine_approx(phase * 6.28318530717958647692));
+        for (i = 0; i < RING_PIXELS; i++) {
+            pixels[i].r = (unsigned int)(TIMER_R * wave);
+            pixels[i].g = (unsigned int)(TIMER_G * wave);
+            pixels[i].b = (unsigned int)(TIMER_B * wave);
+        }
+        output_pixels(ctx, pixels, TIMER_RING_BRIGHTNESS);
+        return;
+    }
+    left = ctx->timer_paused ? ctx->timer_paused_left : ctx->timer_end - now;
+    if (left < 0.0)
+        left = 0.0;
+    fraction = ctx->timer_total > 0.0 ? left / ctx->timer_total : 0.0;
+    if (fraction > 1.0)
+        fraction = 1.0;
+    if (!ctx->timer_paused && left < TIMER_FINAL_SECONDS) {
+        double phase = now * 1.0;
+
+        phase -= (double)(long)phase;
+        wave = 0.45 + 0.55 * (0.5 + 0.5 * sine_approx(phase * 6.28318530717958647692));
+    }
+    {
+        /* Lit pixels run from pixel 0 around the ring; the last one fades out as
+           its share of the time runs down, so the arc never jumps. A timer
+           with any time left keeps at least a sliver of its first pixel. */
+        double lit = fraction * RING_PIXELS;
+        unsigned int whole = (unsigned int)lit;
+        unsigned int partial = (unsigned int)((lit - whole) * 100.0);
+
+        if (left > 0.0 && whole == 0 && partial < 15U)
+            partial = 15U;
+        for (i = 0; i < RING_PIXELS; i++) {
+            unsigned int level = i < whole ? 100U
+                               : i == whole ? (partial > TIMER_TRACK_PERCENT ? partial : TIMER_TRACK_PERCENT)
+                               : TIMER_TRACK_PERCENT;
+            /* A paused timer shows its arc steady at half strength. */
+            double scale = level / 100.0 * wave * (ctx->timer_paused ? 0.5 : 1.0);
+
+            pixels[i].r = (unsigned int)(TIMER_R * scale);
+            pixels[i].g = (unsigned int)(TIMER_G * scale);
+            pixels[i].b = (unsigned int)(TIMER_B * scale);
+        }
+    }
+    output_pixels(ctx, pixels, TIMER_BRIGHTNESS);
+}
+
 /*
  * Smooth sleep pulse (#364).  The IS31FL3236 has 8-bit PWM and the output is
  * gamma 2, so at sleep brightness the whole breath spans almost no PWM codes:
@@ -2817,7 +2920,7 @@ static int base_layer_visible(const struct daemon_context *ctx)
 {
     return !ctx->visualizer_active && !ctx->animation_active &&
            !ctx->pattern_active && !ctx->test_active && !ctx->meter_active &&
-           !ctx->startup_animation_active;
+           !ctx->startup_animation_active && !ctx->timer_active;
 }
 
 static double idle_auto_off_deadline(const struct daemon_context *ctx)
@@ -2866,7 +2969,9 @@ static void apply_base_layer(struct daemon_context *ctx, double now)
 {
     expire_visualizer(ctx, now);
     sleep_tick(ctx, now);
-    if (ctx->visualizer_active)
+    if (timer_layer(ctx))
+        apply_timer(ctx, now);
+    else if (ctx->visualizer_active)
         apply_visualizer(ctx, now);
     else if (ctx->animation_active)
         apply_animated(ctx, now);
@@ -3609,10 +3714,14 @@ static void update_animation(struct daemon_context *ctx, double now)
             output.brightness = ctx->test_saved.brightness;
             hardware_apply(ctx, &output);
         }
+    } else if (timer_layer(ctx) == 2) {
+        apply_timer(ctx, now);
     } else if (ctx->pattern_active) {
         update_pattern(ctx, now);
     } else if (ctx->meter_active) {
         apply_meter(ctx);
+    } else if (timer_layer(ctx) == 1) {
+        apply_timer(ctx, now);
     } else if (ctx->visualizer_active) {
         apply_visualizer(ctx, now);
     } else if (ctx->animation_active) {
@@ -3811,7 +3920,8 @@ static int handle_request(struct daemon_context *ctx, int fd,
     if (strcmp(request.command, "pattern") != 0 &&
         strcmp(request.command, "meter") != 0 &&
         strcmp(request.command, "speech_level") != 0 &&
-        strcmp(request.command, "ring_direction") != 0)
+        strcmp(request.command, "ring_direction") != 0 &&
+        strcmp(request.command, "timer") != 0)
         idle_note_activity(ctx, now);
 
     if (strcmp(request.command, "activity") == 0)
@@ -4161,6 +4271,59 @@ static int handle_request(struct daemon_context *ctx, int fd,
            rather than at the next state change. */
         apply_base_layer(ctx, now);
         return send_response(fd, request.id, 1, "{\"night\":true}", NULL);
+    }
+
+    /*
+     * "timer": {"active":false} clears the layer; otherwise remaining_ms and
+     * total_ms (up to a week) set a countdown, "paused":true freezes it and
+     * "ringing":true pulses the ring until the next update. timerd sends the
+     * soonest timer whenever its state changes; ledd animates in between.
+     */
+    if (strcmp(request.command, "timer") == 0) {
+        int active = 1, ringing = 0, paused = 0;
+        unsigned int remaining = 0, total = 0;
+        struct json_span span;
+
+        if (!request.have_args ||
+            (json_object_find(request.args, "active", &span) == 1 &&
+             json_get_boolean(request.args, "active", &active) != 0) ||
+            (json_object_find(request.args, "ringing", &span) == 1 &&
+             json_get_boolean(request.args, "ringing", &ringing) != 0) ||
+            (json_object_find(request.args, "paused", &span) == 1 &&
+             json_get_boolean(request.args, "paused", &paused) != 0))
+            return send_response(fd, request.id, 0, NULL,
+                                 "timer flags must be booleans");
+        if (!active) {
+            if (ctx->timer_active) {
+                ctx->timer_active = ctx->timer_ringing = ctx->timer_paused = 0;
+                idle_note_activity(ctx, now);
+                if (!ctx->test_active && !ctx->pattern_active && !ctx->meter_active)
+                    apply_base_layer(ctx, now);
+            }
+            return send_response(fd, request.id, 1, "{\"timer_active\":false}", NULL);
+        }
+        if (!ringing &&
+            (get_arg_unsigned(&request, "remaining_ms", &remaining, 604800000U) != 0 ||
+             get_arg_unsigned(&request, "total_ms", &total, 604800000U) != 0 ||
+             total == 0 || remaining > total))
+            return send_response(fd, request.id, 0, NULL,
+                                 "timer requires remaining_ms <= total_ms, total_ms 1..604800000");
+        if (ringing && !ctx->timer_ringing)
+            ctx->timer_ring_started = now;
+        ctx->timer_ringing = ringing;
+        ctx->timer_paused = !ringing && paused;
+        if (!ringing) {
+            ctx->timer_total = total / 1000.0;
+            ctx->timer_end = now + remaining / 1000.0;
+            ctx->timer_paused_left = remaining / 1000.0;
+        }
+        ctx->timer_active = 1;
+        idle_note_activity(ctx, now);
+        if (timer_layer(ctx))
+            apply_timer(ctx, now);
+        return send_response(fd, request.id, 1,
+                             ringing ? "{\"timer_active\":true,\"ringing\":true}"
+                                     : "{\"timer_active\":true,\"ringing\":false}", NULL);
     }
 
     if (strcmp(request.command, "meter") == 0) {
@@ -4829,7 +4992,7 @@ int main(int argc, char **argv)
         if (ctx.startup_animation_active)
             timeout = STARTUP_FRAME_MS;
         else if (ctx.test_active || ctx.animation_active || ctx.pattern_active ||
-                 ctx.visualizer_active || ctx.meter_active)
+                 ctx.visualizer_active || ctx.meter_active || ctx.timer_active)
             timeout = FRAME_MS;
         else if (ctx.sleep_active &&
                  ctx.state.sleep_mode == SLEEP_MODE_PULSE)
@@ -4887,7 +5050,7 @@ int main(int argc, char **argv)
         now = monotonic_seconds();
         if (ctx.startup_animation_active || ctx.test_active ||
             ctx.animation_active || ctx.pattern_active ||
-            ctx.visualizer_active || ctx.meter_active ||
+            ctx.visualizer_active || ctx.meter_active || ctx.timer_active ||
             (ctx.sleep_active &&
              ctx.state.sleep_mode == SLEEP_MODE_PULSE))
             update_animation(&ctx, now);

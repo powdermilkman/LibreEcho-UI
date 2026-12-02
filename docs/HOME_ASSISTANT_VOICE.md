@@ -149,6 +149,27 @@ only its type:
   Home Assistant sends for its voice timers. A timer ringing on the device is
   not reported yet.
 
+### Timers on the light ring
+
+Home Assistant's voice timers ("set a timer for ten minutes") ring on the
+device through `timerd`, like timers set in the control centre. While any
+timer runs, the ring shows the one that ends soonest as a warm amber arc that
+starts full and shrinks around the ring as the time runs out; the last
+ten seconds breathe. A timer Home Assistant has paused is shown frozen at half
+strength, but only when no other timer is running. When a timer goes off the
+whole ring pulses amber until it is dismissed (Action button, "stop" or the
+control centre). Alarms do not show an arc.
+
+The ring keeps its order of priority: a voice turn always wins, the volume
+meter and Home Assistant's own light or `set_ring` overlay hide a countdown,
+music's light show hides a countdown, and a ringing timer shows over the light
+and music but not over a voice turn. The arc is drawn at a fixed level so it
+stays visible when the idle ring is dimmed or off; night mode still caps it.
+`timerd` sends ledd a `timer` command (`{"remaining_ms","total_ms","paused"}`,
+`{"ringing":true}` or `{"active":false}`) only when the soonest timer changes,
+and again every 30 seconds so a restarted ledd picks it up. ledd animates
+between updates.
+
 These entities are event-only: they carry no state, and HA receives them only
 while it is subscribed to the device's states, as with the buttons.
 
