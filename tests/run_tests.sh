@@ -194,6 +194,8 @@ sh tests/test_bluetooth_decoder_state_contract.sh
 make build/test-wake-led
 make build/test-clap-detector
 ./build/test-clap-detector
+make build/test-sound-activity
+./build/test-sound-activity
 make build/test-smoke-alarm-detector
 ./build/test-smoke-alarm-detector
 sh tests/test_audio_retention_contract.sh

@@ -206,4 +206,21 @@ class PinnedBluetoothProxy(PinnedFixture):
     await client.connect(login=True);info=await client.device_info();self.assertEqual(info.bluetooth_proxy_feature_flags,33);self.assertEqual(info.bluetooth_mac_address,'0C:47:C9:12:34:56')
    finally:await client.disconnect(force=True)
   asyncio.run(asyncio.wait_for(run(),12))
+# Owner option esphome_sound_activity_sensor: the pinned client parses the binary sensor (device class sound) and the
+# restlessness sensor (%, measurement) esphomed lists, and reads both as missing before any audio.
+class PinnedSoundActivity(PinnedFixture):
+ config_fields={'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':'','esphome_sound_activity_sensor':True}
+ def test_pinned_sound_activity_entities(self):
+  self.s.close();time.sleep(.05)
+  async def run():
+   client=APIClient('127.0.0.1',self.port,client_info='LibreEcho sound activity acceptance',provide_time=False)
+   try:
+    await client.connect(login=True);entities,_=await client.list_entities_services();by={e.key:e for e in entities}
+    self.assertEqual(type(by[150]).__name__,'BinarySensorInfo');self.assertEqual((by[150].object_id,by[150].name,by[150].device_class),('sound_activity','Sound activity','sound'))
+    self.assertEqual(type(by[151]).__name__,'SensorInfo');self.assertEqual((by[151].object_id,by[151].unit_of_measurement,by[151].accuracy_decimals),('restlessness','%',0))
+    states={};client.subscribe_states(lambda st:states.__setitem__(st.key,st))
+    await self.wait_for(lambda:150 in states and 151 in states,'sound activity states')
+    self.assertTrue(states[150].missing_state);self.assertTrue(states[151].missing_state)
+   finally:await client.disconnect(force=True)
+  asyncio.run(asyncio.wait_for(run(),12))
 if __name__=='__main__':unittest.main(defaultTest='PinnedFixture')
