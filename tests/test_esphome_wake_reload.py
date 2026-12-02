@@ -20,6 +20,7 @@ SOURCES = [
     "src/adapter/voice_aec.c", "src/adapter/voice_aec_guard.c", "src/adapter/voice_reference.c",
     "src/adapter/voice_dsp.c",
     "src/adapter/smoke_alarm_detector.c",
+    "src/adapter/knock_detector.c",
     "src/log.c", "src/json.c",
     "src/adapter/wake_arbiter.c", "src/peer_auth.c",
 ]

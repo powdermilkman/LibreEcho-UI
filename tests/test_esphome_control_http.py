@@ -71,8 +71,10 @@ with tempfile.TemporaryDirectory(prefix="test-esphome-http-", dir=SCRATCH) as di
                 assert request("/integrations/home-assistant", {"enabled": True})[0] == 200
                 status, result = request("/voice-pipeline")
                 assert status == 200 and result["data"]["mode"] == "home-assistant"
+                # last_connected: when HA was last connected (0: never), for the Lost state.
                 assert result["data"]["home_assistant"] == {"protocol": "esphome", "port": 6053,
-                                                            "ready": False, "connected": False}
+                                                            "ready": False, "connected": False,
+                                                            "last_connected": 0}
                 stored = json.loads(config.read_text())
                 assert stored["ha_protocol"] == "esphome" and stored["esphome_noise_key"] == KEY
                 assert "voice_pipeline_previous_mode" not in stored and "stt_wyoming_uri" not in stored
