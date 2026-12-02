@@ -201,8 +201,8 @@ jq -e '.room == ""' "$CFG" >/dev/null
 # file. The API shows that value, and a later unrelated save keeps it.
 jq '.room = "Office"' "$CFG" >"$CFG.tmp" && cat "$CFG.tmp" >"$CFG" && rm -f "$CFG.tmp"
 curl -fsS "$URL/api/v1/device" | jq -e '.data.room == "Office"' >/dev/null
-curl -fsS -X PUT "$URL/api/v1/news" -H "$CSRF" -H 'Content-Type: application/json' \
-    --data '{"enabled":false}' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/ui/preferences" -H "$CSRF" -H 'Content-Type: application/json' \
+    --data '{"color_mode":"dark"}' >/dev/null
 jq -e '.room == "Office"' "$CFG" >/dev/null
 curl -fsS -X PUT "$URL/api/v1/device" -H "$CSRF" -H 'Content-Type: application/json' \
     --data '{"room":""}' | jq -e '.data.room == ""' >/dev/null
