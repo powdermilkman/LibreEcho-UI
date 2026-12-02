@@ -84,8 +84,8 @@ def call(path, cmd, timeout=3.0):
     return s, json.loads(line)
 
 
-def events(sock, seconds):
-    """wake_detected events seen on a subscription within the time."""
+def events(sock, seconds, name=b'"wake_detected"'):
+    """wake_detected (or the named) events seen on a subscription within the time."""
     found = []
     sock.settimeout(.05)
     buf = b''
@@ -99,7 +99,7 @@ def events(sock, seconds):
         except socket.timeout:
             continue
     for line in buf.split(b'\n'):
-        if b'"wake_detected"' in line:
+        if name in line:
             found.append(json.loads(line))
     return found
 
@@ -185,15 +185,15 @@ class NearestAnswers(unittest.TestCase):
         self.devices.append(b)
         return a, b
 
-    def wake_both(self, a, b):
+    def wake_both(self, a, b, name=b'"wake_detected"'):
         sa, ra = call(a.sock, 'test')
         sb, rb = call(b.sock, 'test')
         sa.close()
         sb.close()
         self.assertTrue(ra['ok'] and rb['ok'], (ra, rb))
         got_a, got_b = [], []
-        ta = threading.Thread(target=lambda: got_a.extend(events(a.sub, 1.5)))
-        tb = threading.Thread(target=lambda: got_b.extend(events(b.sub, 1.5)))
+        ta = threading.Thread(target=lambda: got_a.extend(events(a.sub, 1.5, name)))
+        tb = threading.Thread(target=lambda: got_b.extend(events(b.sub, 1.5, name)))
         ta.start(); tb.start(); ta.join(); tb.join()
         return got_a, got_b
 
@@ -206,6 +206,14 @@ class NearestAnswers(unittest.TestCase):
         self.assertTrue(sa['active'] and sb['active'], (sa, sb))
         self.assertEqual((sa['won'], sb['yielded']), (1, 1), (sa, sb))
         self.assertEqual((a.status()['detected_count'], b.status()['detected_count']), (1, 0))
+
+    def test_the_quieter_device_says_it_stood_down(self):
+        # Subscribers (esphomed's Voice heard) learn the other Echo answered.
+        a, b = self.pair(loud='a')
+        got_a, got_b = self.wake_both(a, b, b'"wake_yielded"')
+        self.assertEqual(got_a, [])
+        self.assertEqual(len(got_b), 1, got_b)
+        self.assertIn('detection_sample', got_b[0]['data'])
 
     def test_louder_device_wins_whichever_it_is(self):
         a, b = self.pair(loud='b')

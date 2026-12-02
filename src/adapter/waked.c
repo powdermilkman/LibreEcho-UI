@@ -558,6 +558,28 @@ static void wake_detected_here(struct waked_ipc *ipc,
   }
 }
 
+/*
+ * Another Echo heard this wake word better and answers it. Subscribers learn
+ * that this device stood down, so presence sensors (esphomed's Voice heard)
+ * follow the Echo that answered rather than every Echo that heard speech.
+ */
+static void publish_wake_yielded(struct waked_ipc *ipc,
+                                 const struct le_wake_event *event) {
+  char data[64];
+  char message[LE_ADAPTER_MSG_MAX];
+  int length;
+
+  if (snprintf(data, sizeof(data), "{\"detection_sample\":%llu}",
+               (unsigned long long)event->detection_sample) >=
+      (int)sizeof(data))
+    return;
+  length =
+      le_adapter_format_event(message, sizeof(message), "wake_yielded", data);
+  if (length < 0)
+    return;
+  send_to_wake_subscribers(ipc, message, length);
+}
+
 static void arbiter_tick(struct waked_ipc *ipc) {
   int rc = le_wake_arbiter_tick(&ipc->arbiter, monotonic_milliseconds(),
                                 (long long)time(NULL));
@@ -568,6 +590,8 @@ static void arbiter_tick(struct waked_ipc *ipc) {
   /* WON, or switched off mid-window (IDLE): answer as before. */
   if (rc != LE_WAKE_ARB_LOST)
     publish_wake_event(ipc, &ipc->arb_event);
+  else
+    publish_wake_yielded(ipc, &ipc->arb_event);
 }
 
 #ifdef LE_WAKE_ENABLED

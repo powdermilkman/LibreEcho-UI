@@ -1,6 +1,7 @@
 """Voice heard binary sensor (localized announcements): on when this device hears sustained voice activity
 (waked's VOICE frame flag on frames captured while the device was quiet) or wins a wake word, off after the hold
-time. Off unless esphome_voice_heard_sensor is set. Real daemon, fake adapters, raw frames."""
+time. When another Echo wins the wake arbitration (waked's wake_yielded) it follows that winner: off at once, and
+speech is ignored for the rest of the turn. Off unless esphome_voice_heard_sensor is set. Real daemon, fake adapters, raw frames."""
 import time,unittest
 from test_esphomed import Daemon,frame,receive
 from test_esphomed_buttons import key_of
@@ -75,5 +76,15 @@ class HeardOn(Heard):
   self.start();a=self.adapters['wake'];a.wait_streams()
   self.feed(10,.3);a.wake(self.first-160)
   self.assertEqual(self.binary_states(1,seconds=2),[(VOICE,True)])
+
+ def test_another_echo_winning_the_wake_turns_it_off(self):
+  self.start();a=self.adapters['wake'];a.wait_streams()
+  self.feed(500,1.2,flags=VOICE_FLAG)
+  self.assertEqual(self.binary_states(1,seconds=1),[(VOICE,True)])
+  a.yielded(self.first)
+  self.assertEqual(self.binary_states(1,seconds=2),[(VOICE,False)])
+  # The talker keeps speaking to the winner: this Echo stays off.
+  self.feed(500,1.5,flags=VOICE_FLAG)
+  self.assertEqual(self.binary_states(1,seconds=1),[])
 
 if __name__=='__main__':unittest.main()

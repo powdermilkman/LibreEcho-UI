@@ -162,7 +162,11 @@ then turns off. It is off by default and listed only when the owner sets
 it reads the ring's stream and only the on/off state leaves the device. waked
 marks frames its voice activity detector judged active with the stream's
 `VOICE` flag (bit 1); frames captured while the device plays (`PLAYBACK`) and
-muted audio never count. The detector is energy-based, so a TV or radio with
+muted audio never count. When several Echos hear the same wake word, the one
+that wins the wake arbitration ("only the nearest device answers") turns its
+sensor on; the others turn theirs off at once and ignore speech for 15
+seconds, so the talker shows up in one room, the same one that answered.
+The detector is energy-based, so a TV or radio with
 people talking counts as voice too. The minimum and hold time are first
 guesses and need checking on hardware.
 

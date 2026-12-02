@@ -247,8 +247,9 @@ struct state {
  int ble_proxy,room_level_sensor,level_known,level_sent_ok;float level_db,level_sent_db;double level_sum;unsigned level_n;uint64_t level_at,level_sent_at;
  /* Sound activity, opt-in through esphome_sound_activity_sensor; act_sent is the last published state (-2 none). */
  int sound_activity_sensor,act_sent;struct le_sound_activity act;
- /* Voice heard: opt-in through esphome_voice_heard_sensor; window counters, last heard time and what was last sent. */
- int voice_sensor,voice_min_ms,voice_hold_s,voice_sent_known,voice_sent;unsigned voice_n,voice_active_n;uint64_t voice_at;
+ /* Voice heard: opt-in through esphome_voice_heard_sensor; window counters, last heard time, what was last sent, and until when
+    another Echo that won the wake arbitration owns the talker (voice_yield_until). */
+ int voice_sensor,voice_min_ms,voice_hold_s,voice_sent_known,voice_sent;unsigned voice_n,voice_active_n;uint64_t voice_at,voice_yield_until;
  int sound_events;
  const char *agent_path;
 };
@@ -397,12 +398,17 @@ static void level_state(struct client *c){unsigned char b[16];struct ep_writer w
  * While the device plays, no window completes and the sensor reads missing once the last value is stale. */
 static void voice_frame(unsigned count,unsigned flags){
  if(!S.voice_sensor)return;
- if(mic_muted()||(flags&LE_VOICE_STREAM_FLAG_PLAYBACK)){S.voice_n=S.voice_active_n=0;return;}
+ if(mic_muted()||(flags&LE_VOICE_STREAM_FLAG_PLAYBACK)||S.now<S.voice_yield_until){S.voice_n=S.voice_active_n=0;return;}
  S.voice_n+=count;if(flags&LE_VOICE_STREAM_FLAG_VOICE)S.voice_active_n+=count;
  if(S.voice_active_n>=(unsigned)S.voice_min_ms*16U){S.voice_at=S.now?S.now:1;S.voice_n=S.voice_active_n=0;return;}
  if(S.voice_n>=VOICE_WINDOW_SAMPLES)S.voice_n=S.voice_active_n=0;
 }
-static void voice_heard_now(void){if(S.voice_sensor)S.voice_at=S.now?S.now:1;}
+static void voice_heard_now(void){if(S.voice_sensor){S.voice_at=S.now?S.now:1;S.voice_yield_until=0;}}
+/* Another Echo heard the wake word better and answers it (waked's wake_yielded). Voice heard follows the arbitration
+ * winner: this Echo drops its own reading and ignores speech for the rest of the turn, so HA sees the talker in one room
+ * rather than in every room within earshot. The winner's wake_detected sets its sensor through voice_heard_now. */
+#define VOICE_YIELD_MS 15000U
+static void voice_yielded(void){if(!S.voice_sensor)return;S.voice_at=0;S.voice_n=S.voice_active_n=0;S.voice_yield_until=S.now+VOICE_YIELD_MS;}
 static int voice_on(void){return S.voice_sensor&&S.voice_at&&S.now<S.voice_at+(uint64_t)S.voice_hold_s*1000U;}
 static void voice_state(struct client *c){unsigned char b[16];struct ep_writer w={b,sizeof b,0,0};ep_fixed32(&w,1,VOICE_HEARD_KEY);ep_uint(&w,2,voice_on());(void)send_writer(c,21,&w);}
 static void voice_tick(void){
@@ -1180,6 +1186,7 @@ static void stream_tick(struct io *j,int audio){if(j->fd<0)return;
  if(!audio){/* Bounded event lines, including fragmented/coalesced reads. */
  for(unsigned loop=0;loop<8;loop++){char *end=memchr(j->rx,'\n',j->rx_n);if(!end)break;*end=0;long long sample;char event[64];if(json_get_string(j->rx,"event",event,sizeof event)>0&&!strcmp(event,"wake_detected")){char model[TEXT_VALUE_MAX];if(json_get_string(j->rx,"model",model,sizeof model)>0)text_set(TEXT_WAKE_KEY,model);}
  if(json_get_string(j->rx,"event",event,sizeof event)>0&&!strcmp(event,"stop_detected"))stop_heard();
+ if(json_get_string(j->rx,"event",event,sizeof event)>0&&!strcmp(event,"wake_yielded"))voice_yielded();
  if(json_get_string(j->rx,"event",event,sizeof event)>0&&!strcmp(event,"wake_detected")&&json_get_int64(j->rx,"detection_sample",&sample)>0&&sample>=0&&!S.server_wake)wake_detected((uint64_t)sample);size_t z=(size_t)(end-j->rx)+1;memmove(j->rx,j->rx+z,j->rx_n-z);j->rx_n-=z;}
  if(j->rx_n==sizeof j->rx-1){stream_loss(j);return;}ssize_t n=recv(j->fd,j->rx+j->rx_n,sizeof j->rx-1-j->rx_n,MSG_DONTWAIT);if(n>0){j->rx_n+=(size_t)n;j->rx[j->rx_n]=0;}else if(!n||(errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR))stream_loss(j);return;
  }
@@ -1294,7 +1301,7 @@ static int load_configuration(void){char b[16384],key[45],mac[64],name[64],wake[
  {int act=0;(void)json_get_bool(b,"esphome_sound_activity_sensor",&act);if((act!=0)!=S.sound_activity_sensor){S.sound_activity_sensor=act!=0;le_sound_activity_reset(&S.act);S.act_sent=-2;}}
  /* Voice heard is off unless esphome_voice_heard_sensor is set; min/hold are clamped, a reload forgets the last one. */
  {int on=0,min=VOICE_MIN_MS_DEFAULT,hold=VOICE_HOLD_S_DEFAULT;(void)json_get_bool(b,"esphome_voice_heard_sensor",&on);(void)json_get_int(b,"esphome_voice_heard_min_ms",&min);(void)json_get_int(b,"esphome_voice_heard_hold_seconds",&hold);
-  if(min<100)min=100;if(min>1000)min=1000;if(hold<10)hold=10;if(hold>600)hold=600;S.voice_sensor=on!=0;S.voice_min_ms=min;S.voice_hold_s=hold;S.voice_at=0;S.voice_n=S.voice_active_n=0;S.voice_sent_known=0;}
+  if(min<100)min=100;if(min>1000)min=1000;if(hold<10)hold=10;if(hold>600)hold=600;S.voice_sensor=on!=0;S.voice_min_ms=min;S.voice_hold_s=hold;S.voice_at=S.voice_yield_until=0;S.voice_n=S.voice_active_n=0;S.voice_sent_known=0;}
  {int sound=0;(void)json_get_bool(b,"sound_events",&sound);S.sound_events=sound!=0;}
  /* esphome_server_wake: Home Assistant runs wake detection on a continuous stream. Absent or invalid means off. */
  {int server=0;S.server_wake=json_get_bool(b,"esphome_server_wake",&server)>0&&server;}

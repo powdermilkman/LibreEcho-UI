@@ -120,6 +120,7 @@ class Adapter:
  def pcm(self,first,values):
   self.streams['stream_audio'].sendall(struct.pack('<IHHQII',0x3153564c,1,0,first,len(values),0)+struct.pack('<'+'h'*len(values),*values))
  def wake(self,sample):self.streams['subscribe'].sendall((json.dumps({'v':1,'event':'wake_detected','data':{'detection_sample':sample,'score':1,'model':'Alexa'}})+'\n').encode())
+ def yielded(self,sample):self.streams['subscribe'].sendall((json.dumps({'v':1,'event':'wake_yielded','data':{'detection_sample':sample}})+'\n').encode())
  def close(self):
   self.stop=True;self.thread.join(2);self.sock.close()
   for c in self.clients:
