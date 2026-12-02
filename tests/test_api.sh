@@ -610,4 +610,49 @@ curl -fsS -X POST "$URL/api/v1/voice/clips/clear" -H "$CSRF" | jq -e '.data.remo
 curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.count == 0' >/dev/null
 [ "$(stat -c %a "$voice_dir/settings")" = 600 ] || { echo "voice clip settings are not mode 0600" >&2; exit 1; }
 curl -fsS -X PUT "$URL/api/v1/voice/clips" -H "$CSRF" -H 'Content-Type: application/json' --data '{"near_miss_enabled":false,"wake_enabled":false}' | jq -e '.data.near_miss_enabled == false and .data.wake_enabled == false' >/dev/null
+# Threshold tuner. The mock plays waked: a wake word (manifest cutoff 0.9)
+# and a stop word (0.85), written under LIBREECHO_TUNER_DIR on each GET.
+tuner_dir="${LIBREECHO_TUNER_DIR:?tuner directory is not set}"
+wake_before=$(curl -fsS "$URL/api/v1/wake-word" | jq -r '.data.sensitivity')
+tuner=$(curl -fsS "$URL/api/v1/tuner")
+printf '%s' "$tuner" | jq -e --argjson s "$wake_before" '.ok and .data.available and .data.watching and .data.watch_ms == 30000 and ([.data.detectors[].name] == ["wake","stop"]) and (.data.detectors[0].control == "wake_sensitivity") and ((.data.detectors[0].threshold - (0.9 + (50 - $s) * 0.004)) | fabs < 0.0005) and (.data.detectors[1].threshold == 0.85) and (.data.detectors[0].scores | length == 600) and (.data.detectors[0].peaks | type == "array")' >/dev/null
+[ "$(stat -c %a "$tuner_dir/wake.json")" = 600 ] || { echo "tuner trace is not mode 0600" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/tuner" -H "$CSRF")
+[ "$code" = 405 ] || { echo "tuner accepted POST ($code)" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/tuner/wake" -H 'Content-Type: application/json' --data '{"threshold":0.8}')
+[ "$code" = 403 ] || { echo "tuner threshold accepted a request without CSRF ($code)" >&2; exit 1; }
+for body in '{"threshold":"0.8"}' '{"threshold":1.5}' '{"threshold":-0.1}' '{}' '{"threshold":0.8,"threshold":0.9}'; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/tuner/wake" -H "$CSRF" -H 'Content-Type: application/json' --data "$body")
+    [ "$code" = 400 ] || { echo "tuner threshold accepted $body ($code)" >&2; exit 1; }
+done
+for name in nope Wake ..%2Fwake; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/tuner/$name" -H "$CSRF" -H 'Content-Type: application/json' --data '{"threshold":0.8}')
+    [ "$code" = 404 ] || { echo "tuner accepted detector $name ($code)" >&2; exit 1; }
+done
+# 0.75 is 37.5 steps under 0.9: sensitivity 88, which runs at 0.748.
+curl -fsS -X PUT "$URL/api/v1/tuner/wake" -H "$CSRF" -H 'Content-Type: application/json' --data '{"threshold":0.75}' | jq -e '.data.sensitivity == 88 and .data.threshold == 0.748 and .data.control == "wake_sensitivity"' >/dev/null
+curl -fsS "$URL/api/v1/wake-word" | jq -e '.data.sensitivity == 88' >/dev/null
+# Out of reach is clamped to the reachable range.
+curl -fsS -X PUT "$URL/api/v1/tuner/stop" -H "$CSRF" -H 'Content-Type: application/json' --data '{"threshold":1}' | jq -e '.data.sensitivity == 15 and .data.threshold == 0.99' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/tuner/stop" -H "$CSRF" -H 'Content-Type: application/json' --data '{"threshold":0.95}' | jq -e '.data.sensitivity == 25 and .data.threshold == 0.95' >/dev/null
+jq -e '.stop_sensitivity == 25 and .wake_sensitivity == 88' "$CFG" >/dev/null || { echo "tuner thresholds were not saved" >&2; exit 1; }
+curl -fsS "$URL/api/v1/tuner" | jq -e '.data.detectors[1].threshold == 0.95 and .data.detectors[0].threshold == 0.748' >/dev/null
+# Clips are served as WAV; ids are checked before any path is built.
+printf 'RIFF0000WAVEfmt ' >"$tuner_dir/wake-999.wav"
+curl -fsS -D /tmp/le-tuner-clip-headers.out -o /tmp/le-tuner-clip.wav "$URL/api/v1/tuner/clips/wake-999"
+grep -qi '^content-type: audio/wav' /tmp/le-tuner-clip-headers.out
+[ "$(head -c 4 /tmp/le-tuner-clip.wav)" = RIFF ] || { echo "tuner clip is not a WAV" >&2; exit 1; }
+for id in wake-998 wake ..%2Fwake-1 wake-1.wav WAKE-1; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/v1/tuner/clips/$id")
+    [ "$code" = 404 ] || { echo "tuner clip $id did not return 404 ($code)" >&2; exit 1; }
+done
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE "$URL/api/v1/tuner/clips/wake-999" -H "$CSRF")
+[ "$code" = 405 ] || { echo "tuner clip accepted DELETE ($code)" >&2; exit 1; }
+# Clear deletes every clip, including ones it did not record itself.
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X GET "$URL/api/v1/tuner/clear")
+[ "$code" = 405 ] || { echo "tuner clear accepted GET ($code)" >&2; exit 1; }
+curl -fsS -X POST "$URL/api/v1/tuner/clear" -H "$CSRF" | jq -e '.data.cleared == true' >/dev/null
+[ ! -e "$tuner_dir/wake-999.wav" ] || { echo "tuner clear left a clip behind" >&2; exit 1; }
+curl -fsS -X PUT "$URL/api/v1/wake-word" -H "$CSRF" -H 'Content-Type: application/json' --data "{\"sensitivity\":$wake_before}" >/dev/null
+curl -fsS -X PUT "$URL/api/v1/tuner/stop" -H "$CSRF" -H 'Content-Type: application/json' --data '{"threshold":0.85}' | jq -e '.data.sensitivity == 50' >/dev/null
 echo 'api: ok'

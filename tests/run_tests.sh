@@ -178,6 +178,8 @@ make build/test-wake-decode
 ./build/test-wake-decode
 make build/test-wake-model
 ./build/test-wake-model
+make build/test-tuner-trace
+./build/test-tuner-trace
 make build/test-voice-clip-store
 ./build/test-voice-clip-store
 make build/test-wake-health build/test-wake-health-api
@@ -414,6 +416,9 @@ sh tests/test_timerd_stop_word.sh
 # Wake clips are kept under a suite-private directory, never /data.
 LIBREECHO_VOICE_CLIP_DIR="$SUITE_TMP/voice-clips"
 export LIBREECHO_VOICE_CLIP_DIR
+# The mock plays a wake word for the threshold tuner; its traces stay here.
+LIBREECHO_TUNER_DIR="$SUITE_TMP/tuner"
+export LIBREECHO_TUNER_DIR
 ./build/libreecho-web --backend mock --config "$CFG" --mock-config ./config/mock-state.json --web-root ./web --listen "127.0.0.1:$PORT" --seed 42 --dev-controls >./build/test-server.log 2>&1 &
 pid=$!
 i=0

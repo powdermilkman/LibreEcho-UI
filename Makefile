@@ -81,7 +81,7 @@ ESPHOME_HA_PYTHON ?=
 LOGD_SOURCES = src/logd.c src/log.c
 TLS_SOURCES = $(if $(and $(strip $(WEB_TLS_LIBS)),$(strip $(RADIOD_TLS_LIBS))),src/tls.c,src/tls_stub.c)
 TLS_AVAILABLE = $(if $(and $(strip $(WEB_TLS_LIBS)),$(strip $(RADIOD_TLS_LIBS))),1,0)
-SOURCES = src/main.c src/http_server.c src/inherited_fds.c $(TLS_SOURCES) src/api.c src/sound_store.c src/provision.c src/update_identity.c src/diagnostic_export.c src/boot_control.c src/feature_provenance.c src/authority_provenance.c src/factory_reset.c src/auth.c src/backend.c src/backend_mock.c src/backend_linux.c src/config_store.c src/event_bus.c src/json.c src/log.c src/service_env.c src/adapter/adapter_client.c src/adapter/adapter_server.c src/wake_model.c src/wake_model_store.c src/adapter/mdns_client.c src/adapter/mdns_lease.c src/peer_auth.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
+SOURCES = src/main.c src/http_server.c src/inherited_fds.c $(TLS_SOURCES) src/api.c src/sound_store.c src/provision.c src/update_identity.c src/diagnostic_export.c src/boot_control.c src/feature_provenance.c src/authority_provenance.c src/factory_reset.c src/auth.c src/backend.c src/backend_mock.c src/backend_linux.c src/config_store.c src/event_bus.c src/json.c src/log.c src/service_env.c src/adapter/adapter_client.c src/adapter/adapter_server.c src/wake_model.c src/wake_model_store.c src/adapter/mdns_client.c src/adapter/mdns_lease.c src/peer_auth.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c
 OBJECTS = $(SOURCES:src/%.c=$(BUILD)/%.o)
 NETWORKD_OBJECTS = $(NETWORKD_SOURCES:src/%.c=$(BUILD)/%.o)
 TIMED_OBJECTS = $(TIMED_SOURCES:src/%.c=$(BUILD)/%.o)
@@ -481,13 +481,18 @@ $(BUILD)/test-service-cancel-linux: tests/test_service_cancel_linux.c \
 # Drives the real worker, queue, thread and decoder against scripted score
 # sequences; the test supplies its own le_wake_engine, so no engine library or
 # model is needed to exercise the decoding rules.
+$(BUILD)/test-tuner-trace: tests/test_tuner_trace.c src/adapter/tuner_trace.c src/json.c src/adapter/tuner_trace.h
+	@mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter \
+		$(filter %.c,$^) -o $@
+
 $(BUILD)/test-voice-clip-store: tests/test_voice_clip_store.c \
 	src/adapter/voice_clip_store.c
 	@mkdir -p $(BUILD)
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter \
 		$^ -o $@
 
-$(BUILD)/test-wake-decode: tests/test_wake_decode.c \
+$(BUILD)/test-wake-decode: tests/test_wake_decode.c src/adapter/tuner_trace.c \
 	src/adapter/wake_worker.c src/wake_model.c src/json.c
 	@mkdir -p $(BUILD)
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter \
@@ -541,7 +546,7 @@ $(BUILD)/test-timer-json: tests/test_timer_json.c \
 		-Isrc -Isrc/adapter $^ -o $@
 
 $(BUILD)/test-backend-mock-timers: tests/test_backend_mock_timers.c \
-	src/backend_mock.c src/adapter/timer_schedule.c src/config_store.c src/json.c src/log.c
+	src/backend_mock.c src/adapter/tuner_trace.c src/adapter/timer_schedule.c src/config_store.c src/json.c src/log.c
 	@mkdir -p $(BUILD)
 	$(CC) -D_POSIX_C_SOURCE=200809L -DLE_DEV_CONTROLS -DLE_MOCK_TESTING $(CSTD) $(WARN) \
 		-Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -960,18 +965,18 @@ $(BUILD)/mock-voice-source: tests/mock_voice_source.c \
 		-Wpedantic -Werror -Isrc $^ -o $@
 
 $(BUILD)/test-voice-pipeline-restart: tests/test_voice_pipeline_restart.c \
-	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
+	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c
 	@mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -ffunction-sections -fdata-sections -Wl,--gc-sections \
-		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/voice_clip_store.c -o $@
+		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c -o $@
 
 $(BUILD)/test-voice-pipeline-env-isolation: tests/test_voice_pipeline_env_isolation.c \
-	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
+	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c
 	@mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -ffunction-sections -fdata-sections -Wl,--gc-sections \
-		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/voice_clip_store.c -o $@
+		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c -o $@
 
 $(BUILD)/test-home-assistant-discovery: tests/test_home_assistant_discovery_lifecycle.c \
 	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c \
@@ -980,7 +985,7 @@ $(BUILD)/test-home-assistant-discovery: tests/test_home_assistant_discovery_life
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -ffunction-sections -fdata-sections -Wl,--gc-sections \
 		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c \
-		src/service_env.c src/adapter/voice_clip_store.c -o $@
+		src/service_env.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c -o $@
 
 $(BUILD)/libreecho-waked: src/adapter/waked.c src/adapter/voice_aec.c \
 		src/adapter/voice_aec_guard.c src/adapter/voice_reference.c src/adapter/voice_dsp.c \
@@ -1067,7 +1072,8 @@ $(BUILD)/smoke_alarm_detector.mww.arm.o: src/adapter/smoke_alarm_detector.h
 $(BUILD)/voice_reference.mww.arm.o: src/adapter/voice_reference.h
 $(BUILD)/voice_dsp.mww.arm.o: src/adapter/voice_dsp.h
 $(BUILD)/wake_worker.mww.arm.o: src/adapter/wake_worker.h \
-	src/adapter/wake_engine.h
+	src/adapter/wake_engine.h src/adapter/tuner_trace.h
+$(BUILD)/tuner_trace.mww.arm.o: src/adapter/tuner_trace.h
 
 # The microWakeWord daemon compiles the shared sources with
 # LE_WAKE_ENGINE_MWW, which is what makes waked.c select the microWakeWord
@@ -1125,6 +1131,7 @@ WAKE_DAEMON_MWW_ARM_OBJECTS = $(BUILD)/waked.mww.arm.o \
 	$(BUILD)/voice_dsp.mww.arm.o \
 	$(BUILD)/voice_stream.mww.arm.o \
 	$(BUILD)/wake_worker.mww.arm.o \
+	$(BUILD)/tuner_trace.mww.arm.o \
 	$(BUILD)/wake_led.mww.arm.o \
 	$(BUILD)/wake_arbiter.mww.arm.o \
 	$(BUILD)/peer_auth.mww.arm.o \

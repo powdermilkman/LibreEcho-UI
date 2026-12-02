@@ -518,6 +518,55 @@ int main(void) {
     fake_has_stop = 1;
   }
 
+  /* The stop word's own sensitivity moves its cutoff like a wake word's:
+   * 100 lowers 0.6 by 0.2, so 0.55 now stops. */
+  {
+    begin(&scenario, model_wake, 50);
+    assert(le_wake_worker_set_stop_sensitivity(&scenario.worker, 101) < 0);
+    assert(le_wake_worker_set_stop_sensitivity(&scenario.worker, 100) == 0);
+    assert(le_wake_worker_set_stop_active(&scenario.worker, 1) == 0);
+    prime(&scenario, 0.10f);
+    feed_stop = 0.55f;
+    feed(&scenario, 0.0f, 0.9f);
+    assert(scenario.capture.count == 1 && scenario.capture.events[0].stop);
+    assert(close_to(scenario.capture.events[0].cutoff, 0.4f));
+    finish(&scenario, &metrics);
+    assert(le_wake_worker_set_stop_sensitivity(NULL, 50) < 0);
+  }
+
+  /* Threshold tuner: while watched, the worker writes its trace and the
+   * audio of each peak; forget deletes them. */
+  {
+    char tuner[256], path[512];
+    struct stat st;
+    unsigned int i;
+
+    assert(snprintf(tuner, sizeof(tuner), "%s/tuner", model_root) <
+           (int)sizeof(tuner));
+    assert(setenv("LIBREECHO_TUNER_DIR", tuner, 1) == 0);
+    begin(&scenario, model_wake, 50);
+    prime(&scenario, 0.10f);
+    snprintf(path, sizeof(path), "%s/wake.json", tuner);
+    assert(stat(path, &st) != 0);
+    le_wake_worker_tuner_watch(&scenario.worker);
+    feed(&scenario, 0.10f, 0.0f);
+    assert(stat(path, &st) == 0 && st.st_size > 0);
+    /* A near miss: over the 0.3 floor, under the 0.9 cutoff, then quiet. */
+    feed(&scenario, 0.6f, 0.9f);
+    feed(&scenario, 0.7f, 0.9f);
+    for (i = 0; i < 3; ++i)
+      feed(&scenario, 0.05f, 0.0f);
+    assert(scenario.capture.count == 0);
+    snprintf(path, sizeof(path), "%s/wake-0.wav", tuner);
+    assert(stat(path, &st) == 0 && st.st_size > 44);
+    le_wake_worker_tuner_forget(&scenario.worker);
+    feed(&scenario, 0.05f, 0.0f);
+    assert(stat(path, &st) != 0);
+    finish(&scenario, &metrics);
+    assert(unsetenv("LIBREECHO_TUNER_DIR") == 0);
+    rmdir(tuner);
+  }
+
   printf("test_wake_decode: all cases passed\n");
   return 0;
 }
