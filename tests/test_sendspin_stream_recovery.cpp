@@ -19,8 +19,10 @@
 #include "engine_sink_session.h"
 #include "sendspin_engine_fixture.h"
 
+#include <chrono>
 #include <cstdint>
 #include <string>
+#include <thread>
 #include <vector>
 
 using libreecho::sendspin::EngineSinkSession;
@@ -448,6 +450,79 @@ void test_probe_bound_then_success_on_later_call() {
 
 }  // namespace
 
+// The quick budget is spent in a few milliseconds of main-loop calls. A stream
+// the SDK still holds open must not stay silent to its end: once the engine
+// accepts streams again, a slow retry re-arms it.
+void test_slow_retry_rearms_after_the_budget_is_spent() {
+    std::string path = unique_socket_path("rearm");
+    EngineServer server;
+    CHECK(server.start(path), "server start");
+
+    EngineSinkSessionConfig config = make_config(path);
+    config.rearm_slow_retry_ms = 150;
+    EngineSinkSession s(config);
+    CHECK(s.start_stream() == SinkResult::Ok, "start gen1");
+    const uint32_t gen1 = s.generation();
+    CHECK(write_frames(s, 128, 1000) == 128 * kBytesPerFrame, "gen1 audio accepted");
+
+    engine_drops_generation(server, gen1);
+    server.stop();  // the engine is away for a while
+    CHECK(write_frames(s, 128, 500) == 0u, "no audio while the engine is away");
+    for (int i = 0; i < 50 && s.rearm_pending(); ++i) (void)s.rearm_stream();
+    CHECK(s.rearm_attempts() == libreecho::sendspin::kRearmMaxFailures, "quick budget spent");
+    CHECK(!s.rearm_pending(), "no attempt is due right after the budget is spent");
+    CHECK(s.rearm_stream() == SinkResult::NotOpen, "and none is made");
+
+    // A slow retry against the still-missing engine fails, once per interval.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(s.rearm_pending(), "a slow retry is due after the interval");
+    CHECK(s.rearm_stream() != SinkResult::Ok, "it fails while the engine is away");
+    CHECK(s.rearm_attempts() == libreecho::sendspin::kRearmMaxFailures + 1, "exactly one more attempt");
+    CHECK(!s.rearm_pending(), "the next slow retry waits a full interval");
+    CHECK(s.rearm_stream() == SinkResult::NotOpen, "no attempt inside the interval");
+    CHECK(s.state() == SessionState::Lost, "still lost");
+
+    // The engine comes back: the next slow retry opens a successor.
+    CHECK(server.start(path), "engine back");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(s.rearm_pending(), "a slow retry is due again");
+    CHECK(rearm_until_settled(s, 200) == SinkResult::Ok, "the slow retry re-arms the stream");
+    CHECK(s.state() == SessionState::Streaming, "streaming again");
+    CHECK(write_frames(s, 128, 1000) == 128 * kBytesPerFrame, "audio flows again");
+    CHECK(!s.rearm_pending(), "nothing pending once streaming");
+
+    // A stream that ended while lost is never retried, slowly or otherwise.
+    engine_drops_generation(server, s.generation());
+    CHECK(write_frames(s, 64, 500) == 0u, "refused after the second drop");
+    CHECK(s.stop_stream() == SinkResult::NotOpen, "stream ends while lost");
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(!s.rearm_pending(), "an ended stream has no slow retry");
+
+    s.disconnect();
+    server.stop();
+}
+
+// With the slow retry switched off the budget is final, as before.
+void test_slow_retry_can_be_disabled() {
+    std::string path = unique_socket_path("rearm");
+    EngineServer server;
+    CHECK(server.start(path), "server start");
+    EngineSinkSessionConfig config = make_config(path);
+    config.rearm_slow_retry_ms = 0;
+    EngineSinkSession s(config);
+    CHECK(s.start_stream() == SinkResult::Ok, "start gen1");
+    CHECK(write_frames(s, 128, 1000) == 128 * kBytesPerFrame, "gen1 audio accepted");
+    engine_drops_generation(server, s.generation());
+    server.stop();
+    CHECK(write_frames(s, 128, 500) == 0u, "no audio into a dead engine");
+    for (int i = 0; i < 50 && s.rearm_pending(); ++i) (void)s.rearm_stream();
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    CHECK(!s.rearm_pending(), "disabled: nothing pending after the budget");
+    CHECK(s.rearm_stream() == SinkResult::NotOpen, "disabled: no further attempt");
+    CHECK(s.rearm_attempts() == libreecho::sendspin::kRearmMaxFailures, "disabled: budget is final");
+    s.disconnect();
+}
+
 int main() {
     std::fprintf(stderr,
                  "test_sendspin_stream_recovery: engine drop and re-arm vs real engine\n");
@@ -455,6 +530,8 @@ int main() {
     test_progress_poll_notices_drop_without_writes();
     test_rearm_attempts_are_bounded_when_engine_is_gone();
     test_stream_end_while_lost_does_not_rearm();
+    test_slow_retry_rearms_after_the_budget_is_spent();
+    test_slow_retry_can_be_disabled();
     test_changed_offer_with_pending_data_rearms();
     test_fresh_stream_after_changed_offer();
     test_request_rearm_retries_a_failed_start();
