@@ -1061,11 +1061,11 @@ static void time_response(const void *p,size_t n){char raw[96],tz[64],current[64
  else fprintf(stderr,"esphomed: time zone set from Home Assistant: %s\n",tz);}
 /* Room text entity: the web UI writes web-config.json, so pick its change up on the settings poll. */
 static void room_poll(void){char b[16384],room[64];int n=config_read(S.config_path,b,sizeof b);if(n<0||!json_valid_object(b,(size_t)n))return;
- if(json_get_string_top_level(b,"room",room,sizeof room)!=1)room[0]=0;if(!room_text_ok(room)||!strcmp(room,S.room))return;snprintf(S.room,sizeof S.room,"%s",room);room_publish();}
+ if(json_get_string_top_level(b,"room",room,sizeof room)!=1)room[0]=0;if(!room_text_ok(room)||!strcmp(room,S.room))return;memcpy(S.room,room,strlen(room)+1);room_publish();}
 /* TextCommandRequest for the room. A value the web API would refuse is not saved, and every client is sent
  * the room actually held so Home Assistant shows it again; a bad value is never a reason to drop the client. */
 static int room_command(const void *p,size_t n){char room[ROOM_TEXT_MAX+16];if(ep_get_uint(p,n,1,0)!=ROOM_TEXT_KEY)return -1;
- if(!ep_get_text(p,n,2,room,sizeof room)&&room_text_ok(room)&&strcmp(room,S.room)){if(config_set_string("room",room))fprintf(stderr,"esphomed: room could not be saved\n");else{snprintf(S.room,sizeof S.room,"%s",room);fprintf(stderr,"esphomed: room set from Home Assistant\n");}}
+ if(!ep_get_text(p,n,2,room,sizeof room)&&room_text_ok(room)&&strcmp(room,S.room)){if(config_set_string("room",room))fprintf(stderr,"esphomed: room could not be saved\n");else{memcpy(S.room,room,strlen(room)+1);/* room_text_ok: at most ROOM_TEXT_MAX (48) bytes */fprintf(stderr,"esphomed: room set from Home Assistant\n");}}
  room_publish();return 0;}
 /* Wake word on/off. The model itself is the selection file's job; enabling
  * only mirrors the loaded id so Home Assistant reports the right word. */
