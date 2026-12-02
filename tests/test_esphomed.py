@@ -130,7 +130,7 @@ class Daemon(unittest.TestCase):
   self.privacy=self.p/'privacy';self.privacy.write_text('0\n');self.audio_dir=self.p/(getattr(self,'audio_subdir',''));self.audio_dir.mkdir(exist_ok=True);self.bus=self.audio_dir/'system.pcm';os.mkfifo(self.bus);self.busfd=os.open(self.bus,os.O_RDONLY|os.O_NONBLOCK);self.busbytes=bytearray()
   self.adapters={k:Adapter(self.p/(k+'.sock'),k) for k in ('audio','wake','radio','timer','led','agent')}
   s=socket.socket();s.bind(('127.0.0.1',0));self.port=s.getsockname()[1];s.close();self.clients=[]
-  cmd=[BIN,'--port',str(self.port),'--bind','127.0.0.1']+(['--plaintext'] if getattr(self,'plaintext',True) else [])+['--config',str(self.config),'--status-file',str(self.p/'status.json'),'--privacy-state',str(self.privacy),'--audio-bus',str(self.bus),'--mdns-socket',str(self.p/'missing-mdns')]
+  cmd=[BIN,'--port',str(self.port),'--bind','127.0.0.1']+(['--plaintext'] if getattr(self,'plaintext',True) else [])+['--config',str(self.config),'--status-file',str(self.p/'status.json'),'--privacy-state',str(self.privacy),'--audio-bus',str(self.bus),'--mdns-socket',str(self.p/'missing-mdns'),'--wireless',str(self.p/'no-wireless')]
   for k in self.adapters:cmd+=['--'+k+'-socket',str(self.p/(k+'.sock'))]
   cmd+=getattr(self,'extra_args',[]);self.proc=subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.PIPE);end=time.monotonic()+3
   while time.monotonic()<end:
@@ -155,7 +155,7 @@ class Fixture(Daemon):
  def test_hello_auth_device_list_ping_disconnect(self):
   self.hello();self.s.sendall(frame(3)+frame(9));t,b=receive(self.s);self.assertEqual(t,10);self.assertIn(b'fixture-satellite',b);self.assertIn(num(17,61),b)
   self.assertNotIn(var((16<<3)|2),b,'no room configured: DeviceInfo has no suggested_area')
-  self.s.sendall(frame(11));listed=[receive(self.s) for _ in range(23)];self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,41,41,41,19])
+  self.s.sendall(frame(11));listed=[receive(self.s) for _ in range(24)];self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,41,41,41,19])
   button=listed[2][1];self.assertIn(b'\x15'+struct.pack('<I',404),button);self.assertIn(text(3,'Cancel request'),button)
   self.s.sendall(frame(7));self.assertEqual(receive(self.s),(8,b''));self.s.sendall(frame(5));self.assertEqual(receive(self.s),(6,b''))
  def test_oversize_malformed_and_client_limit(self):
@@ -496,7 +496,7 @@ class CancelRequest(Daemon):
  def test_ha_button_cancels_while_thinking(self):
   self.start(True);self.s.sendall(frame(62,b'\x0d'+struct.pack('<I',404)));self.cancelled();self.no_reply(self.wav_url())
  def test_ha_button_with_wrong_key_is_rejected(self):
-  self.start(True);self.s.sendall(frame(62,b'\x0d'+struct.pack('<I',405)))
+  self.start(True);self.s.sendall(frame(62,b'\x0d'+struct.pack('<I',406)))
   for _ in range(16):
    try:t,b=receive(self.s)
    except EOFError:break
@@ -635,11 +635,13 @@ class DuckCase(Daemon):
    except BlockingIOError:return got
    if not b:return got
    self.busbytes+=b;got+=len(b)
+ def hold(self):return self.audio_dir/'duck.hold'
  def feed_started(self,seconds=2):
+  # The duck is the engine-side duck.hold file (#550); the satellite never
+  # writes silence to the system bus to duck.
   end=time.monotonic()+seconds
   while time.monotonic()<end:
-   self.drain()
-   if self.busbytes:return True
+   if self.hold().exists():return True
    time.sleep(.01)
   return False
  def open_turn(self):
@@ -647,9 +649,9 @@ class DuckCase(Daemon):
   for i in range(0,6400,320):self.adapters['wake'].samples(i)
   time.sleep(.1);self.adapters['wake'].wake(4000);self.assertEqual(receive(self.s)[0],90)
 class DuckOnWake(DuckCase):
- def test_wake_during_media_feeds_the_system_bus(self):
+ def test_wake_takes_the_duck_hold(self):
   self.open_turn()
-  self.assertTrue(self.feed_started(),'wake during media playback must duck before the reply')
+  self.assertTrue(self.feed_started(),'a wake must take the duck hold before the reply')
 class DuckIdle(Daemon):
  def test_wake_without_media_feeds_nothing(self):
   self.hello();self.s.sendall(frame(89,num(1,1)+num(2,4)));self.adapters['wake'].wait_streams()
@@ -664,17 +666,17 @@ class DuckReleasesOnError(DuckCase):
   self.open_turn()
   self.assertTrue(self.feed_started(),'duck must be engaged before the failure')
   self.s.sendall(frame(92,num(1,0)))
-  time.sleep(.3);self.drain();self.busbytes=bytearray()
-  time.sleep(.3);self.drain()
-  self.assertEqual(self.busbytes,bytearray(),'a failed turn must release the duck')
+  end=time.monotonic()+2
+  while self.hold().exists() and time.monotonic()<end:time.sleep(.01)
+  self.assertFalse(self.hold().exists(),'a failed turn must release the duck')
 class DuckServerWakeStartsOnHaWake(DuckCase):
  config_fields=dict(SERVER_WAKE_CONFIG)
  def test_continuous_stream_is_quiet_until_ha_reports_wake(self):
   self.hello();self.s.sendall(frame(89,num(1,1)+num(2,4)));self.adapters['wake'].wait_streams()
   for i in range(0,6400,320):self.adapters['wake'].samples(i)
   self.assertEqual(receive(self.s)[0],90)
-  time.sleep(.3);self.drain()
-  self.assertEqual(self.busbytes,bytearray(),'the continuous server-wake stream must not duck')
+  time.sleep(.3)
+  self.assertFalse(self.hold().exists(),'the continuous server-wake stream must not duck')
   self.s.sendall(frame(92,num(1,10)))
   self.assertTrue(self.feed_started(),'HA reporting the wake word must start the duck')
 if __name__=='__main__':unittest.main()

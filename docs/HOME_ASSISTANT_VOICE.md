@@ -59,6 +59,13 @@ announcements other than the satellite's own do not count. A paused radio stays
 **paused**. Pause, play and stop from Home Assistant still act only on the radio:
 music from another sender is controlled from where it was started (for Sendspin,
 Music Assistant's own player entity).
+A **Stop alarms and timers** button (`stop_ringing`) dismisses every alarm and
+timer that is ringing on the device, for dashboards and automations (it sends
+timerd the same `dismiss_all` as the on-device stop word). A **Wi-Fi signal**
+diagnostic sensor (dBm, device class `signal_strength`) reports the level of
+the first interface in `/proc/net/wireless`; it is read every 10 s and sent on
+a change of 2 dB or more, or after a minute for smaller drift. It is listed
+only while a wireless interface is up when Home Assistant lists entities.
 
 The last turn is offered as text sensors. **Last wake word** (the wake model
 waked reports, on by default) updates when a wake word is heard. **Last
