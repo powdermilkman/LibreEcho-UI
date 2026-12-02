@@ -10,6 +10,7 @@
 #include "mdns_client.h"
 #include "voice_ns.h"
 #include "voice_whisper.h"
+#include "voice_stream.h"
 #include "adapter.h"
 #include "../config_store.h"
 #include "../json.h"
@@ -365,8 +366,11 @@ static void update_state(struct client *c){unsigned char b[512];size_t n=update_
 static int update_available(void){return access(S.update_helper,X_OK)==0;}
 static void wifi_state(struct client *c){unsigned char b[16];struct ep_writer w={b,sizeof b,0,0};float f=(float)(S.wifi_dbm==WIFI_NONE?0:S.wifi_dbm);uint32_t bits;memcpy(&bits,&f,4);ep_fixed32(&w,1,WIFI_SIGNAL_KEY);ep_fixed32(&w,2,bits);if(S.wifi_dbm==WIFI_NONE)ep_uint(&w,3,1);(void)send_writer(c,25,&w);}
 static void level_state(struct client *c){unsigned char b[16];struct ep_writer w={b,sizeof b,0,0};int ok=level_available();float f=ok?S.level_db:0.0f;uint32_t bits;memcpy(&bits,&f,4);ep_fixed32(&w,1,LEVEL_KEY);ep_fixed32(&w,2,bits);if(!ok)ep_uint(&w,3,1);(void)send_writer(c,25,&w);}
-static void level_frame(const unsigned char *pcm,unsigned count){
- if(mic_muted()){S.level_sum=0;S.level_n=0;return;}
+/* Own playback (waked's PLAYBACK frame flag) restarts the window: the echo canceller leaves enough of the device's
+ * own sound to raise the reading by ~25 dB, so a window is one second of audio captured while the device was quiet.
+ * While the device plays, no window completes and the sensor reads missing once the last value is stale. */
+static void level_frame(const unsigned char *pcm,unsigned count,unsigned flags){
+ if(mic_muted()||(flags&LE_VOICE_STREAM_FLAG_PLAYBACK)){S.level_sum=0;S.level_n=0;return;}
  for(unsigned i=0;i<count;i++){double v=(double)(int16_t)((unsigned)pcm[2*i]|((unsigned)pcm[2*i+1]<<8));S.level_sum+=v*v;}
  S.level_n+=count;if(S.level_n<LEVEL_WINDOW_SAMPLES)return;
  {double ms=S.level_sum/(double)S.level_n/(32768.0*32768.0);double db=ms>0.0?10.0*log10(ms):LEVEL_FLOOR_DBFS;if(db<LEVEL_FLOOR_DBFS)db=LEVEL_FLOOR_DBFS;S.level_db=(float)db;S.level_known=1;S.level_at=S.now;}
@@ -1095,7 +1099,7 @@ static uint32_t le32(const unsigned char *p){return (uint32_t)p[0]|((uint32_t)p[
 static void ring_frame(const unsigned char *p){uint64_t first=le32(p+8)|((uint64_t)le32(p+12)<<32);unsigned count=le32(p+16);if(first>UINT64_MAX-count){cancel_turn("stream_error");return;}
  if(S.ring_end&&first!=S.ring_end){S.ring_first=S.ring_end=first;le_voice_ns_reset(&S.ns);if(S.turn==2)cancel_turn("stream_gap");}
  if(!S.ring_end)S.ring_first=first;{int16_t pcm[1280];for(unsigned i=0;i<count;i++){unsigned char const *a=p+24+2*i;pcm[i]=(int16_t)((unsigned)a[0]|((unsigned)a[1]<<8));}if(S.noise_suppression)le_voice_ns_process(&S.ns,pcm,count);for(unsigned i=0;i<count;i++)S.ring[(first+i)%RING_SAMPLES]=pcm[i];}S.ring_end=first+count;if(S.ring_end-S.ring_first>RING_SAMPLES)S.ring_first=S.ring_end-RING_SAMPLES;
- level_frame(p+24,count);
+ level_frame(p+24,count,(unsigned)p[6]|((unsigned)p[7]<<8));
 }
 static void stream_loss(struct io *j){io_close(j);if(j==&S.mic){S.mic_ack=0;S.mic_n=0;S.ring_first=S.ring_end=0;le_voice_ns_reset(&S.ns);}if(S.turn==1||S.turn==2)cancel_turn("stream_error");S.wake_retry=S.now+1000;}
 static void stream_tick(struct io *j,int audio){if(j->fd<0)return;
@@ -1109,7 +1113,7 @@ static void stream_tick(struct io *j,int audio){if(j->fd<0)return;
  if(j->rx_n==sizeof j->rx-1){stream_loss(j);return;}ssize_t n=recv(j->fd,j->rx+j->rx_n,sizeof j->rx-1-j->rx_n,MSG_DONTWAIT);if(n>0){j->rx_n+=(size_t)n;j->rx[j->rx_n]=0;}else if(!n||(errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR))stream_loss(j);return;
  }
  /* First consume bytes coalesced with the JSON stream handshake. */
- for(unsigned loop=0;loop<16;loop++){size_t need=24;if(S.mic_n>=24){unsigned count=le32(S.mic_rx+16);if(memcmp(S.mic_rx,"LVS1",4)||S.mic_rx[4]!=1||S.mic_rx[5]||S.mic_rx[6]||S.mic_rx[7]||le32(S.mic_rx+20)||!count||count>1280){stream_loss(j);return;}need+=count*2;}
+ for(unsigned loop=0;loop<16;loop++){size_t need=24;if(S.mic_n>=24){unsigned count=le32(S.mic_rx+16);if(memcmp(S.mic_rx,"LVS1",4)||S.mic_rx[4]!=1||S.mic_rx[5]||le32(S.mic_rx+20)||!count||count>1280){stream_loss(j);return;}need+=count*2;}
  if(S.mic_n==need&&need>24){ring_frame(S.mic_rx);S.mic_n=0;continue;}
  size_t want=need-S.mic_n;if(j->rx_n){size_t z=j->rx_n<want?j->rx_n:want;memcpy(S.mic_rx+S.mic_n,j->rx,z);S.mic_n+=z;memmove(j->rx,j->rx+z,j->rx_n-z);j->rx_n-=z;continue;}
  ssize_t n=recv(j->fd,S.mic_rx+S.mic_n,want,MSG_DONTWAIT);if(n>0){S.mic_n+=(size_t)n;continue;}if(!n||(errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR))stream_loss(j);break;}

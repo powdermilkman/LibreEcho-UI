@@ -587,7 +587,8 @@ static int add_audio_subscriber(struct waked_ipc *ipc, int client_fd) {
 }
 
 static void publish_audio_frame(struct waked_ipc *ipc, uint64_t first_sample,
-                                const int16_t *samples, size_t count) {
+                                const int16_t *samples, size_t count,
+                                uint16_t flags) {
   size_t i;
 
   for (i = 0; i < MAX_AUDIO_SUBSCRIBERS; ++i) {
@@ -595,7 +596,8 @@ static void publish_audio_frame(struct waked_ipc *ipc, uint64_t first_sample,
 
     if (fd < 0)
       continue;
-    if (le_voice_stream_write_frame(fd, first_sample, samples, count, 0) < 0) {
+    if (le_voice_stream_write_frame(fd, first_sample, samples, count, flags) <
+        0) {
       close(fd);
       ipc->audio_subscribers[i] = -1;
     }
@@ -932,7 +934,8 @@ process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
   metrics->last_capture_ns = now_ns;
   publish_audio_frame(
       ipc, (metrics->processed_frames - 1U) * LE_VOICE_AEC_FRAME_SAMPLES, clean,
-      LE_VOICE_AEC_FRAME_SAMPLES);
+      LE_VOICE_AEC_FRAME_SAMPLES,
+      playback_active ? LE_VOICE_STREAM_FLAG_PLAYBACK : 0U);
   if (ipc->clap.enabled) {
     struct le_clap_event clap;
 
