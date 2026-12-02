@@ -470,3 +470,4 @@ dialog[open]{display:block}
 .panel.ha-add{padding:22px 26px;margin:18px 0}
 .panel.ha-add h3{margin:0 0 8px}
 .panel.ha-add p{margin:0;line-height:1.6}
+.sounds-section{margin-top:18px;padding-top:14px;border-top:1px solid var(--line)}.sounds-section h4{margin:0 0 8px}.ha-options h4+h4,.ha-options p+h4{margin-top:16px}
