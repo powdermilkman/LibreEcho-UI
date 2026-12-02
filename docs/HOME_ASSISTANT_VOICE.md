@@ -419,6 +419,40 @@ category, key 180) turns it off; the level is set in the control centre
 on hardware. A whispered wake word may not trigger; the Action button starts a
 turn too.
 
+### Intercom calls
+
+"Call the kitchen" opens a live two-way call to the Echo in that room. The
+[ha-libreecho](https://github.com/powdermilkman/ha-libreecho) integration
+handles the request: it picks the Echo in the room, checks it is online, not
+on a call and not in Do not disturb, and calls the ESPHome action
+`intercom_start` (key 182: `peer` IPv4 address, `token` 32 hex digits,
+`caller`, `peer_room`) on both Echos. From then on the audio goes straight
+between the two Echos over UDP port 6055 (`src/adapter/intercom.h`); Home
+Assistant is not in the audio path.
+
+- The caller's own reply ("Calling the kitchen") plays first; the call opens
+  when that turn is over (or gives up after 30 s).
+- Calls connect straight away, like a drop-in. Both Echos play two rising
+  notes and turn the ring green while the call is open, whatever the voice
+  sound settings say, so a microphone is never opened silently. Two falling
+  notes play when it ends.
+- Each Echo sends the same echo-cancelled 16 kHz speech it would send to Home
+  Assistant and plays the other side's audio on the system bus, the echo
+  canceller's reference. Music is ducked during the call. With the
+  microphone muted, silence is sent.
+- "Stop", the Action button, or the `intercom_end` action (key 183) hangs
+  up. A call also ends after 60 s with nobody talking, after 15 minutes, or
+  when the other Echo goes quiet on the network for 5 s (20 s before it has
+  been heard at all, while its own reply finishes).
+- The wake word is ignored during a call, and no reply or announcement plays
+  over it.
+- The **Intercom** text sensor (`sensor.<device>_intercom`, key 184) reads
+  `idle`, `calling` (set up, nothing heard from the other Echo yet) or
+  `connected`.
+
+Security follows the wake arbiter's LAN trust: packets are accepted only from
+the other Echo's address with the call's random token.
+
 ### Cancelling a request
 
 A request can be cancelled at any stage, and the light ring then goes straight

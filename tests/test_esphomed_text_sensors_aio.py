@@ -16,11 +16,12 @@ class PinnedText(SpeechText):
      (70,'last_wake_word','Last wake word','mdi:account-voice'),
      (71,'last_transcript','Last transcript','mdi:microphone-message'),
      (72,'last_reply','Last reply','mdi:message-reply-text'),
-     (85,'room_eq_filters','Room EQ filters','mdi:sine-wave')])
+     (85,'room_eq_filters','Room EQ filters','mdi:sine-wave'),(184,'intercom','Intercom','mdi:phone-in-talk')])
     states=[];client.subscribe_states(lambda s:states.append(s) if isinstance(s,TextSensorState) else None)
     end=time.monotonic()+2
-    while len(states)<3 and time.monotonic()<end:await asyncio.sleep(.02)
-    self.assertEqual([(s.key,s.state,s.missing_state) for s in states],[(70,'',True),(71,'',True),(72,'',True)])
+    while len(states)<4 and time.monotonic()<end:await asyncio.sleep(.02)
+    self.assertEqual([(s.key,s.state,s.missing_state) for s in states if s.key!=184],[(70,'',True),(71,'',True),(72,'',True)])
+    self.assertIn((184,'idle',False),[(s.key,s.state,s.missing_state) for s in states])
    finally:await client.disconnect(force=True)
   asyncio.run(asyncio.wait_for(run(),10))
 if __name__=='__main__':unittest.main(defaultTest='PinnedText.test_pinned_client_sees_last_turn_text_sensors')

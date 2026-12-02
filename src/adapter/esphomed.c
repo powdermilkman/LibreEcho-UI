@@ -10,6 +10,8 @@
 #include "mdns_client.h"
 #include "voice_ns.h"
 #include "voice_whisper.h"
+#include "intercom.h"
+#include "radio_resample.h"
 #include "sound_activity.h"
 #include "voice_stream.h"
 #include "adapter.h"
@@ -140,6 +142,11 @@
 #define SOUNDS_SWITCH_KEY 44U
 /* Whisper replies: a whispered request gets its spoken reply at voice_whisper_volume % (default 25). */
 #define WHISPER_SWITCH_KEY 180U
+/* Echo intercom (keys 182-184): Home Assistant's intercom_start/intercom_end actions and the call state
+ * ("idle", "calling", "connected") as the "intercom" text sensor. 181 stays reserved. */
+#define INTERCOM_START_KEY 182U
+#define INTERCOM_END_KEY 183U
+#define INTERCOM_STATE_KEY 184U
 #define WHISPER_PCM_MAX (LE_VOICE_WHISPER_MAX_ANALYSED_FRAMES*LE_VOICE_WHISPER_FRAME_SAMPLES)
 #define VOLUME_NUMBER_KEY 40U
 #define SENSITIVITY_NUMBER_KEY 41U
@@ -252,6 +259,14 @@ struct state {
  int voice_sensor,voice_min_ms,voice_hold_s,voice_sent_known,voice_sent;unsigned voice_n,voice_active_n;uint64_t voice_at,voice_yield_until;
  int sound_events;
  const char *agent_path;
+ /* Echo intercom. ic_phase: 0 idle, 1 set up and waiting for this Echo's own turn (the "Calling the
+  * kitchen" reply) to finish, 2 call open, nothing heard from the peer yet, 3 connected. The peer's
+  * audio and the call tones go to the system bus on ic_bus (the echo canceller's reference) at
+  * ic_play_at's pace; ic_send is the next mic ring sample to send. */
+ struct le_intercom ic;int ic_phase,ic_caller,ic_bus,ic_sent;unsigned ic_port,ic_peer_port;
+ char ic_peer[INET_ADDRSTRLEN+1],ic_token[2*LE_INTERCOM_TOKEN_BYTES+2],ic_room[ROOM_TEXT_MAX+2];
+ uint64_t ic_setup_at,ic_send,ic_last_send,ic_play_at;struct le_radio_resampler ic_rs;
+ int16_t ic_tone[LE_INTERCOM_TONE_MAX];size_t ic_tone_n,ic_tone_pos;
 };
 static struct state S;static struct le_ble_proxy B;static volatile sig_atomic_t running=1,reload_config;
 /* One waked restart at a time. waked is micd's only stream consumer and micd
@@ -651,7 +666,7 @@ static void playback_stopped(void){if(!S.playing)return;S.playing=0;event_send(A
  * playback stops, at turn end, startup and exit. */
 static void duck_release(void){if(S.duck_held&&S.duck_hold_path[0])(void)unlink(S.duck_hold_path);S.duck_held=0;S.duck_refresh=0;}
 static void duck_hold_tick(void){
- if(!((S.turn>=1&&S.turn<=3&&(!S.server_turn||S.server_heard))||S.playing)){if(S.duck_held)duck_release();S.duck_refresh=0;return;}
+ if(!((S.turn>=1&&S.turn<=3&&(!S.server_turn||S.server_heard))||S.playing||S.ic_phase>=2)){if(S.duck_held)duck_release();S.duck_refresh=0;return;}
  if(S.duck_refresh&&S.now<S.duck_refresh)return;
  S.duck_refresh=S.now+1000;
  if(!S.duck_hold_path[0]){S.duck_held=0;return;}
@@ -689,7 +704,7 @@ static void client_close(unsigned i){struct client *c=&S.clients[i];if(c->fd>=0)
  * keeps Home Assistant 2026.12+ from inheriting proto3's 0.0 default and
  * silencing microphone audio. */
 static void voice_audio_settings(struct ep_writer *w){unsigned char a[8];struct ep_writer s={a,sizeof a,0,0};put_float(&s,3,1.0f);ep_bytes(w,4,s.data,s.length);}
-static int voice_start(uint64_t sample,int continued){S.aim_sent_ok=0;unsigned char b[256];struct ep_writer w={b,sizeof b,0,0};if(!S.ha_selected||S.owner<0||S.turn||S.now<S.cancel_guard||mic_muted()||(!continued&&!S.active_wake))return -1;
+static int voice_start(uint64_t sample,int continued){S.aim_sent_ok=0;unsigned char b[256];struct ep_writer w={b,sizeof b,0,0};if(!S.ha_selected||S.owner<0||S.turn||S.ic_phase>=2||S.now<S.cancel_guard||mic_muted()||(!continued&&!S.active_wake))return -1;
  ep_uint(&w,1,1);ep_string(&w,2,S.conversation);/* flags: USE_VAD only. USE_WAKE_WORD asks Home Assistant to run its own
     wake-word engine on the stream (ESPHome use_wake_word: true); the word was
     already detected here, so HA must start at STT -- with no HA wake engine the
@@ -708,7 +723,7 @@ static int server_listen_start(void){unsigned char b[160];struct ep_writer w={b,
  S.turn=1;S.server_turn=1;S.turn_deadline=S.now+S.turn_limit;S.continue_turn=S.run_end=S.early_tts=S.tts_done=0;S.tts_url[0]=S.next_url[0]=0;S.announcement=0;S.pipeline=1;profile("listening");status_write();return 0;
 }
 static unsigned whisper_gain(void);
-static int playback_start(const char *url){if(!url[0]||S.playing)return -1;if(esp_playback_start(&S.playback,url,S.bus_path,S.ca_path,S.now)<0){esp_playback_close(&S.playback);return -1;}if(S.pipeline&&!S.announcement)S.playback.gain_permille=whisper_gain();S.playing=1;S.turn=4;speech_start();all_states();event_send(ACTIVITY_PLAYBACK_KEY,"started");return 0;}
+static int playback_start(const char *url){if(!url[0]||S.playing||S.ic_phase>=2)return -1;if(esp_playback_start(&S.playback,url,S.bus_path,S.ca_path,S.now)<0){esp_playback_close(&S.playback);return -1;}if(S.pipeline&&!S.announcement)S.playback.gain_permille=whisper_gain();S.playing=1;S.turn=4;speech_start();all_states();event_send(ACTIVITY_PLAYBACK_KEY,"started");return 0;}
 /* HA may await the drain ack before RUN_END. Ack once, but keep this pipeline
  * alive until RUN_END so its delayed event cannot address a new capture. */
 static void completed(void){if(!S.tts_done)(void)announce_done(1);S.tts_done=1;if(S.pipeline&&!S.run_end)return;char conv[128];int cont=S.continue_turn;snprintf(conv,sizeof conv,"%s",S.conversation);turn_clear("success",0);if(cont&&!mic_muted()){snprintf(S.conversation,sizeof S.conversation,"%s",conv);(void)voice_start(S.ring_end,1);}}
@@ -742,6 +757,7 @@ static void device_info(struct client *c){unsigned char b[512];struct ep_writer 
 #define SERVICE_NAME_MAX 48U
 #define SERVICE_RING_MAX_SECONDS 300U
 #define SERVICE_RING_OWNER "esphome-action"
+#define SERVICE_ARG_BOOL 0U
 #define SERVICE_ARG_INT 1U
 #define SERVICE_ARG_STRING 3U
 struct service_arg { const char *name; unsigned type; };
@@ -754,6 +770,7 @@ static const struct service_arg room_ident_args[]={{"slot",SERVICE_ARG_INT},{"sl
 static const struct service_arg set_ring_args[]={{"colour",SERVICE_ARG_STRING},{"effect",SERVICE_ARG_STRING},{"duration",SERVICE_ARG_INT}};
 static const struct service_arg set_ambient_args[]={{"name",SERVICE_ARG_STRING},{"colour",SERVICE_ARG_STRING},{"effect",SERVICE_ARG_STRING},{"brightness",SERVICE_ARG_INT},{"minutes",SERVICE_ARG_INT}};
 static const struct service_arg clear_ambient_args[]={{"name",SERVICE_ARG_STRING}};
+static const struct service_arg intercom_start_args[]={{"peer",SERVICE_ARG_STRING},{"token",SERVICE_ARG_STRING},{"caller",SERVICE_ARG_BOOL},{"peer_room",SERVICE_ARG_STRING}};
 static const struct user_service user_services[]={
  {"announce",SERVICE_ANNOUNCE_KEY,announce_args,NELEM(announce_args)},
  {"play_sound",SERVICE_PLAY_SOUND_KEY,play_sound_args,NELEM(play_sound_args)},
@@ -763,7 +780,9 @@ static const struct user_service user_services[]={
  {"room_ident",SERVICE_ROOM_IDENT_KEY,room_ident_args,NELEM(room_ident_args)}
 ,
  {"set_ambient",SERVICE_SET_AMBIENT_KEY,set_ambient_args,NELEM(set_ambient_args)},
- {"clear_ambient",SERVICE_CLEAR_AMBIENT_KEY,clear_ambient_args,NELEM(clear_ambient_args)}};
+ {"clear_ambient",SERVICE_CLEAR_AMBIENT_KEY,clear_ambient_args,NELEM(clear_ambient_args)},
+ {"intercom_start",INTERCOM_START_KEY,intercom_start_args,NELEM(intercom_start_args)},
+ {"intercom_end",INTERCOM_END_KEY,NULL,0}};
 /* ListEntitiesServicesResponse: name, key, then one ListEntitiesServicesArgument (name, type) per argument. */
 static void services_list(struct client *c){for(unsigned i=0;i<NELEM(user_services);i++){unsigned char b[256];struct ep_writer w={b,sizeof b,0,0};ep_string(&w,1,user_services[i].name);ep_fixed32(&w,2,user_services[i].key);
  for(unsigned a=0;a<user_services[i].count;a++){unsigned char x[64];struct ep_writer n={x,sizeof x,0,0};ep_string(&n,1,user_services[i].args[a].name);ep_uint(&n,2,user_services[i].args[a].type);ep_bytes(&w,3,n.data,n.length);}
@@ -776,6 +795,11 @@ static int service_call(const void *p,size_t n,struct svc_value *v,unsigned max,
 /* Strings are ExecuteServiceArgument.string_ (4); integers are int_ (5), sint32 as the pinned client sends them. */
 static int svc_text(const struct svc_value *v,char *out,size_t cap){if(ep_get_text(v->data,v->length,4,out,cap)||!out[0])return -1;return 0;}
 static int svc_int(const struct svc_value *v,int *out){uint64_t raw=ep_get_uint(v->data,v->length,5,0);uint32_t z;if(raw>UINT32_MAX)return -1;z=(uint32_t)raw;*out=(int)(int32_t)((z>>1)^(0U-(z&1U)));return 0;}
+/* Booleans are ExecuteServiceArgument.bool_ (1). */
+static int svc_bool(const struct svc_value *v){return ep_get_uint(v->data,v->length,1,0)?1:0;}
+static int intercom_request(const char *peer,const char *token,int caller,const char *room);
+static void intercom_hang_up(const char *why,int bye);
+static void intercom_state(struct client *c);
 static int svc_plain_text(const char *s){for(const unsigned char *q=(const unsigned char*)s;*q;q++)if(*q<0x20||*q==0x7f)return 0;return 1;}
 static int svc_sound_name(const char *s){size_t n=strlen(s);if(!n||n>SERVICE_NAME_MAX)return 0;for(size_t i=0;i<n;i++){char c=s[i];if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_'))return 0;}return 1;}
 /* "#RRGGBB" exactly. */
@@ -828,15 +852,22 @@ static int service_execute(const void *p,size_t n){struct svc_value v[5];unsigne
  if(key==SERVICE_CLEAR_AMBIENT_KEY){char name[24];if(count!=1||svc_text(&v[0],name,sizeof name))return -1;
   if(!strcmp(name,"all"))return job(S.led_path,"ambient","{\"action\":\"clear_all\"}",0,0)?-1:0;
   if(!svc_ambient_name(name))return -1;snprintf(args,sizeof args,"{\"action\":\"clear\",\"id\":\"%s\"}",name);return job(S.led_path,"ambient",args,0,0)?-1:0;}
+ /* intercom_start(peer IPv4, token 32 hex digits, caller, peer_room): a call another Echo is getting at the same
+  * time. Malformed arguments close the client; a busy Echo ignores it (Home Assistant checks the call state first). */
+ if(key==INTERCOM_START_KEY){char peer[INET_ADDRSTRLEN+1],token[2*LE_INTERCOM_TOKEN_BYTES+2],room[ROOM_TEXT_MAX+2];uint8_t raw[LE_INTERCOM_TOKEN_BYTES];struct in_addr ip;
+  if(count!=4||svc_text(&v[0],peer,sizeof peer)||inet_pton(AF_INET,peer,&ip)!=1||svc_text(&v[1],token,sizeof token)||le_intercom_parse_token(token,raw))return -1;
+  if(ep_get_text(v[3].data,v[3].length,4,room,sizeof room))room[0]=0;if(!room_text_ok(room))return -1;
+  return intercom_request(peer,token,svc_bool(&v[2]),room);}
+ if(key==INTERCOM_END_KEY){if(count)return -1;intercom_hang_up("Home Assistant",1);return 0;}
  return -1;}
 /* A set_ring overlay ends after its duration. Only its own owner is stopped, so ledd restores the layer beneath it. */
 /* Stop word (no wake word first): waked runs its stop model only while held. esphomed holds it while a reply
  * or announcement plays and renews the hold every 20 s (waked lets one lapse after 60 s); timerd holds it while
  * a timer rings. A send that finds no free job slot is retried on the next tick. */
-static void stop_arm_tick(void){int want=S.playing?1:0;char a[48];if(want==S.stop_armed&&(!want||S.now<S.stop_refresh))return;snprintf(a,sizeof a,"{\"owner\":\"esphome\",\"active\":%s}",want?"true":"false");if(job(S.wake_path,"set_stop",a,0,0))return;S.stop_armed=want;S.stop_refresh=S.now+20000;}
+static void stop_arm_tick(void){int want=S.playing||S.ic_phase>=2;char a[48];if(want==S.stop_armed&&(!want||S.now<S.stop_refresh))return;snprintf(a,sizeof a,"{\"owner\":\"esphome\",\"active\":%s}",want?"true":"false");if(job(S.wake_path,"set_stop",a,0,0))return;S.stop_armed=want;S.stop_refresh=S.now+20000;}
 /* "stop" heard: end the reply or announcement quietly (no follow-up), and stop every ringing timer and alarm.
  * Music and pending timers are left alone. The cancel guard keeps the tail of the word from starting a turn. */
-static void stop_heard(void){fprintf(stderr,"esphomed: stop word heard\n");if(S.turn)user_cancel("stop word");(void)job(S.timer_path,"dismiss_all","{}",0,0);}
+static void stop_heard(void){fprintf(stderr,"esphomed: stop word heard\n");if(S.ic_phase>=2)intercom_hang_up("stop word",1);if(S.turn)user_cancel("stop word");(void)job(S.timer_path,"dismiss_all","{}",0,0);}
 static void action_ring_tick(void){if(!S.action_ring_end||S.now<S.action_ring_end||led_job_pending())return;S.action_ring_end=0;(void)job(S.led_path,"pattern","{\"name\":\"stop\",\"owner\":\"" SERVICE_RING_OWNER "\"}",0,0);}
 static void wifi_read_now(void);
 static void entities(struct client *c){unsigned char b[768],nested[80];struct ep_writer w={b,sizeof b,0,0};ep_string(&w,1,"media_player");ep_fixed32(&w,2,MEDIA_KEY);ep_string(&w,3,"Media player");ep_uint(&w,8,1);
@@ -892,6 +923,8 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  w.length=0;ep_string(&w,1,"do_not_disturb_end");ep_fixed32(&w,2,DND_END_KEY);ep_string(&w,3,"Do not disturb end");ep_string(&w,5,"mdi:weather-sunny");ep_uint(&w,7,1);(void)send_writer(c,103,&w);
  w.length=0;ep_string(&w,1,"do_not_disturb_ring");ep_fixed32(&w,2,DND_RING_KEY);ep_string(&w,3,"Ring while quiet");ep_string(&w,5,"mdi:led-strip-variant");for(unsigned i=0;i<3;i++)ep_string(&w,6,dnd_ring_labels[i]);ep_uint(&w,8,1);(void)send_writer(c,52,&w);
  w.length=0;ep_string(&w,1,"do_not_disturb_brightness");ep_fixed32(&w,2,DND_BRIGHTNESS_KEY);ep_string(&w,3,"Quiet brightness");ep_string(&w,5,"mdi:brightness-4");put_float(&w,6,0.0f);put_float(&w,7,100.0f);put_float(&w,8,1.0f);ep_uint(&w,10,1);ep_string(&w,11,"%");ep_uint(&w,12,2);(void)send_writer(c,49,&w);
+ /* ListEntitiesTextSensorResponse: the intercom call state, idle, calling or connected. */
+ w.length=0;ep_string(&w,1,"intercom");ep_fixed32(&w,2,INTERCOM_STATE_KEY);ep_string(&w,3,"Intercom");ep_string(&w,5,"mdi:phone-in-talk");(void)send_writer(c,TEXT_LIST_TYPE,&w);
  /* ListEntitiesServicesResponse (#397): the user-defined actions, before ListEntitiesDone. */
  services_list(c);
  (void)send_msg(c,19,NULL,0);
@@ -1093,7 +1126,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  switch(type){case 7:return send_msg(c,8,NULL,0);case 8:return 0;case 5:if(send_msg(c,6,NULL,0))return -1;c->closing=1;return 0;case 9:device_info(c);return 0;case 11:entities(c);return 0;
  /* The lux state goes once on subscribe, then only from light_poll: all_states() runs on every adapter status change.
   * Only clients whose entity list carried the sensor get it (a late-found sensor waits for the next list). */
- case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<6;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->update)update_state(c);if(c->activity){activity_state(c);restless_state(c);}if(c->voice)voice_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);room_eq_states(c);le_dnd_follow_invalidate();dnd_states(c,le_dnd_follow(NULL,NULL),dnd_on());time_request(c);return 0;
+ case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<6;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->update)update_state(c);if(c->activity){activity_state(c);restless_state(c);}if(c->voice)voice_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);intercom_state(c);room_eq_states(c);le_dnd_follow_invalidate();dnd_states(c,le_dnd_follow(NULL,NULL),dnd_on());time_request(c);return 0;
  case 37:time_response(p,n);return 0;
  /* LightCommandRequest (#395): HA sets the LED ring light; device indicators keep priority. */
  case 32:return led_command(p,n);
@@ -1207,6 +1240,58 @@ static void capture_tick(void){if(S.turn!=2||S.owner<0)return;if(mic_muted()){st
  for(unsigned i=0;i<4&&S.ring_end-S.capture_next>=320;i++){unsigned char pcm[640],b[660];struct ep_writer w={b,sizeof b,0,0};for(unsigned k=0;k<320;k++){uint16_t v=(uint16_t)S.ring[(S.capture_next+k)%RING_SAMPLES];pcm[2*k]=(unsigned char)v;pcm[2*k+1]=(unsigned char)(v>>8);}ep_bytes(&w,1,pcm,sizeof pcm);
  if(send_writer(&S.clients[S.owner],106,&w)){cancel_turn("backpressure");return;}whisper_keep(S.capture_next);S.capture_next+=320;}
 }
+/* ---- Echo intercom ----
+ * Home Assistant sets a call up (ha-libreecho's "call the kitchen") by calling intercom_start on both Echos;
+ * from then on the audio goes straight between them (intercom.h). The caller's own reply ("Calling the
+ * kitchen") plays first: a call waits (phase 1) until this Echo's turn is over. Once open, the echo-
+ * cancelled speech HA would get goes to the peer in 20 ms frames, and the peer's audio plays on the system
+ * bus, so the canceller removes it from this Echo's microphones. Both Echos always play the call tones and
+ * light the ring while the call is open, so a drop-in call never opens a microphone unannounced. "Stop", the
+ * action button or HA's intercom_end hang up; the transport ends it when the peer goes quiet or away. */
+#define INTERCOM_ANSWER_MS 20000U   /* the peer may still be finishing its own reply before it sends */
+#define INTERCOM_SETUP_MS 30000U    /* longest this Echo's own turn may hold a call back */
+#define INTERCOM_OWNER "intercom"
+static void intercom_state(struct client *c){unsigned char b[48];struct ep_writer w={b,sizeof b,0,0};
+ ep_fixed32(&w,1,INTERCOM_STATE_KEY);ep_string(&w,2,S.ic_phase==3?"connected":S.ic_phase?"calling":"idle");(void)send_writer(c,TEXT_STATE_TYPE,&w);}
+static void intercom_publish(void){int st=S.ic_phase==3?2:S.ic_phase?1:0;if(st==S.ic_sent)return;S.ic_sent=st;
+ for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].states)intercom_state(&S.clients[i]);}
+static void intercom_bus_close(void){if(S.ic_bus>=0)close(S.ic_bus);S.ic_bus=-1;S.ic_tone_n=S.ic_tone_pos=0;}
+static void intercom_tone(enum le_intercom_tone t){
+ if(S.ic_bus<0){S.ic_bus=open(S.bus_path,O_WRONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);if(S.ic_bus<0)return;le_radio_resample_reset(&S.ic_rs);S.ic_play_at=S.now;}
+ S.ic_tone_n=le_intercom_tone(t,S.ic_tone,LE_INTERCOM_TONE_MAX);S.ic_tone_pos=0;}
+static void intercom_ring(int on){(void)job(S.led_path,"pattern",on?"{\"name\":\"solid\",\"r\":40,\"g\":210,\"b\":120,\"brightness\":100,\"repeats\":0,\"owner\":\"" INTERCOM_OWNER "\"}":"{\"name\":\"stop\",\"owner\":\"" INTERCOM_OWNER "\"}",0,0);}
+static int intercom_request(const char *peer,const char *token,int caller,const char *room){
+ if(S.ic_phase){fprintf(stderr,"esphomed: intercom call ignored: already on a call\n");return 0;}
+ snprintf(S.ic_peer,sizeof S.ic_peer,"%s",peer);snprintf(S.ic_token,sizeof S.ic_token,"%s",token);snprintf(S.ic_room,sizeof S.ic_room,"%s",room);
+ S.ic_caller=caller;S.ic_phase=1;S.ic_setup_at=S.now;fprintf(stderr,"esphomed: intercom call %s %s\n",caller?"to":"from",room[0]?room:peer);intercom_publish();return 0;}
+static void intercom_hang_up(const char *why,int bye){int open_call=S.ic_phase>=2;if(!S.ic_phase)return;
+ le_intercom_stop(&S.ic,bye&&open_call);S.ic_phase=0;mbedtls_platform_zeroize(S.ic_token,sizeof S.ic_token);
+ fprintf(stderr,"esphomed: intercom call ended (%s)\n",why);if(open_call){intercom_ring(0);intercom_tone(LE_INTERCOM_TONE_END);}intercom_publish();}
+static void intercom_begin(void){
+ if(le_intercom_start(&S.ic,S.ic_peer,S.ic_peer_port,S.ic_port,S.ic_token,S.ic_caller,S.now)){fprintf(stderr,"esphomed: intercom call could not open its socket\n");S.ic_phase=0;intercom_publish();return;}
+ S.ic_phase=2;S.ic_send=S.ring_end;S.ic_last_send=S.now;intercom_tone(LE_INTERCOM_TONE_START);intercom_ring(1);intercom_publish();}
+/* Local speech to the peer. Muted or without a mic stream it sends silence, which also keeps the call alive
+ * until the silence limit ends it. */
+static void intercom_send_tick(void){int16_t f[LE_INTERCOM_FRAME];if(S.ic_phase<2)return;
+ if(S.ic_send<S.ring_first||S.ic_send>S.ring_end)S.ic_send=S.ring_end;
+ for(unsigned i=0;i<4&&S.ring_end-S.ic_send>=LE_INTERCOM_FRAME;i++){int quiet=mic_muted();for(unsigned k=0;k<LE_INTERCOM_FRAME;k++)f[k]=quiet?0:S.ring[(S.ic_send+k)%RING_SAMPLES];
+  (void)le_intercom_send(&S.ic,f,S.now);S.ic_send+=LE_INTERCOM_FRAME;S.ic_last_send=S.now;}
+ if(S.now-S.ic_last_send>=200){memset(f,0,sizeof f);(void)le_intercom_send(&S.ic,f,S.now);S.ic_last_send=S.now;}}
+/* The peer's audio, with the call tones mixed in, at real time with a 40 ms lead; the bus closes once the
+ * end tone has played. */
+static void intercom_play_tick(void){if(S.ic_bus<0)return;if(S.now>S.ic_play_at+200)S.ic_play_at=S.now;
+ for(unsigned i=0;i<4&&S.ic_play_at<=S.now+40;i++){int16_t f[LE_INTERCOM_FRAME],out[2*1024];int have=0,m;
+  if(S.ic_phase>=2)have=le_intercom_pull(&S.ic,f);if(!have)memset(f,0,sizeof f);
+  for(unsigned k=0;k<LE_INTERCOM_FRAME&&S.ic_tone_pos<S.ic_tone_n;k++){int v=f[k]+S.ic_tone[S.ic_tone_pos++];f[k]=(int16_t)(v>32767?32767:v<-32768?-32768:v);have=1;}
+  if(!have&&S.ic_phase<2){intercom_bus_close();return;}
+  S.ic_play_at+=LE_INTERCOM_FRAME/16U;if(!have)continue;
+  m=le_radio_resample(&S.ic_rs,f,(int)LE_INTERCOM_FRAME,1,16000,out,1024);if(m>0&&write(S.ic_bus,out,(size_t)m*4)<0){/* a full bus drops the frame */}}}
+static void intercom_tick(void){
+ if(S.ic_phase==1){if(!S.turn&&!S.playing)intercom_begin();else if(S.now-S.ic_setup_at>=INTERCOM_SETUP_MS)intercom_hang_up("this Echo stayed busy",0);}
+ if(S.ic_phase>=2){enum le_intercom_end e;if(le_intercom_receive(&S.ic,S.now)>0&&S.ic_phase==2){S.ic_phase=3;intercom_publish();}
+  e=le_intercom_check(&S.ic,S.now);if(e==LE_INTERCOM_END_PEER_LOST&&S.ic_phase==2&&S.now-S.ic.started_ms<INTERCOM_ANSWER_MS)e=LE_INTERCOM_RUNNING;
+  if(e!=LE_INTERCOM_RUNNING)intercom_hang_up(le_intercom_end_name(e),e!=LE_INTERCOM_END_PEER_LOST&&e!=LE_INTERCOM_END_PEER_HUNG_UP);}
+ intercom_send_tick();intercom_play_tick();}
 static void ble_job_done(struct io *j,int rc){int ok=0;if(rc>0&&j->kind==LE_BLE_JOB_POLL){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);if(ok){unsigned char out[2048];size_t m=le_ble_proxy_poll_result(&B,j->rx,j->rx_n,out,sizeof out);if(m&&B.owner>=0)(void)send_msg(&S.clients[B.owner],LE_BLE_PROXY_MSG_RAW_ADVS,out,m);}}io_close(j);}
 static void ble_tick(void){char args[160];for(unsigned n=0;n<3;n++){int k=le_ble_proxy_due(&B,S.now,args,sizeof args);if(!k)break;(void)job(LE_ADAPTER_BLUETOOTH_SOCK,k==LE_BLE_JOB_LEASE?"proxy_scan":"adverts",args,k,0);}}
 static void jobs_tick(void){for(unsigned i=0;i<JOBS;i++){struct io *j=&S.jobs[i];if(j->stage==3&&j->kind==JOB_TIMER){if(S.timer_pending)continue;if(io_connect(j,S.timer_path)<0){io_close(j);continue;}j->stage=1;j->deadline=S.now+500;}if(j->fd<0)continue;int rc=io_tick(j);if(!rc)continue;if(j->kind==LE_BLE_JOB_POLL||j->kind==LE_BLE_JOB_LEASE){ble_job_done(j,rc);continue;}int ok=0;if(rc>0){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);}if(ok){
@@ -1228,7 +1313,7 @@ static void jobs_tick(void){for(unsigned i=0;i<JOBS;i++){struct io *j=&S.jobs[i]
 static void control_open(void){struct sockaddr_un a;struct stat st;size_t len=S.control_path?strlen(S.control_path):0;if(S.control_fd>=0||S.now<S.control_retry)return;S.control_retry=S.now+1000;if(!len||len>=sizeof a.sun_path)return;
  if(!lstat(S.control_path,&st)){if(!S_ISSOCK(st.st_mode))return;(void)unlink(S.control_path);}
  int fd=socket(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);if(fd<0)return;memset(&a,0,sizeof a);a.sun_family=AF_UNIX;memcpy(a.sun_path,S.control_path,len+1);mode_t old=umask(077);int rc=bind(fd,(struct sockaddr*)&a,sizeof a);umask(old);if(rc){close(fd);return;}S.control_fd=fd;}
-static void control_tick(void){control_open();if(S.control_fd<0)return;for(unsigned i=0;i<4;i++){char m[16];ssize_t n=recv(S.control_fd,m,sizeof m,MSG_DONTWAIT);if(n<0)return;if(n==6&&!memcmp(m,"cancel",6))user_cancel("action button");}}
+static void control_tick(void){control_open();if(S.control_fd<0)return;for(unsigned i=0;i<4;i++){char m[16];ssize_t n=recv(S.control_fd,m,sizeof m,MSG_DONTWAIT);if(n<0)return;if(n==6&&!memcmp(m,"cancel",6)){if(S.ic_phase)intercom_hang_up("action button",1);else user_cancel("action button");}}}
 static int light_read(const char *path){char b[32],*end;long v;if(config_read(path,b,sizeof b)<1)return -1;v=strtol(b,&end,10);if(end==b||v<0||v>1000000)return -1;return (int)v;}
 static void light_poll(void){static const char *const probe[]={"/sys/bus/i2c/devices/0-0039/als_lux","/sys/bus/i2c/devices/1-0039/als_lux"};int lux,big;
  if(S.now<S.light_poll)return;S.light_poll=S.now+LIGHT_POLL_MS;
@@ -1334,18 +1419,19 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  }
  memset(&S,0,sizeof S);le_ble_proxy_init(&B);S.owner=-1;S.mdns_fd=-1;S.muted=1;S.privacy=-1;S.radio_state=1;S.active_wake=1;S.restore_volume=66;S.volume_want=-1;S.turn_limit=120000;S.lux=S.lux_sent=-1;S.stop_armed=-1;S.wifi_dbm=S.wifi_sent=WIFI_NONE;snprintf(S.wireless_path,sizeof S.wireless_path,"/proc/net/wireless");snprintf(S.update_root,sizeof S.update_root,"/data/libreecho/update");snprintf(S.update_helper,sizeof S.update_helper,"/usr/local/sbin/libreecho-update-fetch");S.led_r=S.led_g=S.led_b=255;S.led_brightness=100;
  S.config_path=getenv("LE_CONFIG_PATH");if(!S.config_path||!S.config_path[0])S.config_path="/etc/libreecho/web-config.json";S.status_path="/run/libreecho/esphome-status.json";snprintf(S.ha_seen_path,sizeof S.ha_seen_path,"/data/libreecho/config/esphome-ha-last-seen");S.control_path="/run/libreecho/esphome-control.sock";S.agent_path=LE_ADAPTER_AGENT_SOCK;S.control_fd=-1;S.audio_path="/run/libreecho/audio.sock";S.wake_path="/run/libreecho/wakeword.sock";S.radio_path="/run/libreecho/radio.sock";S.timer_path="/run/libreecho/timer.sock";S.led_path="/run/libreecho/led.sock";S.mic_path=LE_ADAPTER_MIC_SOCK;S.mdns_path=LE_MDNS_SOCKET;S.bus_path="/run/libreecho-audio/system.pcm";S.privacy_path="/sys/devices/platform/amz_privacy/privacy_state";S.sendspin_path="/run/libreecho/sendspin.sock";S.media_status_path="/run/libreecho-audio/status.json";S.idme_path="/sys/firmware/devicetree/base/idme";S.wake_init_path=WAKE_INIT_DEFAULT;
- for(unsigned i=0;i<CLIENTS;i++)S.clients[i].fd=-1;for(unsigned i=0;i<JOBS;i++)S.jobs[i].fd=-1;S.wake.fd=S.mic.fd=S.timer_cleanup.fd=S.speech.fd=S.aimq.fd=-1;S.speech_reactive=1;S.ring_aim=1;S.button_fd=-1;esp_playback_init(&S.playback);
+ for(unsigned i=0;i<CLIENTS;i++)S.clients[i].fd=-1;for(unsigned i=0;i<JOBS;i++)S.jobs[i].fd=-1;S.wake.fd=S.mic.fd=S.timer_cleanup.fd=S.speech.fd=S.aimq.fd=-1;S.speech_reactive=1;S.ring_aim=1;S.button_fd=-1;esp_playback_init(&S.playback);le_intercom_init(&S.ic);S.ic_bus=-1;S.ic_port=LE_INTERCOM_PORT;
  snprintf(S.button_path,sizeof S.button_path,"%s",LE_ADAPTER_BUTTON_EVENT_SOCK);
  for(int i=1;i<argc;i++){const char *v=i+1<argc?argv[i+1]:NULL;if(!strcmp(argv[i],"--plaintext")){S.plaintext=1;continue;}if(!v)return 2;
  if(!strcmp(argv[i],"--port")){char *end;unsigned long p=strtoul(v,&end,10);if(*end||p<1||p>65535)return 2;port=(unsigned)p;}
  else if(!strcmp(argv[i],"--bind")||!strcmp(argv[i],"--listen"))bind_addr=v;else if(!strcmp(argv[i],"--config"))S.config_path=v;else if(!strcmp(argv[i],"--status-file"))S.status_path=v;else if(!strcmp(argv[i],"--ha-seen-file")){if(strlen(v)>=sizeof S.ha_seen_path)return 2;snprintf(S.ha_seen_path,sizeof S.ha_seen_path,"%s",v);}else if(!strcmp(argv[i],"--control-socket"))S.control_path=v;
- else if(!strcmp(argv[i],"--audio-socket"))S.audio_path=v;else if(!strcmp(argv[i],"--agent-socket"))S.agent_path=v;else if(!strcmp(argv[i],"--wake-socket"))S.wake_path=v;else if(!strcmp(argv[i],"--radio-socket"))S.radio_path=v;else if(!strcmp(argv[i],"--timer-socket"))S.timer_path=v;else if(!strcmp(argv[i],"--led-socket"))S.led_path=v;else if(!strcmp(argv[i],"--mic-socket"))S.mic_path=v;else if(!strcmp(argv[i],"--mdns-socket"))S.mdns_path=v;else if(!strcmp(argv[i],"--button-socket")){if(strlen(v)>=sizeof S.button_path)return 2;snprintf(S.button_path,sizeof S.button_path,"%s",v);}else if(!strcmp(argv[i],"--audio-bus"))S.bus_path=v;else if(!strcmp(argv[i],"--privacy-state"))S.privacy_path=v;else if(!strcmp(argv[i],"--bluetooth-address"))S.bt_address_path=v;else if(!strcmp(argv[i],"--sendspin-socket"))S.sendspin_path=v;else if(!strcmp(argv[i],"--media-status"))S.media_status_path=v;else if(!strcmp(argv[i],"--tls-ca"))S.ca_path=v;else if(!strcmp(argv[i],"--idme-root"))S.idme_path=v;else if(!strcmp(argv[i],"--waked-init"))S.wake_init_path=v;
+ else if(!strcmp(argv[i],"--audio-socket"))S.audio_path=v;else if(!strcmp(argv[i],"--agent-socket"))S.agent_path=v;else if(!strcmp(argv[i],"--wake-socket"))S.wake_path=v;else if(!strcmp(argv[i],"--radio-socket"))S.radio_path=v;else if(!strcmp(argv[i],"--timer-socket"))S.timer_path=v;else if(!strcmp(argv[i],"--led-socket"))S.led_path=v;else if(!strcmp(argv[i],"--mic-socket"))S.mic_path=v;else if(!strcmp(argv[i],"--mdns-socket"))S.mdns_path=v;else if(!strcmp(argv[i],"--button-socket")){if(strlen(v)>=sizeof S.button_path)return 2;snprintf(S.button_path,sizeof S.button_path,"%s",v);}else if(!strcmp(argv[i],"--audio-bus"))S.bus_path=v;else if(!strcmp(argv[i],"--intercom-port"))S.ic_port=(unsigned)atoi(v);else if(!strcmp(argv[i],"--intercom-peer-port"))S.ic_peer_port=(unsigned)atoi(v);else if(!strcmp(argv[i],"--privacy-state"))S.privacy_path=v;else if(!strcmp(argv[i],"--bluetooth-address"))S.bt_address_path=v;else if(!strcmp(argv[i],"--sendspin-socket"))S.sendspin_path=v;else if(!strcmp(argv[i],"--media-status"))S.media_status_path=v;else if(!strcmp(argv[i],"--tls-ca"))S.ca_path=v;else if(!strcmp(argv[i],"--idme-root"))S.idme_path=v;else if(!strcmp(argv[i],"--waked-init"))S.wake_init_path=v;
  else if(!strcmp(argv[i],"--light-sensor")){if(!v[0]||strlen(v)>=sizeof S.light_path)return 2;snprintf(S.light_path,sizeof S.light_path,"%s",v);}
  else if(!strcmp(argv[i],"--update-root")){if(!v[0]||strlen(v)>=sizeof S.update_root)return 2;snprintf(S.update_root,sizeof S.update_root,"%s",v);}
  else if(!strcmp(argv[i],"--update-helper")){if(!v[0]||strlen(v)>=sizeof S.update_helper)return 2;snprintf(S.update_helper,sizeof S.update_helper,"%s",v);}
  else if(!strcmp(argv[i],"--wireless")){if(!v[0]||strlen(v)>=sizeof S.wireless_path)return 2;snprintf(S.wireless_path,sizeof S.wireless_path,"%s",v);}
  else if(!strcmp(argv[i],"--name")){if(strlen(v)>=sizeof S.name)return 2;snprintf(S.name,sizeof S.name,"%s",v);}else if(!strcmp(argv[i],"--mac")){if(normalize_mac(v,S.mac))return 2;}
  else if(!strcmp(argv[i],"--turn-timeout-ms")){char *end;unsigned long p=strtoul(v,&end,10);if(*end||p<100||p>120000)return 2;S.turn_limit=p;}else return 2;i++;}
+ if(!S.ic_port||S.ic_port>65535||S.ic_peer_port>65535)return 2;if(!S.ic_peer_port)S.ic_peer_port=S.ic_port;
  ha_seen_load();if(le_voice_ns_init(&S.ns,LE_VOICE_NS_DEFAULT_ATTENUATION_DB))return 1;
  /* A hold left by a crashed predecessor goes at once (the engine also ages it out). */
  duck_paths();if(S.duck_hold_path[0])(void)unlink(S.duck_hold_path);
@@ -1374,7 +1460,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  if(S.now>=S.sendspin_poll+SENDSPIN_POLL_MS){S.sendspin_poll=S.now;if(job(S.sendspin_path,"status","{}",JOB_SENDSPIN,0)&&++S.sendspin_misses>=3)S.sendspin_connected=S.sendspin_playing=0;}
  jobs_tick();media_volume_tick();wake_restart_tick();ble_tick();led_tick();dnd_sync();action_ring_tick();stop_arm_tick();level_tick();activity_tick();
 voice_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
- stream_tick(&S.mic,1);stream_tick(&S.wake,0);control_tick();capture_tick();
+ stream_tick(&S.mic,1);stream_tick(&S.wake,0);control_tick();capture_tick();intercom_tick();
  if(!S.turn&&S.owner>=0)(void)server_listen_start();
  duck_hold_tick();
  if(S.turn&&S.now>S.turn_deadline)cancel_turn("timeout");
@@ -1390,7 +1476,7 @@ voice_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake
  mdns_tick(port);
  }
  S.ready=0;for(unsigned i=0;i<CLIENTS;i++)client_close(i);
- close(listener);if(S.button_fd>=0){close(S.button_fd);unlink(S.button_path);S.button_fd=-1;}io_close(&S.wake);io_close(&S.mic);esp_playback_close(&S.playback);duck_release();if(S.mdns_fd>=0)close(S.mdns_fd);if(S.control_fd>=0){close(S.control_fd);(void)unlink(S.control_path);}
+ close(listener);if(S.button_fd>=0){close(S.button_fd);unlink(S.button_path);S.button_fd=-1;}intercom_hang_up("exit",1);intercom_bus_close();io_close(&S.wake);io_close(&S.mic);esp_playback_close(&S.playback);duck_release();if(S.mdns_fd>=0)close(S.mdns_fd);if(S.control_fd>=0){close(S.control_fd);(void)unlink(S.control_path);}
  /* No new owners/events during shutdown. Retire unsent jobs, settle sent
   * ones, then clear via the reserved slot. Adapter outage must not hang exit;
   * the next startup keeps its cleanup fence until it receives an ACK. */
