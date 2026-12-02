@@ -106,6 +106,8 @@
 /* The Home Assistant satellite's status and local control socket (#404). */
 #define ESPHOME_STATUS_PATH "/run/libreecho/esphome-status.json"
 #define ESPHOME_CONTROL_PATH "/run/libreecho/esphome-control.sock"
+/* The Sendspin companion (sendspind) control socket. */
+#define LE_SENDSPIN_CONTROL_SOCK "/run/libreecho/sendspin.sock"
 #ifndef STATUS_TMP_PATH
 #define STATUS_TMP_PATH "/run/libreecho/buttond-status.tmp"
 #endif
@@ -131,6 +133,7 @@ struct context {
     const char *esphome_control;
     const char *wake_sock;       /* waked: "listen" starts a voice turn (#372) */
     const char *radio_sock;      /* radiod: pause/resume for play/pause */
+    const char *sendspin_sock;   /* sendspind: Music Assistant transport */
     /* Where press/long/double gestures are reported; NULL reports nothing. */
     const char *event_sock;
     struct button_gestures gestures;
@@ -188,7 +191,7 @@ struct context {
      * What play/pause last paused, so the next press can resume it. Radio is
      * resumed through radiod.
      */
-    int paused_source;           /* PAUSED_NONE or PAUSED_RADIO */
+    int paused_source;           /* PAUSED_NONE, PAUSED_RADIO or PAUSED_SENDSPIN */
     unsigned int action_brightness;
     unsigned int mute_brightness;   /* the ring that accompanies mute; the lamp itself has no PWM */
     int volume_capable;
@@ -715,7 +718,7 @@ static void action_flourish(struct context *ctx)
     le_adapter_close(adapter);
 }
 
-enum { PAUSED_NONE, PAUSED_RADIO };
+enum { PAUSED_NONE, PAUSED_RADIO, PAUSED_SENDSPIN };
 
 static int adapter_call_at(const char *sock, const char *cmd, const char *args,
                            char *out, size_t out_size)
@@ -773,17 +776,82 @@ static int action_listen(struct context *ctx)
  * Action "playpause" (#372): toggle what LibreEcho itself is playing.
  *
  * Internet radio pauses and resumes through radiod (the same control Home
- * Assistant's media player uses). Bluetooth is driven from the phone --
- * LibreEcho is the speaker and cannot send it transport commands -- so with
- * only that playing, or nothing at all, the press is refused audibly.
+ * Assistant's media player uses). Music Assistant plays over Sendspin, whose
+ * server takes transport requests: the press pauses a playing queue and starts
+ * a stopped one. Bluetooth is driven from the phone -- LibreEcho is the speaker
+ * and cannot send it transport commands -- so with only that playing, or
+ * nothing at all, the press is refused audibly.
  *
  * Returns 1 when something was paused, 2 resumed, 0 when nothing could be
  * toggled, and -1 when a daemon refused.
  */
+/*
+ * Music Assistant plays to this speaker over Sendspin, and the Sendspin
+ * companion can ask the server to play, pause or skip the queue. *playing is
+ * whether the speaker's group is playing; control names one transport request
+ * ("play", "next", ...) and *offered whether the server supports it. Returns 0
+ * when no server is connected or the companion is not running.
+ */
+static int sendspin_status(struct context *ctx, int *playing,
+                           const char *control, int *offered)
+{
+    char data[1024], playback[16], quoted[20];
+    const char *controls, *end;
+    int connected = 0;
+
+    *playing = 0;
+    *offered = 0;
+    if (adapter_call_at(ctx->sendspin_sock, "status", NULL, data,
+                        sizeof(data)) != LE_ADAPTER_OK)
+        return 0;
+    if (json_get_top_level_bool(data, strlen(data), "connected", &connected) < 1 ||
+        !connected)
+        return 0;
+    *playing = json_get_string(data, "playback", playback, sizeof(playback)) > 0 &&
+               !strcmp(playback, "playing");
+    controls = strstr(data, "\"controls\":[");
+    end = controls ? strchr(controls, ']') : NULL;
+    snprintf(quoted, sizeof(quoted), "\"%s\"", control);
+    if (end) {
+        const char *hit = strstr(controls, quoted);
+        *offered = hit && hit < end;
+    }
+    return 1;
+}
+
+static int sendspin_transport(struct context *ctx, const char *action)
+{
+    char args[48];
+
+    snprintf(args, sizeof(args), "{\"action\":\"%s\"}", action);
+    return adapter_call_at(ctx->sendspin_sock, "transport", args, NULL, 0) ==
+           LE_ADAPTER_OK ? 0 : -1;
+}
+
+/*
+ * Actions "next" and "previous": skip in the Music Assistant queue. Returns 1
+ * when the request was sent, 0 when no server offers it, -1 when it failed.
+ */
+static int action_skip(struct context *ctx, const char *direction)
+{
+    int playing, offered;
+
+    if (!sendspin_status(ctx, &playing, direction, &offered) || !offered) {
+        le_log_info("buttond: %s: no Music Assistant queue to skip in",
+                    direction);
+        return 0;
+    }
+    if (sendspin_transport(ctx, direction) < 0)
+        return -1;
+    le_log_info("buttond: action button skipped to the %s track", direction);
+    return 1;
+}
+
 static int action_play_pause(struct context *ctx)
 {
     char data[2048];
     int radio_known, playing = 0, paused = 0;
+    int sendspin, sendspin_playing = 0, sendspin_play = 0;
 
     radio_known = adapter_call_at(ctx->radio_sock, "status", NULL, data,
                                   sizeof(data)) == LE_ADAPTER_OK;
@@ -799,12 +867,30 @@ static int action_play_pause(struct context *ctx)
         le_log_info("buttond: action button paused the radio");
         return 1;
     }
-    if (paused) {
+    /* Music Assistant over Sendspin: the server pauses the whole queue. */
+    sendspin = sendspin_status(ctx, &sendspin_playing, "play", &sendspin_play);
+    if (sendspin && sendspin_playing) {
+        if (sendspin_transport(ctx, "toggle") < 0)
+            return -1;
+        ctx->paused_source = PAUSED_SENDSPIN;
+        le_log_info("buttond: action button paused Music Assistant");
+        return 1;
+    }
+    /* A paused radio comes before a Music Assistant queue this button did not
+       pause; the queue it did pause comes before the radio. */
+    if (paused && !(ctx->paused_source == PAUSED_SENDSPIN && sendspin_play)) {
         if (adapter_call_at(ctx->radio_sock, "resume", NULL, NULL, 0) !=
             LE_ADAPTER_OK)
             return -1;
         ctx->paused_source = PAUSED_NONE;
         le_log_info("buttond: action button resumed the radio");
+        return 2;
+    }
+    if (sendspin && sendspin_play) {
+        if (sendspin_transport(ctx, "play") < 0)
+            return -1;
+        ctx->paused_source = PAUSED_NONE;
+        le_log_info("buttond: action button started Music Assistant");
         return 2;
     }
     ctx->paused_source = PAUSED_NONE;
@@ -844,6 +930,13 @@ static void run_action(struct context *ctx, const char *action,
     }
     if (!strcmp(action, "playpause")) {
         if (action_play_pause(ctx) > 0)
+            action_flourish(ctx);
+        else
+            action_refused(ctx);
+        return;
+    }
+    if (!strcmp(action, "next") || !strcmp(action, "previous")) {
+        if (action_skip(ctx, action) > 0)
             action_flourish(ctx);
         else
             action_refused(ctx);
@@ -1445,6 +1538,9 @@ int main(int argc, char **argv)
     ctx.radio_sock = getenv("LE_RADIO_SOCK");
     if (!ctx.radio_sock || !ctx.radio_sock[0])
         ctx.radio_sock = LE_ADAPTER_RADIO_SOCK;
+    ctx.sendspin_sock = getenv("LE_SENDSPIN_SOCK");
+    if (!ctx.sendspin_sock || !ctx.sendspin_sock[0])
+        ctx.sendspin_sock = LE_SENDSPIN_CONTROL_SOCK;
     ctx.event_sock = getenv("LE_BUTTON_EVENT_SOCK");
     if (!ctx.event_sock || !ctx.event_sock[0])
         ctx.event_sock = LE_ADAPTER_BUTTON_EVENT_SOCK;

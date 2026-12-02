@@ -819,6 +819,8 @@
            "sound",
            "listen",
            "playpause",
+           "next",
+           "previous",
            "disabled"
           ]
          },
@@ -829,6 +831,8 @@
            "sound",
            "listen",
            "playpause",
+           "next",
+           "previous",
            "disabled"
           ]
          },

@@ -1628,6 +1628,7 @@ static int button_action_valid(const char *action)
 {
     return action && (!strcmp(action, "sound") ||
                       !strcmp(action, "listen") || !strcmp(action, "playpause") ||
+                      !strcmp(action, "next") || !strcmp(action, "previous") ||
                       !strcmp(action, "disabled"));
 }
 

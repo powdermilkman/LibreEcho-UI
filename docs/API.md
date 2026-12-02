@@ -2396,7 +2396,8 @@ Update any supported button setting. The request is persisted after every
 successful update. `tones` controls the short rising/falling press cues;
 `action` controls the separate action-button behavior, and `action_brightness`
 and `mute_brightness` are LED-ring brightness values from 0 to 100. `action`
-is one of `sound`, `listen`, `playpause` or `disabled`:
+is one of `sound`, `listen`, `playpause`, `next`, `previous` or
+`disabled`:
 
 - `sound` plays the next sound in `action_sounds`.
 - `listen` starts a voice request as if the wake word had been heard
@@ -2405,9 +2406,16 @@ is one of `sound`, `listen`, `playpause` or `disabled`:
   a detection does, with `model` set to `button`, and lights the listening
   ring. While the microphone is muted the press is refused with a low tone and
   a ring flash, since the request could not hear anything.
-- `playpause` pauses internet radio and resumes it on the next press.
-  Bluetooth is controlled from the phone; with only that playing, or nothing
-  at all, the press is refused with a low tone and a ring flash.
+- `playpause` pauses internet radio and resumes it on the next press. When
+  Music Assistant is playing to this speaker over Sendspin, the press asks the
+  server to pause the queue (or stop it, if it cannot pause), and the next press
+  asks it to play. With nothing paused by the button, a press also starts the
+  queue of a connected server. Bluetooth is controlled from the phone; with only
+  that playing, or nothing at all, the press is refused with a low tone and a
+  ring flash.
+- `next` and `previous` skip in the Music Assistant queue through the Sendspin
+  server. With no server connected, or one that does not offer the command,
+  the press is refused with a low tone and a ring flash.
 - `disabled` does nothing.
 
 `action_long` is what holding the action button does: `same` (the default) or
