@@ -132,7 +132,9 @@ built for presence and sleep automations. **Restlessness** is a companion
 sensor: the share of each minute, in percent, that had such sound, published
 once a minute. Watched over a night it shows restless and settled stretches,
 much like the microphone mode of phone sleep trackers. Both are off by default
-and listed only when the owner sets `"esphome_sound_activity_sensor": true` in
+and listed only when the owner turns on **Sound activity** under Sensors for
+Home Assistant in the control centre's Home Assistant panel
+(`"esphome_sound_activity_sensor": true` in
 the web configuration. They read the same stream as Room level, so they open no
 second capture, and no audio leaves the device.
 
@@ -157,8 +159,9 @@ Echo where a person was last heard. It turns on for sustained voice activity
 (at least `esphome_voice_heard_min_ms` of voice, default 400 ms, within a
 one-second window), or when this device wins a wake word. It stays on for
 `esphome_voice_heard_hold_seconds` (default 60, 10-600) after the last one,
-then turns off. It is off by default and listed only when the owner sets
-`"esphome_voice_heard_sensor": true` in the web configuration. Like Room level
+then turns off. It is off by default and listed only when the owner turns on
+**Voice heard** under Sensors for Home Assistant (`"esphome_voice_heard_sensor":
+true` in the web configuration). Like Room level
 it reads the ring's stream and only the on/off state leaves the device. waked
 marks frames its voice activity detector judged active with the stream's
 `VOICE` flag (bit 1); frames captured while the device plays (`PLAYBACK`) and
@@ -179,7 +182,8 @@ announces on a fallback list, or on every listed Echo.
 **Sound** is an event entity for household sounds: `smoke_alarm` (smoke and
 fire alarms, which also covers the beeping of most CO alarms), `doorbell`,
 `dog_bark`, `baby_crying`, `glass_breaking` and `siren`. It is off by default
-and listed only when the owner sets `"sound_events": true` in the web
+and listed only when the owner turns on **Sound events** under Sensors for Home
+Assistant (`"sound_events": true` in the web
 configuration. A separate service, `libreecho-soundd`, does the listening. It
 reads the same shared audio stream and runs Google's YAMNet AudioSet
 classifier (Apache 2.0; 521 classes, 0.975 s windows) on ONNX Runtime, at a

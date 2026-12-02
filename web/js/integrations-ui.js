@@ -27,22 +27,30 @@ function homeAssistantSetupLink(url) {
   return /^https?:\/\/[^\s"'<>`]+$/.test(base)?base+'/config/integrations/dashboard/add?domain=esphome':'';
 }
 /*
- * Optional features of the ESPHome satellite, off unless the owner switches them
- * on. Each switch saves at once through PUT /home-assistant/options; the
- * satellite reloads and Home Assistant reconnects.
+ * Optional features and sensors of the ESPHome satellite, off unless the owner
+ * switches them on. This is the one place for them: each switch saves at once
+ * through PUT /home-assistant/options; the satellite reloads and Home Assistant
+ * reconnects. The third field groups them on the card.
  */
 const HOME_ASSISTANT_OPTIONS=[
-  ['server_wake','Wake word in Home Assistant','Home Assistant listens for the wake word instead of this device. The microphone audio is streamed to Home Assistant all the time.'],
-  ['bluetooth_proxy','Bluetooth proxy (experimental)','Passes nearby Bluetooth Low Energy advertisements to Home Assistant.'],
-  ['speech_text_sensors','Transcript sensors','Adds Last transcript and Last reply sensors. What was said becomes visible in Home Assistant.'],
-  ['room_level_sensor','Room level sensor','Adds a sound level sensor in dBFS. No audio leaves the device for it.']
+  ['server_wake','Wake word in Home Assistant','Home Assistant listens for the wake word instead of this device. The microphone audio is streamed to Home Assistant all the time.','feature'],
+  ['bluetooth_proxy','Bluetooth proxy (experimental)','Passes nearby Bluetooth Low Energy advertisements to Home Assistant.','feature'],
+  ['speech_text_sensors','Transcript sensors','Adds Last transcript and Last reply sensors. What was said becomes visible in Home Assistant.','sensor'],
+  ['room_level_sensor','Room level','Adds a sound level sensor in dBFS. No audio leaves the device for it.','sensor'],
+  ['sound_activity_sensor','Sound activity','Adds Sound activity (quiet, some or busy) and Restlessness sensors from the room level. No audio leaves the device.','sensor'],
+  ['voice_heard_sensor','Voice heard','Turns on when someone talks near this device, so Home Assistant can announce in the room where a person is. Only on or off leaves the device.','sensor'],
+  ['sound_events','Sound events','Reports household sounds such as a smoke alarm, doorbell or dog bark as a Sound event. Recognised on the device; no audio leaves it.','sensor']
 ];
 function homeAssistantOptionsPanel(options) {
   if(!options||typeof options!=='object')return '';
+  const group=kind=>HOME_ASSISTANT_OPTIONS.filter(o=>o[3]===kind).map(([name,label,help])=>`${toggle(label,options[name]===true,'ha-option-'+name)}<p class="muted">${help}</p>`).join('');
   return `<div class="ha-options" id="ha-options">
     <h4>Optional features</h4>
     <p class="muted">Home Assistant reconnects after a change.</p>
-    ${HOME_ASSISTANT_OPTIONS.map(([name,label,help])=>`${toggle(label,options[name]===true,'ha-option-'+name)}<p class="muted">${help}</p>`).join('')}
+    ${group('feature')}
+    <h4>Sensors for Home Assistant</h4>
+    ${group('sensor')}
+    <p class="muted">Knock gestures are set with the other buttons on the LED &amp; Buttons page.</p>
   </div>`;
 }
 function bindHomeAssistantOptions() {

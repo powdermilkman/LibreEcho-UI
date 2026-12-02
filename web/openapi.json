@@ -4548,12 +4548,12 @@
           "ok": {"type": "boolean"},
           "data": {
            "type": "object",
-           "required": ["server_wake", "bluetooth_proxy", "speech_text_sensors", "room_level_sensor", "reloaded"],
+           "required": ["server_wake", "bluetooth_proxy", "speech_text_sensors", "room_level_sensor", "sound_activity_sensor", "voice_heard_sensor", "sound_events", "reloaded"],
            "properties": {
             "server_wake": {"type": "boolean", "description": "Home Assistant runs wake word detection on a continuous microphone stream instead of the device."},
             "bluetooth_proxy": {"type": "boolean", "description": "Experimental: forward Bluetooth Low Energy advertisements to Home Assistant."},
             "speech_text_sensors": {"type": "boolean", "description": "Offer the Last transcript and Last reply text sensors."},
-            "room_level_sensor": {"type": "boolean", "description": "Offer the Room level sensor (dBFS)."},
+            "room_level_sensor": {"type": "boolean", "description": "Offer the Room level sensor (dBFS)."}, "sound_activity_sensor": {"type": "boolean", "description": "Offer the Sound activity and Restlessness sensors (esphome_sound_activity_sensor)."}, "voice_heard_sensor": {"type": "boolean", "description": "Offer the Voice heard binary sensor (esphome_voice_heard_sensor)."}, "sound_events": {"type": "boolean", "description": "Offer the Sound event entity; stored as sound_events, the key soundd also reads."},
             "reloaded": {"type": "boolean", "description": "True when this request saved a change and asked a running satellite to reload. Always false on GET."}
            }
           },
@@ -4580,7 +4580,7 @@
           "server_wake": {"type": "boolean", "description": "Home Assistant runs wake word detection on a continuous microphone stream instead of the device."},
           "bluetooth_proxy": {"type": "boolean", "description": "Experimental: forward Bluetooth Low Energy advertisements to Home Assistant."},
           "speech_text_sensors": {"type": "boolean", "description": "Offer the Last transcript and Last reply text sensors."},
-          "room_level_sensor": {"type": "boolean", "description": "Offer the Room level sensor (dBFS)."}
+          "room_level_sensor": {"type": "boolean", "description": "Offer the Room level sensor (dBFS)."}, "sound_activity_sensor": {"type": "boolean", "description": "Offer the Sound activity and Restlessness sensors (esphome_sound_activity_sensor)."}, "voice_heard_sensor": {"type": "boolean", "description": "Offer the Voice heard binary sensor (esphome_voice_heard_sensor)."}, "sound_events": {"type": "boolean", "description": "Offer the Sound event entity; stored as sound_events, the key soundd also reads."}
         }
        }
       }
@@ -4598,12 +4598,12 @@
           "ok": {"type": "boolean"},
           "data": {
            "type": "object",
-           "required": ["server_wake", "bluetooth_proxy", "speech_text_sensors", "room_level_sensor", "reloaded"],
+           "required": ["server_wake", "bluetooth_proxy", "speech_text_sensors", "room_level_sensor", "sound_activity_sensor", "voice_heard_sensor", "sound_events", "reloaded"],
            "properties": {
             "server_wake": {"type": "boolean", "description": "Home Assistant runs wake word detection on a continuous microphone stream instead of the device."},
             "bluetooth_proxy": {"type": "boolean", "description": "Experimental: forward Bluetooth Low Energy advertisements to Home Assistant."},
             "speech_text_sensors": {"type": "boolean", "description": "Offer the Last transcript and Last reply text sensors."},
-            "room_level_sensor": {"type": "boolean", "description": "Offer the Room level sensor (dBFS)."},
+            "room_level_sensor": {"type": "boolean", "description": "Offer the Room level sensor (dBFS)."}, "sound_activity_sensor": {"type": "boolean", "description": "Offer the Sound activity and Restlessness sensors (esphome_sound_activity_sensor)."}, "voice_heard_sensor": {"type": "boolean", "description": "Offer the Voice heard binary sensor (esphome_voice_heard_sensor)."}, "sound_events": {"type": "boolean", "description": "Offer the Sound event entity; stored as sound_events, the key soundd also reads."},
             "reloaded": {"type": "boolean", "description": "True when this request saved a change and asked a running satellite to reload. Always false on GET."}
            }
           },

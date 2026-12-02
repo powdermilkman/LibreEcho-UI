@@ -91,7 +91,8 @@ with tempfile.TemporaryDirectory(prefix="test-ha-options-", dir=SCRATCH) as dire
             code, result = request(path)
             assert code == 200 and result["ok"], result
             assert result["data"] == {"server_wake": False, "bluetooth_proxy": False, "speech_text_sensors": False,
-                                      "room_level_sensor": True, "reloaded": False}, result
+                                      "room_level_sensor": True, "sound_activity_sensor": False,
+                                      "voice_heard_sensor": False, "sound_events": False, "reloaded": False}, result
             # Method, CSRF and validation gates; none of them changes the file.
             before = config.read_text()
             assert request(path, {}, method="POST")[0] == 405
@@ -118,7 +119,15 @@ with tempfile.TemporaryDirectory(prefix="test-ha-options-", dir=SCRATCH) as dire
                 assert request("/integrations/mqtt", {"enabled": enabled})[0] == 200
                 stored = json.loads(config.read_text())
                 assert {name: stored["esphome_" + name] for name in NAMES} == want, stored
-            assert request(path)[1]["data"] == dict(want, reloaded=False)
+            assert {name: request(path)[1]["data"][name] for name in NAMES} == want
+            # The sensors added later sit in the same list; sound_events keeps soundd's unprefixed key.
+            code, result = request(path, {"sound_activity_sensor": True, "voice_heard_sensor": True, "sound_events": True})
+            assert code == 200, result
+            assert (result["data"]["sound_activity_sensor"], result["data"]["voice_heard_sensor"], result["data"]["sound_events"]) == (True, True, True), result
+            stored = json.loads(config.read_text())
+            assert stored["esphome_sound_activity_sensor"] is True and stored["esphome_voice_heard_sensor"] is True
+            assert stored["sound_events"] is True and "esphome_sound_events" not in stored
+            assert {name: stored["esphome_" + name] for name in NAMES} == want, stored
             assert config.stat().st_mode & 0o777 == 0o600
             # The key never appears in the options document.
             assert KEY not in json.dumps(request(path)[1])

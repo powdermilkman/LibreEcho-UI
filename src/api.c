@@ -1713,20 +1713,24 @@ static int voice_sounds_items(const struct voice_sounds *stored,char *out,size_t
     if(v.whisper_volume_present){n=snprintf(out+used,size-used,",\n  \"voice_whisper_volume\": %d",v.whisper_volume);if(n<0||(size_t)n>=size-used)return -1;}
     return 0;
 }
-/* Owner options of the ESPHome satellite (docs/HOME_ASSISTANT_VOICE.md). Each is a top-level
- * boolean "esphome_<name>" in the web configuration, off when absent. */
-#define LE_HA_OPTIONS 4
-static const char *const ha_option_names[LE_HA_OPTIONS]={"server_wake","bluetooth_proxy","speech_text_sensors","room_level_sensor"};
+/* Owner options of the ESPHome satellite (docs/HOME_ASSISTANT_VOICE.md): the one list of what this device
+ * offers Home Assistant beyond the voice satellite. Each is a top-level boolean in the web configuration, off
+ * when absent; the API name is the key without its "esphome_" prefix. sound_events has no prefix because soundd
+ * reads the same key. */
+#define LE_HA_OPTIONS 7
+static const char *const ha_option_names[LE_HA_OPTIONS]={"server_wake","bluetooth_proxy","speech_text_sensors","room_level_sensor","sound_activity_sensor","voice_heard_sensor","sound_events"};
+static const char *const ha_option_keys[LE_HA_OPTIONS]={"esphome_server_wake","esphome_bluetooth_proxy","esphome_speech_text_sensors","esphome_room_level_sensor","esphome_sound_activity_sensor","esphome_voice_heard_sensor","sound_events"};
 struct ha_option_change{int set[LE_HA_OPTIONS],value[LE_HA_OPTIONS];};
+struct ha_option_values{int present[LE_HA_OPTIONS],value[LE_HA_OPTIONS];};
 static const struct ha_option_change *ha_options_pending;
-static int *ha_option_slot(struct le_esphome_config *e,unsigned option,int **present)
+/* Invalid or absent means off and is then dropped on the next save. An unreadable file reads as all off. */
+static int ha_options_read(const char *path,struct ha_option_values *v)
 {
-    switch(option){
-    case 0:*present=&e->esphome_server_wake_present;return &e->esphome_server_wake;
-    case 1:*present=&e->esphome_bluetooth_proxy_present;return &e->esphome_bluetooth_proxy;
-    case 2:*present=&e->esphome_speech_text_sensors_present;return &e->esphome_speech_text_sensors;
-    default:*present=&e->esphome_room_level_sensor_present;return &e->esphome_room_level_sensor;
-    }
+    static char b[16384];unsigned i;int n=config_read(path,b,sizeof b);
+    memset(v,0,sizeof *v);
+    if(n<0)return -1;
+    for(i=0;i<LE_HA_OPTIONS;i++){int on=0;v->present[i]=json_get_bool(b,ha_option_keys[i],&on)>0;v->value[i]=v->present[i]&&on;}
+    return 0;
 }
 /* Keep what this file does not own. Other writers (esphomed, the HA options,
  * later features) store top-level keys in web-config.json that the web API
@@ -1769,7 +1773,7 @@ static int persist_configuration(struct api_context*c)
     char config[16384];
     struct le_esphome_config esphome;
     struct voice_sounds voice_sounds;
-    char mode[48], esphome_wake[672];
+    char mode[48], esphome_wake[1024];
     size_t length;
     int rc;
 
@@ -1788,11 +1792,12 @@ static int persist_configuration(struct api_context*c)
         snprintf(esphome_wake,sizeof esphome_wake,",\n  \"esphome_active_wake_word\": \"%s\"",esphome.esphome_active_wake_word);
     /* Owner options survive HA/web saves; the daemon reads them on start and reload. A pending
        PUT /api/v1/home-assistant/options replaces the stored values for this one save. */
-    {unsigned option;
-     for(option=0;option<LE_HA_OPTIONS;option++){int *present,*value=ha_option_slot(&esphome,option,&present);
-        if(ha_options_pending&&ha_options_pending->set[option]){*present=1;*value=ha_options_pending->value[option];}
-        if(*present)
-            snprintf(esphome_wake+strlen(esphome_wake),sizeof esphome_wake-strlen(esphome_wake),",\n  \"esphome_%s\": %s",ha_option_names[option],*value?"true":"false");}}
+    {unsigned option;struct ha_option_values options;
+     (void)ha_options_read(c->config_path,&options);
+     for(option=0;option<LE_HA_OPTIONS;option++){
+        if(ha_options_pending&&ha_options_pending->set[option]){options.present[option]=1;options.value[option]=ha_options_pending->value[option];}
+        if(options.present[option])
+            snprintf(esphome_wake+strlen(esphome_wake),sizeof esphome_wake-strlen(esphome_wake),",\n  \"%s\": %s",ha_option_keys[option],options.value[option]?"true":"false");}}
     voice_sounds_read(c->config_path,&voice_sounds);
     if(voice_sounds_items(&voice_sounds,esphome_wake,sizeof esphome_wake))
         return LE_IO;
@@ -3535,7 +3540,7 @@ static int esphomed_reload(void)
 }
 static int handle_home_assistant_options(struct api_context *c,const struct api_request *q,struct api_response *r)
 {
-    struct le_esphome_config esphome;struct ha_option_change change;char body[256];size_t used=0;unsigned option;int rc,any=0,reloaded=0;
+    struct ha_option_values options;struct ha_option_change change;char body[512];size_t used=0;unsigned option;int rc,any=0,reloaded=0;
     if(strcmp(q->path,"/api/v1/home-assistant/options"))return 0;
     if(!strcmp(q->method,"PUT")){
         memset(&change,0,sizeof change);
@@ -3552,13 +3557,12 @@ static int handle_home_assistant_options(struct api_context *c,const struct api_
         reloaded=esphomed_reload();
         api_log(c,"info","Home Assistant options updated");
     }else if(strcmp(q->method,"GET")){method_not_allowed(r);return 1;}
-    if(config_esphome_read(c->config_path,&esphome)){volatile_zero(&esphome,sizeof esphome);err(r,503,LE_IO,"Home Assistant options are not available");return 1;}
+    if(ha_options_read(c->config_path,&options)){err(r,503,LE_IO,"Home Assistant options are not available");return 1;}
     body[0]=0;
-    for(option=0;option<LE_HA_OPTIONS;option++){int *present,*value=ha_option_slot(&esphome,option,&present);
-        int n=snprintf(body+used,sizeof body-used,"%s\"%s\":%s",option?",":"",ha_option_names[option],*value?"true":"false");
-        if(n<0||(size_t)n>=sizeof body-used){volatile_zero(&esphome,sizeof esphome);err(r,503,LE_IO,"Home Assistant options are not available");return 1;}
+    for(option=0;option<LE_HA_OPTIONS;option++){
+        int n=snprintf(body+used,sizeof body-used,"%s\"%s\":%s",option?",":"",ha_option_names[option],options.value[option]?"true":"false");
+        if(n<0||(size_t)n>=sizeof body-used){err(r,503,LE_IO,"Home Assistant options are not available");return 1;}
         used+=(size_t)n;}
-    volatile_zero(&esphome,sizeof esphome);
     out(r,200,"{\"ok\":true,\"data\":{%s,\"reloaded\":%s},\"error\":null}",body,reloaded?"true":"false");
     return 1;
 }
