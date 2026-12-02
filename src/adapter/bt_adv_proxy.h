@@ -16,9 +16,11 @@
  * allocation.
  */
 
-#define BT_ADV_RING        32U
+/* Sized for a continuous passive scan in a busy room: about 1.3 s of
+ * adverts at 100/s between 100 ms drains. */
+#define BT_ADV_RING        128U
 #define BT_ADV_DATA_MAX    62U  /* legacy advertisement + scan response */
-#define BT_ADV_BATCH       16U
+#define BT_ADV_BATCH       32U
 #define BT_ADV_LEASE_MAX_MS 30000U
 
 struct bt_adv_record {

@@ -66,11 +66,11 @@ int main(void)
     kind = le_ble_proxy_due(&proxy, 0, args, sizeof(args));
     check(kind == LE_BLE_JOB_POLL, "poll due on subscribe");
     check(strcmp(args, "{}") == 0, "first poll only sets the cursor");
-    check(le_ble_proxy_due(&proxy, 100, args, sizeof(args)) == 0,
+    check(le_ble_proxy_due(&proxy, 50, args, sizeof(args)) == 0,
           "nothing due again inside the poll interval");
-    kind = le_ble_proxy_due(&proxy, 250, args, sizeof(args));
-    check(kind == LE_BLE_JOB_POLL, "poll due every 250 ms");
-    check(proxy.poll_due_ms == 500, "next poll is scheduled");
+    kind = le_ble_proxy_due(&proxy, 100, args, sizeof(args));
+    check(kind == LE_BLE_JOB_POLL, "poll due every 100 ms");
+    check(proxy.poll_due_ms == 200, "next poll is scheduled");
 
     /* A batch with two records: a random address with no payload, and a
      * public address with a three-byte payload and RSSI -60. Hex layout:

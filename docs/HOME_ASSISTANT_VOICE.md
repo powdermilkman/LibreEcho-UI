@@ -173,17 +173,52 @@ keep the `esphome_server_wake` key.
 
 ## Bluetooth proxy (experimental, off by default)
 
-The satellite can offer Home Assistant a Bluetooth proxy that forwards raw LE
-advertisements from `btd`. This is experimental: on current hardware no LE
-advertisements have been observed reaching the device, so it is not advertised
-unless the owner opts in with `"esphome_bluetooth_proxy": true` in
-`web-config.json` (no web control yet). The option is read when the daemon
-starts or on SIGHUP, and web saves keep the key.
+The satellite can offer Home Assistant a passive Bluetooth proxy that forwards
+raw LE advertisements from `btd`. It is not advertised unless the owner opts in
+with `"esphome_bluetooth_proxy": true` in `web-config.json`. The option is read
+when the daemon starts or on SIGHUP, and web saves keep the key.
 
 While it is off (the default) the device info reports
 `bluetooth_proxy_feature_flags = 0`, Home Assistant creates no Bluetooth
 scanner for the device, a Bluetooth subscribe request is ignored, and
 `esphomed` never asks `btd` to scan.
+
+When it is on, the device reports feature flags 33 (passive scan and raw
+advertisements) and, once `btd` has published it, the controller address as
+`bluetooth_mac_address`, so each Echo appears in Home Assistant as its own
+Bluetooth scanner. While Home Assistant is subscribed:
+
+- `btd` runs a **continuous passive scan** on the kernel's mesh receiver
+  (`MGMT_OP_SET_MESH_RECEIVER`, behind the kernel's mesh experimental
+  feature): 30 ms of listening every 320 ms, the ESPHome default, with the
+  controller's duplicate filter off, so every advertisement from every device
+  is reported. A kernel without that feature falls back to LE discovery,
+  which is active, filters duplicates and runs in 10 s bursts.
+- LE host support is switched on for the scan and off again when the last
+  subscriber leaves. A web Bluetooth scan can run at the same time; the kernel
+  pauses the passive scan for it.
+- Advertisements of up to 62 bytes (advertisement plus scan response) are
+  relayed. `esphomed` drains up to 32 of them from a 128-entry ring every
+  100 ms.
+
+### Room presence with Bermuda
+
+[Bermuda](https://github.com/agittins/bermuda) estimates which room a phone,
+watch or tag is in from the signal strength each Bluetooth scanner reports.
+It works with this proxy as with any ESPHome proxy:
+
+1. Turn the proxy on on each Echo that should act as a room sensor, and set
+   that Echo's area in Home Assistant (or its **Room** in LibreEcho, which is
+   sent as the suggested area).
+2. Install Bermuda (HACS) and add its integration. Every Echo shows up as a
+   scanner; pick the devices to track in Bermuda's options.
+3. Phones with randomised addresses need Bermuda's private BLE device support
+   (an IRK) or the Home Assistant companion app's BLE transmitter.
+
+Signal strength is noisy indoors. Place Echos away from large metal objects,
+and expect the room to settle a few seconds after someone moves. Continuous
+passive scanning matters here: with discovery bursts Home Assistant saw each
+device about once every 10 s, which is too sparse for Bermuda.
 
 ## Protocol contract
 

@@ -98,26 +98,26 @@ int main(void)
                  "{\"last\":2,\"gap\":0,\"dropped\":1,\"records\":\"\"}") == 0,
           "caught-up cursor returns an empty batch");
 
-    /* Wrap the ring: 40 stored records, 32 retained, 16 per batch. */
+    /* Wrap the ring: 140 stored records, 128 retained, 32 per batch. */
     bt_adv_ring_init(&ring);
-    for (i = 0; i < 40; i++)
+    for (i = 0; i < 140; i++)
         check(bt_adv_push(&ring, addr_public, 1, -70, eir_a, sizeof(eir_a)) == 1,
               "record stored while filling");
     query(&ring, 0, out, sizeof(out));
-    check(strstr(out, "{\"last\":24,\"gap\":1,") == out,
-          "overwritten records reported as a gap; batch capped at 16");
+    check(strstr(out, "{\"last\":44,\"gap\":1,") == out,
+          "overwritten records reported as a gap; batch capped at 32");
     check(strstr(out, "\"records\":\"") != NULL, "batch carries records");
-    query(&ring, 30, out, sizeof(out));
-    check(strstr(out, "{\"last\":40,\"gap\":0,") == out,
+    query(&ring, 130, out, sizeof(out));
+    check(strstr(out, "{\"last\":140,\"gap\":0,") == out,
           "cursor inside the ring replays without a gap");
 
     /* A cursor from a previous daemon life is ahead of this ring. */
     query(&ring, 1000, out, sizeof(out));
-    check(strstr(out, "{\"last\":40,\"gap\":1,") == out,
+    check(strstr(out, "{\"last\":140,\"gap\":1,") == out,
           "future cursor reports a gap and resyncs");
 
     /* Small output buffer fails closed instead of truncating JSON. */
-    check(bt_adv_query(&ring, 30, out, 40) == -1,
+    check(bt_adv_query(&ring, 130, out, 40) == -1,
           "undersized output buffer rejected");
 
     /* Active scanning merges the scan response into the advertisement:
