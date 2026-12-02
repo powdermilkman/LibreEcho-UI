@@ -87,6 +87,8 @@ struct waked_ipc {
   int audio_subscribers[MAX_AUDIO_SUBSCRIBERS];
   unsigned int detected_count;
   unsigned int knock_count;
+  unsigned int knock_held_frames;
+  int knock_held;
   unsigned int smoke_alarm_count;
   /* The stop word is armed while any owner holds it: esphomed while a reply
    * or announcement plays, timerd while a timer rings. Each hold lapses on
@@ -748,7 +750,7 @@ static void handle_control_client(struct waked_ipc *ipc,
              "\"capture_active\":%s,\"capture_age_ms\":%d,"
              "\"inference_active\":%s,\"inference_age_ms\":%d,"
              "\"dropped_blocks\":%llu,\"max_inference_us\":%u,"
-             "\"knock_enabled\":%s,\"knock_count\":%u,"
+             "\"knock_enabled\":%s,\"knock_count\":%u,\"knock_held_frames\":%u,"
              "\"smoke_alarm_enabled\":%s,\"smoke_alarm_count\":%u,"
              "\"nearest_answers\":%s,"
              "\"stop_word\":\"%s\",\"stop_armed\":%s,\"stop_count\":%u,"
@@ -772,7 +774,8 @@ static void handle_control_client(struct waked_ipc *ipc,
                  : "false",
              inference_age_ms, (unsigned long long)dropped_blocks,
              max_inference_us, ipc->knock.enabled ? "true" : "false",
-             ipc->knock_count, ipc->smoke_alarm.enabled ? "true" : "false",
+             ipc->knock_count, ipc->knock_held_frames,
+             ipc->smoke_alarm.enabled ? "true" : "false",
              ipc->smoke_alarm_count, arbitration,
              stop_loaded ? "available" : "missing",
              ipc->stop_armed ? "true" : "false", ipc->stop_count,
@@ -1003,11 +1006,28 @@ process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
       LE_VOICE_AEC_FRAME_SAMPLES,
       (playback_active ? LE_VOICE_STREAM_FLAG_PLAYBACK : 0U) |
           (vad_result.active ? LE_VOICE_STREAM_FLAG_VOICE : 0U));
+  /*
+   * The device's own playback (a bass line, a drum hit, a chime) reaches the
+   * microphones through the same body a knuckle does, and the echo canceller
+   * does not remove it reliably at those frequencies. Knocks are therefore not
+   * screened while the speaker plays, as the wake path already marks those
+   * frames with LE_VOICE_STREAM_FLAG_PLAYBACK. A sequence half counted when
+   * playback starts is dropped, so a beat plus a real knock is never a double.
+   * The smoke alarm pattern keeps running: an alarm during music matters.
+   */
   if (ipc->knock.enabled) {
     struct le_knock_event knock;
 
-    if (le_knock_detector_process(&ipc->knock, clean, &knock))
-      publish_knock_event(ipc, &knock);
+    if (playback_active) {
+      if (!ipc->knock_held)
+        le_knock_detector_set_enabled(&ipc->knock, 1);
+      ipc->knock_held = 1;
+      ++ipc->knock_held_frames;
+    } else {
+      ipc->knock_held = 0;
+      if (le_knock_detector_process(&ipc->knock, clean, &knock))
+        publish_knock_event(ipc, &knock);
+    }
   }
   if (ipc->smoke_alarm.enabled) {
     struct le_smoke_alarm_event alarm;

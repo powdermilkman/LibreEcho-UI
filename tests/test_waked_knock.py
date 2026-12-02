@@ -8,6 +8,8 @@ sees on the wake subscriber stream:
 - off by default: no knock_detected event;
 - set_knock enabled: two knocks 300 ms apart are one knock_detected with
   knocks=2, and a lone knock is never reported;
+- knocks while the device plays (the AEC reference stream is active) are not
+  screened, and status counts the held frames;
 - set_knock takes integer tuning fields, echoes the result, and refuses
   malformed, duplicated or out-of-range values without changing anything.
 
@@ -96,6 +98,48 @@ class KnockWire(wire.WakedWire):
         subscriber.close()
         self.assertEqual([e['knocks'] for e in events], [2], events)
         self.assertEqual(self.command('status')['data']['knock_count'], 1)
+
+    def test_knocks_during_playback_are_ignored(self):
+        # The same double knock, but audiod is streaming playback reference
+        # (silence, marked active) the whole time.
+        import struct
+        import threading
+        import time
+        self.start(knock_signal([2.0, 2.3], 3.5, seed=14))
+        ref_path = os.path.join(self.dir, 'ref.sock')
+        stop = threading.Event()
+
+        def feed():
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+            sequence = 0
+            frames = 960
+            while not stop.is_set():
+                header = struct.pack('<IHHIIHHIQQ', 0x5241454c, 1, 40, sequence,
+                                     48000, 1, frames, 1, sequence * frames,
+                                     time.monotonic_ns())
+                try:
+                    s.sendto(header + b'\0' * (frames * 2), ref_path)
+                except OSError:
+                    pass
+                sequence += 1
+                time.sleep(0.02)
+            s.close()
+
+        feeder = threading.Thread(target=feed, daemon=True)
+        feeder.start()
+        try:
+            subscriber = self.subscribe()
+            self.assertTrue(self.command('set_knock', {'enabled': True})['ok'])
+            events = knock_events(subscriber, 3.5)
+            status = self.command('status')['data']
+        finally:
+            stop.set()
+            feeder.join(2)
+        subscriber.close()
+        self.assertEqual(events, [])
+        self.assertTrue(status['aec_active'], status)
+        self.assertGreater(status['knock_held_frames'], 100, status)
+        self.assertEqual(status['knock_count'], 0)
 
     def test_tuning_is_applied_and_validated(self):
         self.start(knock_signal([], 1.0, seed=13))

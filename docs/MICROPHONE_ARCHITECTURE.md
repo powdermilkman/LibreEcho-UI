@@ -187,14 +187,18 @@ in the 100-500 Hz bands over the 1.5-6 kHz bands, in tenths, default 40),
 malformed or out-of-range value changes nothing. Tuning lasts until waked
 restarts. The reply echoes the values in effect.
 
-`status` reports `knock_enabled` and `knock_count`. Knocks are counted in a
+`status` reports `knock_enabled`, `knock_count` and `knock_held_frames`. Knocks are counted in a
 sequence; once no knock follows within `gap_max_ms`, a sequence of two or more
 is reported on the wake subscriber stream as `knock_detected` with
 `{"detection_sample":N,"knocks":2}` (or `3` for three or more). A single knock
 is never reported: a dropped object, a door or a footstep is one thump. A clap
 is broadband, so it fails the low-band test; speech and music are sustained, so
 they fail the decay test, and a sound that stays loud raises the noise floor to
-its own level. A knock never starts a voice turn. The defaults are
+its own level. While the device itself plays (the echo canceller's reference
+stream is active), knocks are not screened at all and a half-counted sequence
+is dropped, because a bass note or a chime reaches the microphones through the
+same body a knuckle does; `status` counts those frames as `knock_held_frames`.
+A knock never starts a voice turn. The defaults are
 bench guesses from synthetic signals and need a real device.
 
 ## Smoke alarm detection (experimental, off by default)
