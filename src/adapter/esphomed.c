@@ -283,8 +283,9 @@ static const char *media_transport(unsigned command){if(!S.sendspin_connected)re
  return S.radio_state==2?NULL:S.sendspin_playing?"toggle":S.radio_state==3?NULL:"toggle";}
 /* MediaPlayerState for Home Assistant: 1 idle, 2 playing, 3 paused. The satellite's own reply or announcement
  * and the radio it controls come first. Otherwise the audio engine's media bus decides, so music from
- * Sendspin (Music Assistant), AirPlay, Bluetooth or any other sender shows as playing. Those senders are
- * controlled from where they were started: the pause, play and stop commands still reach only the radio. */
+ * Sendspin (Music Assistant), Bluetooth or any other sender shows as playing. This is the one "is media
+ * playing" answer; the Sendspin status poll (sendspin_playing) only decides where pause, play and stop go
+ * (media_transport). Bluetooth is controlled from the phone. */
 static unsigned media_state(void){return S.playing?2U:S.radio_state!=1?(unsigned)S.radio_state:S.media_active?2U:1U;}
 /* The audio engine's runtime status: top-level "media" is true while its media bus carries audio.
  * A missing, oversized or malformed file reads as idle. */
