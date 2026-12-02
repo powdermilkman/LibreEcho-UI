@@ -67,6 +67,17 @@ the first interface in `/proc/net/wireless`; it is read every 10 s and sent on
 a change of 2 dB or more, or after a minute for smaller drift. It is listed
 only while a wireless interface is up when Home Assistant lists entities.
 
+A **Firmware** update entity shows the installed LibreEcho version and, once a
+check has found one, the newer signed release on
+[powdermilkman/LibreEcho releases](https://github.com/powdermilkman/LibreEcho/releases).
+Home Assistant's check button runs `libreecho-update-fetch check` and Install
+runs `libreecho-update-fetch install`, the same signed A/B updater the control
+centre's System page uses, so the signature, checksum and rollback rules are
+unchanged. Install does nothing unless the last check reported an update. While
+it installs, the entity shows progress; when it finishes it reads "Restart the
+device to finish the update" (it does not restart on its own). The entity is
+listed only on builds that ship the updater, and the records are read every 2 s.
+
 The last turn is offered as text sensors. **Last wake word** (the wake model
 waked reports, on by default) updates when a wake word is heard. **Last
 transcript** and **Last reply** carry speech text, so they are listed only when
