@@ -2699,6 +2699,7 @@ previous in-memory preferences remain active.
   "short_press": "Start listening",
   "long_press": "Open pairing mode",
   "tones": true,
+  "knock_commands": false,
   "action": "sound",
   "action_long": "same",
   "action_sounds": "action-1,action-2,action-3",
@@ -2722,6 +2723,7 @@ previous in-memory preferences remain active.
     "action_capable": false,
     "stale": true,
     "tones": true,
+    "knock_commands": false,
     "action": "sound",
     "action_long": "same",
     "action_sounds": "action-1,action-2,action-3",
@@ -2732,6 +2734,14 @@ previous in-memory preferences remain active.
   "error": null
 }
 ```
+
+`knock_commands` (off by default) turns on knock commands: buttond turns on
+waked's knock detector and acts on two knocks on the table or the top of the
+device. Two knocks silence a ringing timer or alarm, else end the reply that is
+playing, else play/pause like the Action button; with nothing to do they are
+silent. Two or three knocks are also sent to Home Assistant as the satellite's
+**Knock** event entity (`double_knock`, `triple_knock`), listed only while the
+setting is on. It is saved as `knock_commands` in the web configuration.
 
 Configuration export/import includes `button_action_sounds` and
 `button_action_long` alongside the other button settings. Imports from older

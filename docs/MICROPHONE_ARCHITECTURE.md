@@ -186,6 +186,41 @@ without a second clap. Existing subscribers select on `wake_detected`, so a
 clap does not start a voice turn. The setting is not persisted, not exposed in
 the HTTP API and not forwarded to Home Assistant yet.
 
+## Knock detection (off by default)
+
+`libreecho-waked` can screen its cleaned mono frames for knocks: a knuckle on
+the table the device stands on, or a tap on its top. Both reach the microphones
+mostly through the body of the device, so a knock is a sudden, impulsive,
+short thump whose energy sits mostly under ~600 Hz. The detector
+(`src/adapter/knock_detector.c`) is off at start-up; buttond switches it on
+when the owner turns on knock commands (`knock_commands`, see the Buttons
+section of the API):
+
+```text
+{"v":1,"id":1,"cmd":"set_knock","args":{"enabled":true}}
+```
+
+The same command takes optional integer tuning fields, for setting the
+thresholds on a real device without a rebuild: `onset_ratio` (frame energy over
+the noise floor, default 12), `min_energy` (mean square, default 10000),
+`crest_tenths` (peak over RMS in tenths, default 20), `low_ratio_tenths` (power
+in the 100-500 Hz bands over the 1.5-6 kHz bands, in tenths, default 40),
+`decay_percent` (the energy must fall to this share of its peak, default 25),
+`watch_frames` (within this many 10 ms frames, default 6), and `gap_min_ms` /
+`gap_max_ms` (spacing between knocks, default 120 / 600). A request with any
+malformed or out-of-range value changes nothing. Tuning lasts until waked
+restarts. The reply echoes the values in effect.
+
+`status` reports `knock_enabled` and `knock_count`. Knocks are counted in a
+sequence; once no knock follows within `gap_max_ms`, a sequence of two or more
+is reported on the wake subscriber stream as `knock_detected` with
+`{"detection_sample":N,"knocks":2}` (or `3` for three or more). A single knock
+is never reported: a dropped object, a door or a footstep is one thump. A clap
+is broadband, so it fails the low-band test; speech and music are sustained, so
+they fail the decay test, and a sound that stays loud raises the noise floor to
+its own level. Like claps, a knock never starts a voice turn. The defaults are
+bench guesses from synthetic signals and need a real device.
+
 ## Smoke alarm detection (experimental, off by default)
 
 `libreecho-waked` can also screen its cleaned mono frames for the T3 temporal

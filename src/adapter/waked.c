@@ -3,6 +3,7 @@
 #include "../json.h"
 #include "adapter.h"
 #include "clap_detector.h"
+#include "knock_detector.h"
 #include "smoke_alarm_detector.h"
 #include "voice_aec.h"
 #include "voice_aec_guard.h"
@@ -44,7 +45,8 @@
 #define MIC_BUFFER_BYTES (LE_VOICE_AEC_FRAME_SAMPLES * 2U * 8U)
 #define PREROLL_SAMPLES (LE_VOICE_AEC_RATE * 3U)
 #define REFERENCE_TIMEOUT_NS 250000000ULL
-#define MAX_WAKE_SUBSCRIBERS 4U
+/* esphomed, buttond (knocks) and spares for later listeners. */
+#define MAX_WAKE_SUBSCRIBERS 6U
 /* esphomed, the control centre's live audio and soundd (sound events). */
 #define MAX_AUDIO_SUBSCRIBERS 3U
 /* Nearest-device answering (#408): the owner's switch is in the web config,
@@ -86,6 +88,7 @@ struct waked_ipc {
   int audio_subscribers[MAX_AUDIO_SUBSCRIBERS];
   unsigned int detected_count;
   unsigned int clap_count;
+  unsigned int knock_count;
   unsigned int smoke_alarm_count;
   /* The stop word is armed while any owner holds it: esphomed while a reply
    * or announcement plays, timerd while a timer rings. Each hold lapses on
@@ -102,6 +105,7 @@ struct waked_ipc {
   char wake_model[LE_WAKE_MODEL_NAME_MAX];
   struct le_wake_led led;
   struct le_clap_detector clap;
+  struct le_knock_detector knock;
   struct le_smoke_alarm_detector smoke_alarm;
   struct le_wake_arbiter arbiter;
   /* A detection waiting for the other devices' claims. */
@@ -294,6 +298,96 @@ static void publish_clap_event(struct waked_ipc *ipc,
   if (length < 0)
     return;
   send_to_wake_subscribers(ipc, message, length);
+}
+
+/*
+ * Knock sequences (two or more knocks on the table or the top of the device)
+ * go out on the same subscriber stream as claps, as knock_detected. Like a
+ * clap, a knock never starts a voice turn; buttond acts on it.
+ */
+static void publish_knock_event(struct waked_ipc *ipc,
+                                const struct le_knock_event *event) {
+  char data[128];
+  char message[LE_ADAPTER_MSG_MAX];
+  int length;
+
+  ++ipc->knock_count;
+  if (snprintf(data, sizeof(data), "{\"detection_sample\":%llu,\"knocks\":%u}",
+               (unsigned long long)event->detection_sample,
+               event->knocks) >= (int)sizeof(data))
+    return;
+  length =
+      le_adapter_format_event(message, sizeof(message), "knock_detected", data);
+  if (length < 0)
+    return;
+  send_to_wake_subscribers(ipc, message, length);
+}
+
+/*
+ * set_knock: "enabled" is required. The optional integer tuning fields
+ * replace the matching thresholds (see knock_detector.h); ratios are given in
+ * tenths and the decay as a percentage so the wire stays integer-only. The
+ * whole request is refused when any value is malformed or out of range.
+ */
+static int knock_request(struct le_knock_detector *knock, const char *args,
+                         char *reply, size_t reply_size) {
+  static const char *const names[] = {
+      "enabled",      "onset_ratio",      "min_energy",
+      "crest_tenths", "low_ratio_tenths", "decay_percent",
+      "watch_frames", "gap_min_ms",       "gap_max_ms"};
+  struct le_knock_tuning tuning = knock->tuning;
+  size_t length = args ? strnlen(args, LE_ADAPTER_MSG_MAX) : 0;
+  unsigned int value[8];
+  int present[8];
+  int enabled = 0;
+  size_t i;
+
+  if (!args || length == LE_ADAPTER_MSG_MAX || !json_valid_object(args, length))
+    return -1;
+  for (i = 0; i < sizeof(names) / sizeof(names[0]); ++i)
+    if (json_duplicate_key(args, length, names[i]))
+      return -1;
+  if (json_get_top_level_bool(args, length, "enabled", &enabled) != 1)
+    return -1;
+  for (i = 0; i < 8; ++i) {
+    present[i] = json_get_uint(args, names[i + 1], &value[i]);
+    if (present[i] < 0)
+      return -1;
+  }
+  if (present[0] > 0)
+    tuning.onset_ratio = (float)value[0];
+  if (present[1] > 0)
+    tuning.min_energy = (float)value[1];
+  if (present[2] > 0)
+    tuning.crest_min = (float)value[2] / 10.0f;
+  if (present[3] > 0)
+    tuning.low_ratio_min = (float)value[3] / 10.0f;
+  if (present[4] > 0)
+    tuning.decay_ratio = (float)value[4] / 100.0f;
+  if (present[5] > 0)
+    tuning.watch_frames = value[5];
+  if (present[6] > 0)
+    tuning.gap_min_ms = value[6];
+  if (present[7] > 0)
+    tuning.gap_max_ms = value[7];
+  if (le_knock_detector_set_tuning(knock, &tuning) < 0)
+    return -1;
+  le_knock_detector_set_enabled(knock, enabled);
+  if (snprintf(reply, reply_size,
+               "{\"enabled\":%s,\"onset_ratio\":%u,\"min_energy\":%u,"
+               "\"crest_tenths\":%u,\"low_ratio_tenths\":%u,"
+               "\"decay_percent\":%u,\"watch_frames\":%u,"
+               "\"gap_min_ms\":%u,\"gap_max_ms\":%u}",
+               enabled ? "true" : "false",
+               (unsigned int)(tuning.onset_ratio + 0.5f),
+               (unsigned int)(tuning.min_energy + 0.5f),
+               (unsigned int)(tuning.crest_min * 10.0f + 0.5f),
+               (unsigned int)(tuning.low_ratio_min * 10.0f + 0.5f),
+               (unsigned int)(tuning.decay_ratio * 100.0f + 0.5f),
+               tuning.watch_frames, tuning.gap_min_ms,
+               tuning.gap_max_ms) >= (int)reply_size)
+    return -1;
+  return 0;
 }
 
 /*
@@ -678,6 +772,7 @@ static void handle_control_client(struct waked_ipc *ipc,
              "\"inference_active\":%s,\"inference_age_ms\":%d,"
              "\"dropped_blocks\":%llu,\"max_inference_us\":%u,"
              "\"clap_enabled\":%s,\"clap_count\":%u,"
+             "\"knock_enabled\":%s,\"knock_count\":%u,"
              "\"smoke_alarm_enabled\":%s,\"smoke_alarm_count\":%u,"
              "\"nearest_answers\":%s,"
              "\"stop_word\":\"%s\",\"stop_armed\":%s,\"stop_count\":%u,"
@@ -701,7 +796,8 @@ static void handle_control_client(struct waked_ipc *ipc,
                  : "false",
              inference_age_ms, (unsigned long long)dropped_blocks,
              max_inference_us, ipc->clap.enabled ? "true" : "false",
-             ipc->clap_count, ipc->smoke_alarm.enabled ? "true" : "false",
+             ipc->clap_count, ipc->knock.enabled ? "true" : "false",
+             ipc->knock_count, ipc->smoke_alarm.enabled ? "true" : "false",
              ipc->smoke_alarm_count, arbitration,
              stop_loaded ? "available" : "missing",
              ipc->stop_armed ? "true" : "false", ipc->stop_count,
@@ -820,6 +916,15 @@ static void handle_control_client(struct waked_ipc *ipc,
       (void)respond(client_fd, id, 1,
                     enabled ? "{\"enabled\":true}" : "{\"enabled\":false}");
     }
+  } else if (!strcmp(command, "set_knock")) {
+    char reply[320];
+
+    if (knock_request(&ipc->knock, args, reply, sizeof(reply)) < 0)
+      (void)respond(client_fd, id, 0,
+                    "enabled must be a single top-level boolean and "
+                    "tuning values must be in range");
+    else
+      (void)respond(client_fd, id, 1, reply);
   } else if (!strcmp(command, "set_smoke_alarm")) {
     size_t length = args ? strnlen(args, LE_ADAPTER_MSG_MAX) : 0;
     int enabled = 0;
@@ -944,6 +1049,12 @@ process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
     if (le_clap_detector_process(&ipc->clap, clean, &clap))
       publish_clap_event(ipc, &clap);
   }
+  if (ipc->knock.enabled) {
+    struct le_knock_event knock;
+
+    if (le_knock_detector_process(&ipc->knock, clean, &knock))
+      publish_knock_event(ipc, &knock);
+  }
   if (ipc->smoke_alarm.enabled) {
     struct le_smoke_alarm_event alarm;
 
@@ -1014,6 +1125,7 @@ static int run_waked(const struct waked_config *config) {
   metrics.vad_floor_rms = config->vad_floor_rms;
   memset(&ipc, 0, sizeof(ipc));
   le_clap_detector_init(&ipc.clap);
+  le_knock_detector_init(&ipc.knock);
   le_smoke_alarm_detector_init(&ipc.smoke_alarm);
   ipc.listen_fd = -1;
   ipc.event_pipe[0] = -1;

@@ -418,6 +418,14 @@ $(BUILD)/test-buttond-actions: tests/test_buttond_actions.c \
 		-Isrc -Isrc/adapter $< src/adapter/buttond_timing.c src/adapter/buttond_gesture.c \
 		src/adapter/adapter_client.c src/json.c src/log.c -o $@
 
+$(BUILD)/test-buttond-knock: tests/test_buttond_knock.c \
+	tests/buttond_fixture.h src/adapter/buttond.c src/adapter/buttond_timing.c src/adapter/buttond_gesture.c \
+	src/adapter/adapter_client.c src/json.c src/log.c
+	@mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror \
+		-Isrc -Isrc/adapter $< src/adapter/buttond_timing.c src/adapter/buttond_gesture.c \
+		src/adapter/adapter_client.c src/json.c src/log.c -o $@
+
 $(BUILD)/test-action-sample: tests/test_action_sample.c \
 	src/adapter/audiod.c src/adapter/adapter_client.c \
 	src/adapter/adapter_server.c src/log.c
@@ -996,6 +1004,8 @@ $(BUILD)/test-clap-detector: tests/test_clap_detector.c src/adapter/clap_detecto
 
 $(BUILD)/test-sound-activity: tests/test_sound_activity.c src/adapter/sound_activity.c src/adapter/sound_activity.h
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/sound_activity.c -lm -o $@
+$(BUILD)/test-knock-detector: tests/test_knock_detector.c src/adapter/knock_detector.c src/adapter/knock_detector.h
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/knock_detector.c -lm -o $@
 
 $(BUILD)/test-smoke-alarm-detector: tests/test_smoke_alarm_detector.c src/adapter/smoke_alarm_detector.c src/adapter/smoke_alarm_detector.h
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/smoke_alarm_detector.c -lm -o $@
@@ -1052,7 +1062,7 @@ $(BUILD)/test-home-assistant-discovery: tests/test_home_assistant_discovery_life
 
 $(BUILD)/libreecho-waked: src/adapter/waked.c src/adapter/voice_aec.c \
 		src/adapter/voice_aec_guard.c src/adapter/voice_reference.c src/adapter/voice_dsp.c \
-		src/adapter/voice_stream.c src/adapter/clap_detector.c src/adapter/wake_arbiter.c \
+		src/adapter/voice_stream.c src/adapter/clap_detector.c src/adapter/knock_detector.c src/adapter/wake_arbiter.c \
 		src/adapter/smoke_alarm_detector.c \
 		src/adapter/wake_led.c src/adapter/adapter_client.c \
 		src/adapter/adapter_server.c src/log.c src/json.c src/wake_model.c src/peer_auth.c src/adapter/voice_clip_store.c
@@ -1062,7 +1072,7 @@ $(BUILD)/libreecho-waked: src/adapter/waked.c src/adapter/voice_aec.c \
 
 $(BUILD)/libreecho-waked-arm32: src/adapter/waked.c src/adapter/voice_aec.c \
 		src/adapter/voice_aec_guard.c src/adapter/voice_reference.c src/adapter/voice_dsp.c \
-		src/adapter/voice_stream.c src/adapter/clap_detector.c src/adapter/wake_arbiter.c \
+		src/adapter/voice_stream.c src/adapter/clap_detector.c src/adapter/knock_detector.c src/adapter/wake_arbiter.c \
 		src/adapter/smoke_alarm_detector.c \
 		src/adapter/wake_led.c src/adapter/adapter_client.c src/adapter/adapter_server.c src/log.c src/json.c src/wake_model.c src/peer_auth.c src/adapter/voice_clip_store.c
 	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O3 \
@@ -1122,7 +1132,7 @@ $(BUILD)/wake_engine_mww.arm.o: src/adapter/wake_engine.h
 $(BUILD)/waked.mww.arm.o: src/adapter/adapter.h \
 	src/adapter/voice_aec.h src/adapter/voice_aec_guard.h src/adapter/voice_dsp.h \
 	src/adapter/voice_reference.h src/adapter/voice_stream.h \
-	src/adapter/clap_detector.h src/adapter/wake_arbiter.h \
+	src/adapter/clap_detector.h src/adapter/knock_detector.h src/adapter/wake_arbiter.h \
 	src/adapter/smoke_alarm_detector.h \
 	src/adapter/wake_led.h \
 	src/adapter/wake_worker.h src/json.h
@@ -1131,6 +1141,7 @@ $(BUILD)/voice_aec.mww.arm.o: src/adapter/voice_aec.h
 $(BUILD)/voice_aec_guard.mww.arm.o: src/adapter/voice_aec_guard.h \
 	src/adapter/voice_aec.h src/adapter/voice_reference.h
 $(BUILD)/clap_detector.mww.arm.o: src/adapter/clap_detector.h
+$(BUILD)/knock_detector.mww.arm.o: src/adapter/knock_detector.h
 $(BUILD)/smoke_alarm_detector.mww.arm.o: src/adapter/smoke_alarm_detector.h
 $(BUILD)/voice_reference.mww.arm.o: src/adapter/voice_reference.h
 $(BUILD)/voice_dsp.mww.arm.o: src/adapter/voice_dsp.h
@@ -1187,6 +1198,7 @@ $(BUILD)/peer_auth.mww.arm.o: src/peer_auth.c src/peer_auth.h src/le_sha256.h
 # that Platform's feat/micro-wake-word builds.
 WAKE_DAEMON_MWW_ARM_OBJECTS = $(BUILD)/waked.mww.arm.o \
 	$(BUILD)/clap_detector.mww.arm.o \
+	$(BUILD)/knock_detector.mww.arm.o \
 	$(BUILD)/smoke_alarm_detector.mww.arm.o \
 	$(BUILD)/voice_aec.mww.arm.o \
 	$(BUILD)/voice_aec_guard.mww.arm.o \
@@ -1308,7 +1320,7 @@ clean:
 		$(BUILD)/test-voice-ns \
 		$(BUILD)/test-network-health $(BUILD)/test-gateway-probe \
 		$(BUILD)/test-button-settings $(BUILD)/test-buttond-privacy \
-		$(BUILD)/test-buttond-events $(BUILD)/test-buttond-actions \
+		$(BUILD)/test-buttond-events $(BUILD)/test-buttond-actions $(BUILD)/test-buttond-knock \
 		$(BUILD)/test-buttond-timing \
 		$(BUILD)/test-action-sample \
 		$(BUILD)/test-dnd-audio \
@@ -1323,7 +1335,7 @@ clean:
 		$(BUILD)/test-radiod-mp3-frames \
 		$(BUILD)/test-http-worker-registry $(BUILD)/test-http-client-state \
 		$(BUILD)/test-wake-decode \
-		$(BUILD)/test-wake-led $(BUILD)/test-clap-detector $(BUILD)/test-sound-activity $(BUILD)/test-smoke-alarm-detector $(BUILD)/test-timezone \
+		$(BUILD)/test-wake-led $(BUILD)/test-clap-detector $(BUILD)/test-knock-detector $(BUILD)/test-sound-activity $(BUILD)/test-smoke-alarm-detector $(BUILD)/test-timezone \
 		$(BUILD)/test-voice-stream \
 		$(BUILD)/test-esphome-radio-controls \
 		$(BUILD)/test-esphome-remote-timer \

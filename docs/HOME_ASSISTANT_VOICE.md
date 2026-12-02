@@ -212,6 +212,13 @@ window, so it can arrive a fraction of a second after the press. The buttons
 keep working locally as before; the events only report what the buttons did.
 An entity only sees presses from a button the board has.
 
+With knock commands on (`knock_commands`, off by default, in the Buttons
+settings), a **Knock** event entity is listed too. Its types are `double_knock`
+and `triple_knock` (three or more knocks). Two knocks also act on the device:
+a ringing timer or alarm stops, else a reply that is playing ends, else music
+pauses or resumes like the Action button's Play / pause. Three knocks only reach
+Home Assistant, for your own automations.
+
 Device activity is offered the same way, as three more event entities. None of
 them carries transcript text, TTS or media URLs, or timer names; each event is
 only its type:

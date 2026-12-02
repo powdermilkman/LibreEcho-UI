@@ -127,6 +127,9 @@
 #define ACTIVITY_VOICE_KEY 20U
 #define ACTIVITY_PLAYBACK_KEY 21U
 #define ACTIVITY_TIMER_KEY 22U
+/* Knock commands: buttond reports knock sequences on the button socket as "knock <type>"; listed only while the
+ * owner has knock_commands on. */
+#define KNOCK_KEY 24U
 /* LED ring as a light (#395): Home Assistant's state is ledd's owner-scoped overlay. */
 #define LED_RING_KEY 30U
 #define LED_OWNER "esphome-light"
@@ -240,6 +243,7 @@ struct state {
  char last_wake[TEXT_VALUE_MAX],last_transcript[TEXT_VALUE_MAX],last_reply[TEXT_VALUE_MAX];int speech_text,history_known;long long history_generation;
  /* Room level sensor (#399), opt-in through esphome_room_level_sensor; the LEQ window and what was last published. */
  struct le_dnd dnd_sent;int dnd_active_sent,dnd_sent_known;
+ int knock_commands;
  int ble_proxy,room_level_sensor,level_known,level_sent_ok;float level_db,level_sent_db;double level_sum;unsigned level_n;uint64_t level_at,level_sent_at;
  /* Sound activity, opt-in through esphome_sound_activity_sensor; act_sent is the last published state (-2 none). */
  int sound_activity_sensor,act_sent;struct le_sound_activity act;
@@ -576,9 +580,11 @@ static const struct {unsigned key;const char *id,*label;const char *const *types
  {ACTIVITY_TIMER_KEY,"timer","Timer",timer_events,NELEM(timer_events)}};
 /* Datagrams are "<button> <gesture>" exactly; anything else is dropped unseen. */
 static const char *const sound_events[]={"smoke_alarm","doorbell","dog_bark","baby_crying","glass_breaking","siren"};
+static const char *const knock_events[]={"double_knock","triple_knock"};
 static void button_tick(void){char msg[BUTTON_MSG_MAX+1];
  for(unsigned n=0;n<BUTTON_BATCH;n++){ssize_t got=recv(S.button_fd,msg,sizeof msg-1,MSG_DONTWAIT);if(got<0)break;msg[got]=0;char *sp=strchr(msg,' ');if(!sp)continue;*sp++=0;
   if(!strcmp(msg,"sound")){if(S.sound_events)for(unsigned k=0;k<NELEM(sound_events);k++)if(!strcmp(sp,sound_events[k]))event_send(SOUND_KEY,sound_events[k]);continue;}
+  if(!strcmp(msg,"knock")){if(S.knock_commands)for(unsigned k=0;k<NELEM(knock_events);k++)if(!strcmp(sp,knock_events[k]))event_send(KNOCK_KEY,knock_events[k]);continue;}
   int button=-1,gesture=-1;for(unsigned i=0;i<BUTTON_COUNT;i++)if(!strcmp(msg,button_ids[i]))button=(int)i;for(unsigned g=0;g<GESTURE_COUNT;g++)if(!strcmp(sp,gesture_ids[g]))gesture=(int)g;
   if(button>=0&&gesture>=0)button_event((unsigned)button,(unsigned)gesture);}
 }
@@ -842,6 +848,8 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  /* Activity entities (#393): one event entity each, event types listed as field 9. */
  for(unsigned i=0;i<NELEM(activity_entities);i++){w.length=0;ep_string(&w,1,activity_entities[i].id);ep_fixed32(&w,2,activity_entities[i].key);ep_string(&w,3,activity_entities[i].label);for(unsigned t=0;t<activity_entities[i].count;t++)ep_string(&w,9,activity_entities[i].types[t]);(void)send_writer(c,EVENT_LIST_TYPE,&w);}
  if(S.sound_events){w.length=0;ep_string(&w,1,"sound");ep_fixed32(&w,2,SOUND_KEY);ep_string(&w,3,"Sound");ep_string(&w,5,"mdi:waveform");for(unsigned k=0;k<NELEM(sound_events);k++)ep_string(&w,9,sound_events[k]);(void)send_writer(c,EVENT_LIST_TYPE,&w);}
+ /* Knock commands: one event entity, only while knock_commands is on. */
+ if(S.knock_commands){w.length=0;ep_string(&w,1,"knock");ep_fixed32(&w,2,KNOCK_KEY);ep_string(&w,3,"Knock");ep_string(&w,5,"mdi:gesture-tap");for(unsigned k=0;k<NELEM(knock_events);k++)ep_string(&w,9,knock_events[k]);(void)send_writer(c,EVENT_LIST_TYPE,&w);}
  /* ListEntitiesLightResponse (#395): the LED ring, RGB (colour mode 35) with brightness, one effect per ledd overlay kind. */
  w.length=0;ep_string(&w,1,"led_ring");ep_fixed32(&w,2,LED_RING_KEY);ep_string(&w,3,"LED ring");ep_uint(&w,12,35);for(unsigned e=0;e<NELEM(led_effects);e++)ep_string(&w,11,led_effects[e]);ep_string(&w,14,"mdi:led-strip-variant");(void)send_writer(c,15,&w);c->led_light=1;
  /* ListEntitiesSensorResponse: lx, illuminance, STATE_CLASS_MEASUREMENT; only when the board has a sensor. */
@@ -1276,6 +1284,7 @@ static int load_configuration(void){char b[16384],key[45],mac[64],name[64],wake[
  /* Bluetooth proxy (#496) is experimental and off unless the owner sets esphome_bluetooth_proxy: no advertised feature flags, no subscription, no btd scan. */
  {int ble=0;(void)json_get_bool(b,"esphome_bluetooth_proxy",&ble);S.ble_proxy=ble>0;if(!S.ble_proxy)for(unsigned i=0;i<(unsigned)(sizeof S.clients/sizeof S.clients[0]);i++)le_ble_proxy_close(&B,(int)i);}
  /* Room level sensor (#399) is off unless the owner sets esphome_room_level_sensor; a reload restarts the window. */
+ {int knock=0;(void)json_get_bool(b,"knock_commands",&knock);S.knock_commands=knock!=0;}
  {int room=0;(void)json_get_bool(b,"esphome_room_level_sensor",&room);S.room_level_sensor=room!=0;S.level_known=S.level_sent_ok=0;S.level_n=0;S.level_sum=0;}
  {int act=0;(void)json_get_bool(b,"esphome_sound_activity_sensor",&act);if((act!=0)!=S.sound_activity_sensor){S.sound_activity_sensor=act!=0;le_sound_activity_reset(&S.act);S.act_sent=-2;}}
  /* Voice heard is off unless esphome_voice_heard_sensor is set; min/hold are clamped, a reload forgets the last one. */

@@ -138,7 +138,7 @@ grep -q '"SAVE_CONFIG\\n"' src/adapter/networkd.c
 sh tests/test_led_pattern_ownership.sh
 make build/libreecho-ledd build/libreecho-buttond
 python3 tests/test_buttond_led_restart.py
-make build/test-action-sample build/test-dnd-audio build/test-cue-rate-limit build/test-earcon build/test-audiod-review build/test-led-night-review build/test-button-settings build/test-buttond-privacy build/test-buttond-events build/test-buttond-actions build/test-buttond-timing build/test-buttond-gesture build/test-watchdog-policy
+make build/test-action-sample build/test-dnd-audio build/test-cue-rate-limit build/test-earcon build/test-audiod-review build/test-led-night-review build/test-button-settings build/test-buttond-privacy build/test-buttond-events build/test-buttond-actions build/test-buttond-knock build/test-buttond-timing build/test-buttond-gesture build/test-watchdog-policy
 ./build/test-action-sample
 # Owner event sounds (#410): WAV conversion/store and audiod playback.
 make build/test-sound-store build/test-event-sound
@@ -153,6 +153,7 @@ make build/test-sound-store build/test-event-sound
 ./build/test-buttond-privacy
 ./build/test-buttond-events
 ./build/test-buttond-actions
+./build/test-buttond-knock
 ./build/test-buttond-timing
 ./build/test-buttond-gesture
 make build/test-wake-led-profile
@@ -167,6 +168,7 @@ WAKED_REQUIRED=1 python3 tests/test_waked_subscriber_slots.py
 WAKED_REQUIRED=1 python3 tests/test_waked_listen.py
 WAKED_REQUIRED=1 python3 tests/test_waked_stop.py
 WAKED_REQUIRED=1 python3 tests/test_waked_clap.py
+WAKED_REQUIRED=1 python3 tests/test_waked_knock.py
 WAKED_REQUIRED=1 python3 tests/test_waked_smoke_alarm.py
 WAKED_REQUIRED=1 python3 tests/test_waked_nearest_answers.py
 # Sound events (soundd): decision logic, the daemon with its fake classifier.
@@ -200,6 +202,8 @@ make build/test-clap-detector
 ./build/test-clap-detector
 make build/test-sound-activity
 ./build/test-sound-activity
+make build/test-knock-detector
+./build/test-knock-detector
 make build/test-smoke-alarm-detector
 ./build/test-smoke-alarm-detector
 sh tests/test_audio_retention_contract.sh

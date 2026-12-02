@@ -1012,6 +1012,7 @@
          {"required": ["short_press"]},
          {"required": ["long_press"]},
          {"required": ["tones"]},
+         {"required": ["knock_commands"]},
          {"required": ["action"]},
          {"required": ["action_long"]},
          {"required": ["action_sounds"]},
@@ -1029,6 +1030,10 @@
          },
          "tones": {
           "type": "boolean"
+         },
+         "knock_commands": {
+          "type": "boolean",
+          "description": "Two knocks on the table or the top of the device silence a ringing timer, end a reply or play/pause; knocks are also sent to Home Assistant as a Knock event."
          },
          "action": {
           "type": "string",

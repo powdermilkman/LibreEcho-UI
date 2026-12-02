@@ -198,6 +198,18 @@ struct context {
     int mute_capable;
     int action_capable;
     long long next_repeat_ms;
+    /*
+     * Knock commands: with knock_commands set in the web config, buttond
+     * holds a waked event subscription, turns waked's knock detector on and
+     * acts on knock_detected (see knock_event()).
+     */
+    const char *timer_sock;      /* timerd: dismiss_all for a knock */
+    int knock_enabled;           /* from the web config */
+    int knock_fd;                /* waked subscription; -1 when closed */
+    int knock_ready;             /* the subscribe reply has been read */
+    char knock_rx[1024];
+    size_t knock_rx_n;
+    long long knock_retry_ms;
 };
 
 static volatile sig_atomic_t stop_requested;
@@ -532,6 +544,8 @@ static void refresh_tone_setting(struct context *ctx)
         ctx->mute_brightness = (unsigned int)value;
         ctx->indicated_mute = -1; /* Reapply changed brightness at this status tick. */
     }
+    if (json_get_bool(buffer, "knock_commands", &value) > 0)
+        ctx->knock_enabled = value ? 1 : 0;
     (void)json_get_string(buffer, "button_action", ctx->action,
                           sizeof(ctx->action));
     (void)json_get_string(buffer, "button_action_long", ctx->action_long,
@@ -961,6 +975,198 @@ static void run_action(struct context *ctx, const char *action,
     }
     play_sample(ctx, sound);
     action_flourish(ctx);
+}
+
+/* ------------------------------ knock commands ------------------------------ */
+
+#define KNOCK_RETRY_MS 2000
+
+/* Reports a knock to esphomed's button event socket as "knock <type>". */
+static void publish_knock(struct context *ctx, unsigned int knocks)
+{
+    char message[32];
+    struct sockaddr_un address;
+    size_t path_len;
+    int n;
+    int fd;
+
+    if (!ctx->event_sock || !ctx->event_sock[0])
+        return;
+    n = snprintf(message, sizeof(message), "knock %s",
+                 knocks >= 3U ? "triple_knock" : "double_knock");
+    path_len = strlen(ctx->event_sock);
+    if (n < 0 || (size_t)n >= sizeof(message) ||
+        path_len >= sizeof(address.sun_path))
+        return;
+    fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    memcpy(address.sun_path, ctx->event_sock, path_len + 1);
+    (void)sendto(fd, message, (size_t)n, MSG_DONTWAIT,
+                 (struct sockaddr *)&address,
+                 (socklen_t)(offsetof(struct sockaddr_un, sun_path) + path_len + 1));
+    close(fd);
+}
+
+/* Silences every ringing timer and alarm, local or Home Assistant's. */
+static int knock_dismiss_ringing(struct context *ctx)
+{
+    char data[128];
+    int dismissed = 0;
+
+    if (adapter_call_at(ctx->timer_sock, "dismiss_all", "{}", data,
+                        sizeof(data)) != LE_ADAPTER_OK ||
+        json_get_int(data, "dismissed", &dismissed) < 1)
+        return 0;
+    return dismissed > 0;
+}
+
+/*
+ * A double knock does the most useful thing for the moment: silence a ringing
+ * timer or alarm, else end the voice reply that is playing, else play/pause
+ * like the Action button. Nothing to do is silent -- a refused tone for what
+ * may have been a stray thump would be worse than nothing. Three or more
+ * knocks only go to Home Assistant, for automations. Every knock is reported
+ * there whatever it did locally.
+ */
+static void knock_event(struct context *ctx, unsigned int knocks)
+{
+    le_log_info("buttond: %u knocks", knocks);
+    publish_knock(ctx, knocks);
+    if (knocks != 2U)
+        return;
+    if (knock_dismiss_ringing(ctx)) {
+        le_log_info("buttond: knock silenced a ringing timer or alarm");
+        action_flourish(ctx);
+        return;
+    }
+    if (voice_request_cancel(ctx)) {
+        le_log_info("buttond: knock cancelled the voice request");
+        return;
+    }
+    if (action_play_pause(ctx) > 0)
+        action_flourish(ctx);
+}
+
+static void knock_close(struct context *ctx)
+{
+    if (ctx->knock_fd >= 0)
+        close(ctx->knock_fd);
+    ctx->knock_fd = -1;
+    ctx->knock_ready = 0;
+    ctx->knock_rx_n = 0;
+}
+
+/*
+ * Keeps waked's detector and the subscription in step with the setting.
+ * set_knock is sent on every (re)subscribe, so a waked restart -- which
+ * forgets it -- is followed within KNOCK_RETRY_MS. Turning the setting off
+ * closes the subscription and switches the detector off.
+ */
+static void knock_maintain(struct context *ctx, long long now_ms)
+{
+    struct sockaddr_un address;
+    static const char request[] =
+        "{\"v\":1,\"id\":1,\"cmd\":\"subscribe\",\"args\":{}}\n";
+    size_t length;
+    int fd;
+
+    if (!ctx->knock_enabled) {
+        if (ctx->knock_fd >= 0) {
+            knock_close(ctx);
+            (void)adapter_call_at(ctx->wake_sock, "set_knock",
+                                  "{\"enabled\":false}", NULL, 0);
+            le_log_info("buttond: knock commands off");
+        }
+        return;
+    }
+    if (ctx->knock_fd >= 0 || now_ms < ctx->knock_retry_ms)
+        return;
+    ctx->knock_retry_ms = now_ms + KNOCK_RETRY_MS;
+    length = ctx->wake_sock ? strlen(ctx->wake_sock) : 0;
+    if (!length || length >= sizeof(address.sun_path))
+        return;
+    if (adapter_call_at(ctx->wake_sock, "set_knock", "{\"enabled\":true}",
+                        NULL, 0) != LE_ADAPTER_OK)
+        return;
+    fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    memcpy(address.sun_path, ctx->wake_sock, length + 1);
+    if (connect(fd, (struct sockaddr *)&address, sizeof(address)) < 0 ||
+        send(fd, request, sizeof(request) - 1, MSG_NOSIGNAL) !=
+            (ssize_t)(sizeof(request) - 1) ||
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK) < 0) {
+        close(fd);
+        return;
+    }
+    ctx->knock_fd = fd;
+    ctx->knock_ready = 0;
+    ctx->knock_rx_n = 0;
+    le_log_info("buttond: knock commands on");
+}
+
+/* One line from waked: the subscribe reply, then events. */
+static void knock_line(struct context *ctx, const char *line)
+{
+    char event[32];
+    unsigned int knocks = 0;
+    int ok = 0;
+
+    if (!ctx->knock_ready) {
+        if (json_get_bool(line, "ok", &ok) < 1 || !ok) {
+            le_log_warn("buttond: waked refused the knock subscription");
+            knock_close(ctx);
+            return;
+        }
+        ctx->knock_ready = 1;
+        return;
+    }
+    if (json_get_string(line, "event", event, sizeof(event)) < 1 ||
+        strcmp(event, "knock_detected") ||
+        json_get_uint(line, "knocks", &knocks) < 1 || knocks < 2U)
+        return;
+    knock_event(ctx, knocks);
+}
+
+static void knock_read(struct context *ctx)
+{
+    for (;;) {
+        char *end;
+        ssize_t n;
+
+        if (ctx->knock_fd < 0)
+            return;
+        n = recv(ctx->knock_fd, ctx->knock_rx + ctx->knock_rx_n,
+                 sizeof(ctx->knock_rx) - 1 - ctx->knock_rx_n, MSG_DONTWAIT);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR))
+            return;
+        if (n <= 0) {
+            le_log_warn("buttond: waked closed the knock subscription");
+            knock_close(ctx);
+            return;
+        }
+        ctx->knock_rx_n += (size_t)n;
+        ctx->knock_rx[ctx->knock_rx_n] = '\0';
+        while ((end = strchr(ctx->knock_rx, '\n')) != NULL) {
+            size_t used = (size_t)(end - ctx->knock_rx) + 1U;
+
+            *end = '\0';
+            knock_line(ctx, ctx->knock_rx);
+            if (ctx->knock_fd < 0)
+                return;
+            memmove(ctx->knock_rx, ctx->knock_rx + used,
+                    ctx->knock_rx_n - used + 1U);
+            ctx->knock_rx_n -= used;
+        }
+        /* A line longer than the buffer is no event of ours; start over. */
+        if (ctx->knock_rx_n == sizeof(ctx->knock_rx) - 1U)
+            ctx->knock_rx_n = 0;
+    }
 }
 
 static int action_long_configured(const struct context *ctx)
@@ -1535,6 +1741,10 @@ int main(int argc, char **argv)
     ctx.wake_sock = getenv("LE_WAKE_SOCK");
     if (!ctx.wake_sock || !ctx.wake_sock[0])
         ctx.wake_sock = LE_ADAPTER_WAKEWORD_SOCK;
+    ctx.timer_sock = getenv("LE_TIMER_SOCK");
+    if (!ctx.timer_sock || !ctx.timer_sock[0])
+        ctx.timer_sock = TIMER_SOCK_PATH;
+    ctx.knock_fd = -1;
     ctx.radio_sock = getenv("LE_RADIO_SOCK");
     if (!ctx.radio_sock || !ctx.radio_sock[0])
         ctx.radio_sock = LE_ADAPTER_RADIO_SOCK;
@@ -1587,7 +1797,8 @@ int main(int argc, char **argv)
     (void)sync_privacy_state(&ctx);
 
     while (!stop_requested) {
-        struct pollfd fds[MAX_DEVICES];
+        struct pollfd fds[MAX_DEVICES + 1];
+        size_t knock_slot;
         int timeout = -1;
         int ready;
 
@@ -1596,6 +1807,11 @@ int main(int argc, char **argv)
             fds[i].events = POLLIN;
             fds[i].revents = 0;
         }
+        knock_maintain(&ctx, monotonic_ms());
+        knock_slot = ctx.device_count;
+        fds[knock_slot].fd = ctx.knock_fd;
+        fds[knock_slot].events = POLLIN;
+        fds[knock_slot].revents = 0;
         timeout = (int)buttond_poll_timeout_ms(monotonic_ms(), next_status_ms,
                                                next_rescan_ms,
                                                ctx.next_repeat_ms,
@@ -1604,7 +1820,12 @@ int main(int argc, char **argv)
         /* Observe a deferred kernel toggle promptly, not at the 5s heartbeat. */
         if (timeout < 0 || timeout > PRIVACY_POLL_MS)
             timeout = PRIVACY_POLL_MS;
-        ready = poll(fds, (nfds_t)ctx.device_count, timeout);
+        /* Bounded so a knock subscription is retried while nothing else
+           happens. */
+        if (ctx.knock_enabled && ctx.knock_fd < 0 &&
+            (timeout < 0 || timeout > KNOCK_RETRY_MS))
+            timeout = KNOCK_RETRY_MS;
+        ready = poll(fds, (nfds_t)ctx.device_count + 1U, timeout);
         if (ready < 0) {
             if (errno == EINTR)
                 continue;
@@ -1612,6 +1833,8 @@ int main(int argc, char **argv)
             break;
         }
         (void)sync_privacy_state(&ctx);
+        if (fds[knock_slot].revents)
+            knock_read(&ctx);
         action_long_poll(&ctx, monotonic_ms());
         publish_pending_gestures(&ctx);
         if (monotonic_ms() >= next_status_ms) {
@@ -1674,6 +1897,11 @@ int main(int argc, char **argv)
 
     for (i = 0; i < ctx.device_count; i++)
         close(ctx.devices[i].fd);
+    if (ctx.knock_fd >= 0) {
+        knock_close(&ctx);
+        (void)adapter_call_at(ctx.wake_sock, "set_knock",
+                              "{\"enabled\":false}", NULL, 0);
+    }
     le_log_info("buttond: stopped");
     return 0;
 }
