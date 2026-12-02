@@ -12,6 +12,8 @@
  *     save: (name, threshold) => Promise<{threshold}>,
  *     clip: id => Promise<Blob>,
  *     clear: () => Promise,
+ *     keep: (id, kind) => Promise,  // optional: file a clip into the wake
+ *                                   // training clips ('wake' or 'near')
  *     active: () => boolean,      // false stops polling (page left)
  *     notify: (text, isError) => void,
  *     interval: 1000
@@ -113,6 +115,29 @@
     this.reset = el('button', 'secondary-btn', 'Reset to default');
     this.reset.type = 'button';
     row.appendChild(this.reset);
+    /* Wake word cards can keep the peak last played for wake word training,
+     * filed with the near misses and real wakes where it is labelled. */
+    this.keepButton = null;
+    this.lastPlayed = null;
+    if (host.options.keep && /^wake/.test(trace.name)) {
+      this.keepButton = el('button', 'secondary-btn', 'Keep last played for training');
+      this.keepButton.type = 'button';
+      this.keepButton.disabled = true;
+      this.keepButton.title = 'Play a peak first';
+      row.appendChild(this.keepButton);
+      this.keepButton.onclick = function () {
+        var clip = self.lastPlayed;
+        if (!clip) return;
+        self.keepButton.disabled = true;
+        host.options.keep(clip.id, clip.fired ? 'wake' : 'near').then(function () {
+          host.notify('Kept. Label it under Wake word training clips on the Privacy page.');
+          self.keepButton.title = 'Kept';
+        }).catch(function (error) {
+          self.keepButton.disabled = false;
+          host.notify(error && error.message ? error.message : 'Clip could not be kept', true);
+        });
+      };
+    }
     this.root.appendChild(row);
 
     this.reset.onclick = function () { if (self.data) self.commit(self.data['default']); };
@@ -263,10 +288,19 @@
         mark.group.appendChild(mark.dot);
         self.peaks.appendChild(mark.group);
         mark.button.type = 'button';
-        mark.button.onclick = function () { if (mark.clip) self.host.play(mark.clip, mark.button); };
+        mark.button.onclick = function () {
+          if (!mark.clip) return;
+          self.host.play(mark.clip, mark.button);
+          if (self.keepButton) {
+            self.lastPlayed = { id: mark.clip, fired: mark.fired };
+            self.keepButton.disabled = false;
+            self.keepButton.title = 'Keep the peak you just played';
+          }
+        };
         self.plays.appendChild(mark.button);
       }
       mark.clip = p.clip;
+      mark.fired = !!p.fired;
       mark.group.setAttribute('class', 'tuner-peak' + (p.fired ? ' tuner-fired' : ''));
       mark.stem.setAttribute('x1', px); mark.stem.setAttribute('x2', px);
       mark.stem.setAttribute('y1', H); mark.stem.setAttribute('y2', self.y(p.score));

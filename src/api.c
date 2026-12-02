@@ -3006,6 +3006,38 @@ static void tuner_clip(struct api_response*r,const char*id){
     r->length = n;
 }
 
+/* POST /tuner/clips/<id>/keep: file a tuner peak's audio into the wake training clips (the voice clip store), so
+ * the owner labels it there with the near misses and real wakes. {"kind":"wake"} for a peak that fired, otherwise
+ * it is kept as a near miss. An explicit owner action, so it does not need clip capture switched on. */
+static void tuner_clip_keep(const struct api_request*q,struct api_response*r,const char*id){
+    static unsigned char wav[44U+2U*LE_VOICE_CLIP_MAX_SAMPLES+2U];
+    static int16_t samples[LE_VOICE_CLIP_MAX_SAMPLES];
+    char path[320],kind[8]="near",new_id[LE_VOICE_CLIP_ID_MAX],data[96];
+    FILE *file;size_t n,count,i;int field;
+
+    if(q->body_len){
+        if(!json_valid_object(q->body,q->body_len)||json_duplicate_key(q->body,q->body_len,"kind")){err(r,400,LE_INVALID,"kind must be wake or near");return;}
+        field=json_get_string(q->body,"kind",kind,sizeof kind);
+        if(field<0||(field>0&&strcmp(kind,"wake")&&strcmp(kind,"near"))){err(r,400,LE_INVALID,"kind must be wake or near");return;}
+        if(!field)strcpy(kind,"near");
+    }
+    if(le_tuner_clip_path(le_tuner_directory(),id,path,sizeof(path))!=0){err(r,404,LE_INVALID,"Tuner clip was not found");return;}
+    file=fopen(path,"rb");
+    if(!file){err(r,404,LE_INVALID,"Tuner clip was not found");return;}
+    n=fread(wav,1,sizeof wav,file);
+    if(!feof(file)||ferror(file)){fclose(file);err(r,413,LE_INVALID,"Tuner clip is too long to keep");return;}
+    fclose(file);
+    /* The tuner writes plain 44-byte-header 16 kHz mono S16_LE WAV (tuner_trace.c). */
+    if(n<46||memcmp(wav,"RIFF",4)||memcmp(wav+8,"WAVE",4)||wav[22]!=1||wav[23]!=0||
+       (wav[24]|wav[25]<<8|(unsigned)wav[26]<<16|(unsigned)wav[27]<<24)!=LE_VOICE_CLIP_SAMPLE_RATE){err(r,500,LE_IO,"Tuner clip is not in the expected format");return;}
+    count=(n-44)/2;
+    for(i=0;i<count;i++)samples[i]=(int16_t)(uint16_t)(wav[44+2*i]|wav[45+2*i]<<8);
+    if(le_voice_clip_write_id(le_voice_clip_directory(),kind,samples,count,(long long)time(NULL),new_id,sizeof new_id)!=1){err(r,500,LE_IO,"Clip could not be kept");return;}
+    {const char *ids[1]={new_id};(void)le_voice_clip_upload_send(le_voice_clip_directory(),ids,1);}
+    snprintf(data,sizeof data,"{\"id\":\"%s\",\"kind\":\"%s\"}",new_id,kind);
+    ok(r,data);
+}
+
 static void tuner_clear(struct api_context*c,struct api_response*r){
     int rc = le_tuner_command(c->backend, "tuner_forget", NULL);
     if (rc) { err(r, rc == LE_NOT_SUPPORTED ? 501 : 503, rc, "Tuner audio could not be cleared"); return; }
@@ -3209,7 +3241,7 @@ if(!strcmp(p,"/api/v1/audio/test")&&!strcmp(q->method,"POST")){rc=le_play_test_t
  if(!strcmp(p,"/api/v1/buttons")){if(!strcmp(q->method,"PUT")){char short_action[32],long_action[32],action_value[24],action_long_value[24],action_sounds[192];char old_short[sizeof(c->button_short)],old_long[sizeof(c->button_long)],old_action[sizeof(c->button_action)],old_action_long[sizeof(c->button_action_long)],old_sounds[sizeof(c->button_action_sounds)];int old_tones=c->button_tones,old_knock=c->knock_commands,knock,knock_field,old_action_brightness=c->button_action_brightness,old_mute_brightness=c->button_mute_brightness;int short_field,long_field,sounds_field,action_long_field;int tones,tones_field,action_field,action_brightness_field,mute_brightness_field,action_brightness,mute_brightness;memcpy(old_short,c->button_short,sizeof(old_short));memcpy(old_long,c->button_long,sizeof(old_long));memcpy(old_action,c->button_action,sizeof(old_action));memcpy(old_action_long,c->button_action_long,sizeof(old_action_long));memcpy(old_sounds,c->button_action_sounds,sizeof(old_sounds));short_field=json_get_string(q->body,"short_press",short_action,sizeof(short_action));long_field=json_get_string(q->body,"long_press",long_action,sizeof(long_action));tones_field=json_get_bool(q->body,"tones",&tones);knock_field=json_get_bool(q->body,"knock_commands",&knock);action_field=json_get_string(q->body,"action",action_value,sizeof(action_value));action_long_field=json_get_string(q->body,"action_long",action_long_value,sizeof(action_long_value));action_brightness_field=json_get_int(q->body,"action_brightness",&action_brightness);sounds_field=json_get_string(q->body,"action_sounds",action_sounds,sizeof(action_sounds));mute_brightness_field=json_get_int(q->body,"mute_brightness",&mute_brightness);if(short_field<0||long_field<0||tones_field<0||knock_field<0||action_field<0||action_brightness_field<0||mute_brightness_field<0||(action_field>0&&!button_action_valid(action_value))||action_long_field<0||(action_long_field>0&&!button_action_long_valid(action_long_value))||sounds_field<0||(sounds_field>0&&!button_sound_list_valid(action_sounds))||(action_brightness_field>0&&(action_brightness<0||action_brightness>100))||(mute_brightness_field>0&&(mute_brightness<0||mute_brightness>100))){err(r,400,LE_INVALID,"Button settings are invalid");return;}if(!(short_field>0||long_field>0||tones_field>0||knock_field>0||action_field>0||action_long_field>0||sounds_field>0||action_brightness_field>0||mute_brightness_field>0)){err(r,400,LE_INVALID,"Button settings are invalid");return;}if(short_field>0)strcpy(c->button_short,short_action);if(long_field>0)strcpy(c->button_long,long_action);{int t;if(json_get_bool(q->body,"tones",&t)>0)c->button_tones=t?1:0;}if(knock_field>0)c->knock_commands=knock?1:0;{char a[24];if(json_get_string(q->body,"action",a,sizeof(a))>0&&button_action_valid(a))strcpy(c->button_action,a);}if(action_long_field>0)strcpy(c->button_action_long,action_long_value);if(sounds_field>0)snprintf(c->button_action_sounds,sizeof(c->button_action_sounds),"%s",action_sounds);{int ab;if(json_get_int(q->body,"action_brightness",&ab)>0&&ab>=0&&ab<=100)c->button_action_brightness=ab;}{int mb;if(json_get_int(q->body,"mute_brightness",&mb)>0&&mb>=0&&mb<=100)c->button_mute_brightness=mb;}rc=persist_configuration(c);if(rc){memcpy(c->button_short,old_short,sizeof(old_short));memcpy(c->button_long,old_long,sizeof(old_long));memcpy(c->button_action,old_action,sizeof(old_action));memcpy(c->button_action_long,old_action_long,sizeof(old_action_long));memcpy(c->button_action_sounds,old_sounds,sizeof(old_sounds));c->button_tones=old_tones;c->knock_commands=old_knock;c->button_action_brightness=old_action_brightness;c->button_mute_brightness=old_mute_brightness;err(r,503,rc,"Button settings could not be saved");return;}}buttons_json(c,r);return;}
  if(!strcmp(p,"/api/v1/tuner")){if(!strcmp(q->method,"GET")){tuner_list(c,r);return;}method_not_allowed(r);return;}
  if(!strcmp(p,"/api/v1/tuner/clear")){if(!strcmp(q->method,"POST")){tuner_clear(c,r);return;}method_not_allowed(r);return;}
- if(!strncmp(p,"/api/v1/tuner/clips/",strlen("/api/v1/tuner/clips/"))){if(!strcmp(q->method,"GET")){tuner_clip(r,p+strlen("/api/v1/tuner/clips/"));return;}method_not_allowed(r);return;}
+ if(!strncmp(p,"/api/v1/tuner/clips/",strlen("/api/v1/tuner/clips/"))){const char*id=p+strlen("/api/v1/tuner/clips/");size_t len=strlen(id);if(len>5&&!strcmp(id+len-5,"/keep")){char clip[64];if(len-5>=sizeof clip){err(r,404,LE_INVALID,"Tuner clip was not found");return;}memcpy(clip,id,len-5);clip[len-5]=0;if(strcmp(q->method,"POST")){method_not_allowed(r);return;}tuner_clip_keep(q,r,clip);return;}if(!strcmp(q->method,"GET")){tuner_clip(r,id);return;}method_not_allowed(r);return;}
  if(!strncmp(p,"/api/v1/tuner/",strlen("/api/v1/tuner/"))){if(!strcmp(q->method,"PUT")){tuner_set(c,q,r,p+strlen("/api/v1/tuner/"));return;}method_not_allowed(r);return;}
  if(!strcmp(p,"/api/v1/voice/clips")){if(!strcmp(q->method,"GET")){voice_clips_list(r);return;}if(!strcmp(q->method,"PUT")){voice_clips_settings(q,r);return;}method_not_allowed(r);return;}
  if(!strcmp(p,"/api/v1/voice/clips/upload")){if(!strcmp(q->method,"GET")){voice_clip_upload_get(r);return;}if(!strcmp(q->method,"PUT")){voice_clip_upload_put(q,r);return;}method_not_allowed(r);return;}

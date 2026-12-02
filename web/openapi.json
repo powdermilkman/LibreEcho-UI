@@ -3377,6 +3377,21 @@
     }
    }
   },
+  "/tuner/clips/{id}/keep": {
+   "post": {
+    "tags": ["Wake word"],
+    "summary": "Keep a peak's audio for wake word training",
+    "description": "State-changing requests require CSRF. Copies the peak's clip into the wake word training clips (/voice/clips) as kind wake (a peak that fired) or near (a near miss, the default), where the owner labels it. Works whether or not clip capture is switched on. Returns {id, kind}.",
+    "parameters": [{"$ref": "#/components/parameters/Csrf"}, {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-z0-9]{1,15}-[0-9]{1,10}$"}}],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["wake", "near"]}}}}}},
+    "responses": {
+     "200": {"$ref": "#/components/responses/Success"},
+     "400": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "405": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/tuner/clear": {
    "post": {
     "tags": ["Wake word"],

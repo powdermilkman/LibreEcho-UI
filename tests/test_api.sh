@@ -728,6 +728,24 @@ for id in wake-998 wake ..%2Fwake-1 wake-1.wav WAKE-1; do
 done
 code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE "$URL/api/v1/tuner/clips/wake-999" -H "$CSRF")
 [ "$code" = 405 ] || { echo "tuner clip accepted DELETE ($code)" >&2; exit 1; }
+# Keep files a tuner peak into the wake training clips, as a real wake or a near miss.
+python3 -c 'import struct,sys;n=320;sys.stdout.buffer.write(b"RIFF"+struct.pack("<I",36+2*n)+b"WAVEfmt "+struct.pack("<IHHIIHH",16,1,1,16000,32000,2,16)+b"data"+struct.pack("<I",2*n)+struct.pack("<%dh"%n,*range(n)))' >"$tuner_dir/wake-997.wav"
+kept=$(curl -fsS -X POST "$URL/api/v1/tuner/clips/wake-997/keep" -H "$CSRF" -H 'Content-Type: application/json' --data '{"kind":"wake"}')
+kept_id=$(printf '%s' "$kept" | jq -er 'select(.data.kind == "wake") | .data.id')
+case "$kept_id" in wake-*) ;; *) echo "kept tuner clip has id $kept_id" >&2; exit 1 ;; esac
+[ "$(stat -c %s "$voice_dir/$kept_id.wav")" = 684 ] || { echo "kept tuner clip is not in the wake clip store" >&2; exit 1; }
+curl -fsS -X POST "$URL/api/v1/tuner/clips/wake-997/keep" -H "$CSRF" | jq -e '.data.kind == "near"' >/dev/null
+for body in '{"kind":"pos"}' '{"kind":1}' '[1]'; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/tuner/clips/wake-997/keep" -H "$CSRF" -H 'Content-Type: application/json' --data "$body")
+    [ "$code" = 400 ] || { echo "tuner keep accepted $body ($code)" >&2; exit 1; }
+done
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/tuner/clips/wake-996/keep" -H "$CSRF")
+[ "$code" = 404 ] || { echo "tuner keep of a missing clip returned $code" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/tuner/clips/wake-997/keep")
+[ "$code" = 403 ] || { echo "tuner keep accepted a request without CSRF ($code)" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/v1/tuner/clips/wake-997/keep")
+[ "$code" = 405 ] || { echo "tuner keep accepted GET ($code)" >&2; exit 1; }
+curl -fsS -X DELETE "$URL/api/v1/voice/clips/$kept_id" -H "$CSRF" >/dev/null
 # Clear deletes every clip, including ones it did not record itself.
 code=$(curl -sS -o /dev/null -w '%{http_code}' -X GET "$URL/api/v1/tuner/clear")
 [ "$code" = 405 ] || { echo "tuner clear accepted GET ($code)" >&2; exit 1; }
