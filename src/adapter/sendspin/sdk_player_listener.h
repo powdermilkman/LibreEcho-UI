@@ -45,6 +45,16 @@
  *   generation, so the last frames played are reported as the cursor reaches the
  *   exact tail.
  *
+ *   When the engine has never published a finish forecast (an unmeasured
+ *   speaker chain keeps its timing uncalibrated), the played prefix is still
+ *   reported, stamped with the local sample time: an approximation that misses
+ *   the chain's unmeasured output delay. Suppressing the report instead
+ *   deadlocks the SDK (initial_decode only clears on a nonzero played count),
+ *   so such a chain stays silent. Once the engine has forecast a finish, the
+ *   chain is calibrated and a later gap in the horizon, or a timing ERROR
+ *   (xrun, reconcile), stays fail closed: nothing is reported until a valid
+ *   horizon returns.
+ *
  * This header has the SDK dependency and is compiled only by the companion's
  * own opt-in target, never by the C99 daemon or the dependency-free suite.
  */
@@ -237,7 +247,6 @@ public:
         }
         EngineSinkTiming timing{};
         if (session_.poll(&timing) != SinkResult::Ok) return false;
-        if (!timing.valid || timing.finish_us == 0) return false;  // never fabricate
         // A physically played tail may have its CREDIT held for the SDK's
         // identical retry. Report only the known acknowledged source prefix;
         // derive that prefix's finish time from the same engine endpoint.
@@ -246,7 +255,21 @@ public:
         const uint64_t delta = timing.played_frames - reported_frames_;
         if (delta == 0) return false;
         int64_t finish_us = 0;
-        if (!derive_played_finish_us(timing, &finish_us)) return false;
+        if (timing.valid && timing.finish_us != 0) {
+            horizon_seen_ = true;
+            if (!derive_played_finish_us(timing, &finish_us)) return false;
+        } else {
+            // A calibrated engine (it has forecast before) or an explicit
+            // timing ERROR: the gap is transient, so never fabricate a finish.
+            if (timing.error || horizon_seen_) return false;
+            // The engine reports TIMING_INVALID while its speaker chain's output
+            // latency is unmeasured. Refusing the report too would deadlock the
+            // SDK: initial_decode only clears on a nonzero played count, so it
+            // would send priming silence forever and no announcement would open
+            // the sink. Report the played prefix with the sample time as its
+            // finish, the closest estimate available without a forecast.
+            finish_us = now_monotonic_us();
+        }
         if (finish_us < last_report_timestamp_us_) return false;  // never regress
         const uint64_t chunk =
             std::min<uint64_t>(delta, static_cast<uint64_t>(UINT32_MAX));
@@ -276,6 +299,12 @@ public:
     bool streaming() const { std::lock_guard<std::recursive_mutex> guard(mu_); return session_.streaming(); }
 
 private:
+    // CLOCK_MONOTONIC microseconds, the domain the engine's finish_us uses.
+    static int64_t now_monotonic_us() {
+        return static_cast<int64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+                                        std::chrono::steady_clock::now().time_since_epoch())
+                                        .count());
+    }
     size_t write_locked(uint8_t* data, size_t length, uint32_t timeout_ms, bool* full) {
         std::lock_guard<std::recursive_mutex> guard(mu_);
         if (!session_.streaming()) return 0;
@@ -315,6 +344,10 @@ private:
     uint32_t last_report_frames_ = 0;
     int64_t last_report_timestamp_us_ = 0;
     uint64_t report_count_ = 0;
+    // The engine has published a finish forecast on this session, so its
+    // chain is calibrated. Deliberately not reset per stream: calibration is
+    // a property of the speaker chain, not of one stream.
+    bool horizon_seen_ = false;
     uint64_t stream_starts_ = 0;
     uint64_t stream_ends_ = 0;
     PcmMute mute_;
