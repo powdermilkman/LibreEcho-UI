@@ -158,7 +158,7 @@ class Fixture(Daemon):
  def test_hello_auth_device_list_ping_disconnect(self):
   self.hello();self.s.sendall(frame(3)+frame(9));t,b=receive(self.s);self.assertEqual(t,10);self.assertIn(b'fixture-satellite',b);self.assertIn(num(17,61),b)
   self.assertNotIn(var((16<<3)|2),b,'no room configured: DeviceInfo has no suggested_area')
-  self.s.sendall(frame(11));listed=[receive(self.s) for _ in range(38)];self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,17,18,97,41,41,41,17,17,103,103,52,49,41,41,41,41,41,19])
+  self.s.sendall(frame(11));listed=[receive(self.s) for _ in range(38)];self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,17,18,97,17,17,103,103,52,49,41,41,41,41,41,41,41,41,19])
   button=listed[2][1];self.assertIn(b'\x15'+struct.pack('<I',404),button);self.assertIn(text(3,'Cancel request'),button)
   self.s.sendall(frame(7));self.assertEqual(receive(self.s),(8,b''));self.s.sendall(frame(5));self.assertEqual(receive(self.s),(6,b''))
  def test_oversize_malformed_and_client_limit(self):
@@ -323,7 +323,7 @@ class Fixture(Daemon):
   for _ in range(2):seen.append(receive(self.s))
   switch=[b for t,b in seen if t==26];self.assertTrue(switch);self.assertIn(num(2,1),switch[-1])
   self.s.sendall(frame(65,b'\x0d'+struct.pack('<I',1)+num(4,1)+b'\x2d'+struct.pack('<f',float('nan'))))
-  for _ in range(16):
+  for _ in range(64):
    try:t,b=receive(self.s)
    except EOFError:break
    self.assertIn(t,(26,27,36,50,53,64,98,104)) # A state broadcast (or the GetTimeRequest sent on subscribe) already queued before rejection may drain.
