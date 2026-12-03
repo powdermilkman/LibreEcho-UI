@@ -592,6 +592,36 @@ class ServerWakeIgnoresDeviceWake(Daemon):
    t,b=receive(self.s);messages.append((t,b))
    if t==90:break
   self.assertIn(num(3,3),messages[-1][1]);self.assertNotIn(b'Alexa',messages[-1][1])
+# Home Assistant without a wake engine for the word rejects every streamed run.
+# After three such errors in a row the device's own wake word starts turns
+# again (a plain USE_VAD run with the phrase), the reason is in status.json,
+# and the stream is retried with a growing delay instead of every second.
+class ServerWakeFallsBackAfterRejections(Daemon):
+ config_fields=SERVER_WAKE_CONFIG
+ def test_rejected_stream_falls_back_to_device_wake(self):
+  self.hello();self.s.sendall(frame(89,num(1,1)+num(2,4)));a=self.adapters['wake'];a.wait_streams()
+  for i in range(0,6400,320):a.samples(i)
+  rejection=frame(92,num(1,0)+text(2,text(1,b'code')+text(2,b'wake-engine-missing')))
+  fed=[6400]
+  def next_run(seconds):
+   # Keep the microphone status fresh while waiting: a stale mic reads as muted.
+   self.s.settimeout(.2);deadline=time.monotonic()+seconds
+   try:
+    while time.monotonic()<deadline:
+     a.samples(fed[0]);fed[0]+=320
+     try:t,b=receive(self.s)
+     except TimeoutError:continue
+     if t==90 and num(1,1) in b:return b
+   finally:self.s.settimeout(3)
+   self.fail('no run opened within %.0f s'%seconds)
+  starts=[]
+  for _ in range(3):
+   next_run(10);starts.append(time.monotonic());self.s.sendall(frame(91));self.s.sendall(rejection)
+  time.sleep(.3);status=server_wake_status(self.p)
+  self.assertEqual(status['server_wake_error'],'wake-engine-missing');self.assertTrue(status['server_wake_fallback'])
+  self.assertGreater(starts[2]-starts[1],1.5,'a second rejection must back off past the one-second retry')
+  a.wake(fed[0]);b=next_run(3)
+  self.assertNotIn(num(3,3),b,'the fallback turn starts at speech, not at HA wake detection')
 class ServerWakeMuteStops(Daemon):
  config_fields=SERVER_WAKE_CONFIG
  def test_mute_stops_the_stream_and_unmute_resumes_it(self):
