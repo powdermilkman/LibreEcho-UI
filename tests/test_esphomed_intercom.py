@@ -82,11 +82,16 @@ class Call(Intercom):
   self.wait(lambda:len(self.nonzero())>1000,message='start tone on the bus')
   # Local speech goes to the peer, frame for frame, with the session token.
   a=self.adapters['wake'];speech=[(i*37)%4000-2000 for i in range(3200)]
-  for i in range(0,3200,320):a.pcm(10000+i,speech[i:i+320]);time.sleep(.01)
-  self.wait(lambda:len(self.audio_out())>=5,message='speech sent to the peer')
+  # The room is not heard until its own tone has finished: silence goes out until then.
+  def spoken():
+   for i in range(0,3200,320):a.pcm(10000+i,speech[i:i+320]);time.sleep(.01)
+   return tuple(speech[320:640]) in [struct.unpack('<320h',g[24:]) for g in self.audio_out()]
+  end=time.monotonic()+6;heard=False
+  while not heard and time.monotonic()<end:heard=spoken() or self.pump(.2,lambda:False)
+  self.assertTrue(heard,'speech sent to the peer once the tone has finished')
   frames=[struct.unpack('<320h',g[24:]) for g in self.audio_out()]
   self.assertTrue(all(g[8:24]==bytes.fromhex(TOKEN) for g in self.audio_out()))
-  self.assertIn(tuple(speech[320:640]),frames)
+  self.assertEqual(frames[0],(0,)*320,'nothing of the room is sent while the tone plays')
   # The peer's audio plays on the bus once heard: the state turns connected.
   self.busbytes.clear()
   for seq in range(40):self.send_peer(1,seq,samples=[3000]*320);time.sleep(.005)

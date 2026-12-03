@@ -535,6 +535,9 @@ static int wake_level(const struct waked_ipc *ipc, uint64_t detection_sample,
   return le_wake_level(window + count - level_count, level_count);
 }
 
+static void publish_wake_yielded(struct waked_ipc *ipc,
+                                 const struct le_wake_event *event);
+
 /* A wake was detected here. With nearest-device answering on, it is held
  * until the other devices' claims are in; otherwise it goes out at once. */
 static void wake_detected_here(struct waked_ipc *ipc,
@@ -555,6 +558,10 @@ static void wake_detected_here(struct waked_ipc *ipc,
   } else if (rc == LE_WAKE_ARB_PENDING) {
     ipc->arb_pending = 1;
     ipc->arb_event = *event;
+  } else if (rc == LE_WAKE_ARB_LOST) {
+    /* Another Echo's claim was already in: this one stands down at once, and
+     * subscribers must hear that just as they do after a lost window. */
+    publish_wake_yielded(ipc, event);
   }
 }
 

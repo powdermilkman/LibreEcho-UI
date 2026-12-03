@@ -265,7 +265,7 @@ struct state {
   * ic_play_at's pace; ic_send is the next mic ring sample to send. */
  struct le_intercom ic;int ic_phase,ic_caller,ic_bus,ic_sent;unsigned ic_port,ic_peer_port;
  char ic_peer[INET_ADDRSTRLEN+1],ic_token[2*LE_INTERCOM_TOKEN_BYTES+2],ic_room[ROOM_TEXT_MAX+2];
- uint64_t ic_setup_at,ic_send,ic_last_send,ic_play_at;struct le_radio_resampler ic_rs;
+ uint64_t ic_setup_at,ic_send,ic_last_send,ic_play_at,ic_ring_at,ic_ha_at;int ic_ring_off;struct le_radio_resampler ic_rs;
  int16_t ic_tone[LE_INTERCOM_TONE_MAX];size_t ic_tone_n,ic_tone_pos;
 };
 static struct state S;static struct le_ble_proxy B;static volatile sig_atomic_t running=1,reload_config;
@@ -317,7 +317,7 @@ static void ha_seen_note(void){char b[32],tmp[200];long long now=(long long)time
  if(write(fd,b,(size_t)n)==n&&!fsync(fd)){close(fd);if(!rename(tmp,S.ha_seen_path))S.ha_seen=now;else unlink(tmp);}else{close(fd);unlink(tmp);}}
 static void ha_seen_load(void){char b[32];FILE *f=S.ha_seen_path[0]?fopen(S.ha_seen_path,"r"):NULL;S.ha_seen=0;if(!f)return;if(fgets(b,sizeof b,f))S.ha_seen=atoll(b);fclose(f);if(S.ha_seen<0)S.ha_seen=0;}
 static void status_write(void){char b[512],tmp[512];int connected=0,fd,n;for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].hello)connected=1;
- n=snprintf(b,sizeof b,"{\"pid\":%ld,\"start_time\":\"%s\",\"boot_id\":\"%s\",\"listener_inode\":\"%s\",\"port\":%u,\"ready\":%s,\"connected\":%s,\"in_progress\":%s,\"server_wake\":%s,\"server_wake_streaming\":%s,\"last_result\":\"%s\",\"last_result_time\":%lld}\n",(long)getpid(),S.process_start,S.boot_id,S.listener_inode,S.listener_port,S.ready?"true":"false",connected?"true":"false",S.turn?"true":"false",S.server_wake?"true":"false",S.server_turn&&S.turn==2?"true":"false",S.result,(long long)S.result_time);
+ n=snprintf(b,sizeof b,"{\"pid\":%ld,\"start_time\":\"%s\",\"boot_id\":\"%s\",\"listener_inode\":\"%s\",\"port\":%u,\"ready\":%s,\"connected\":%s,\"in_progress\":%s,\"server_wake\":%s,\"server_wake_streaming\":%s,\"last_result\":\"%s\",\"last_result_time\":%lld}\n",(long)getpid(),S.process_start,S.boot_id,S.listener_inode,S.listener_port,S.ready?"true":"false",connected?"true":"false",(S.turn||S.ic_phase)?"true":"false",S.server_wake?"true":"false",S.server_turn&&S.turn==2?"true":"false",S.result,(long long)S.result_time);
  if(n<0||(size_t)n>=sizeof b||snprintf(tmp,sizeof tmp,"%s.tmp",S.status_path)>=(int)sizeof tmp)return;
  fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0600);if(fd<0)return;if(write(fd,b,(size_t)n)==n){close(fd);if(rename(tmp,S.status_path))unlink(tmp);}else{close(fd);unlink(tmp);}
 }
@@ -641,7 +641,9 @@ static void dnd_sync(void){const struct le_dnd *d=le_dnd_follow(NULL,NULL);int a
  * its times drops a hand-made change, so the new schedule applies at once (as in the web UI). */
 static int dnd_write(struct le_dnd *d){if(le_dnd_save(NULL,d))return -1;le_dnd_follow_invalidate();(void)job(S.led_path,"dnd_changed","{}",0,0);dnd_sync();return 0;}
 static int dnd_command(unsigned type,const void *p,size_t n){struct le_dnd d;unsigned key=(unsigned)ep_get_uint(p,n,1,0);time_t now=time(NULL);
- if(le_dnd_load(NULL,&d)<0)return -1;
+ /* An unreadable dnd.json loads as defaults: the command still applies (and rewrites a good file), and a
+  * command for some other entity is never refused over it. */
+ (void)le_dnd_load(NULL,&d);
  if(type==33&&key==DND_SWITCH_KEY){le_dnd_set(&d,!!ep_get_uint(p,n,2,0),now);return dnd_write(&d);}
  if(type==33&&key==DND_SCHEDULE_KEY){d.schedule=!!ep_get_uint(p,n,2,0);d.manual=LE_DND_MANUAL_SCHEDULE;d.manual_until=0;return dnd_write(&d);}
  if(type==54&&key==DND_RING_KEY){char label[32];int ring=-1;if(ep_get_text(p,n,2,label,sizeof label))return -1;for(int i=0;i<3;i++)if(!strcmp(label,dnd_ring_labels[i]))ring=i;if(ring<0)return -1;d.ring=ring;return dnd_write(&d);}
@@ -717,7 +719,7 @@ static int voice_start(uint64_t sample,int continued){S.aim_sent_ok=0;unsigned c
  * Assistant's wake engine decides when a turn starts. Only while subscribed,
  * unmuted and privacy-off; mute, privacy and unsubscribe stop the stream at once. */
 static int server_listen_start(void){unsigned char b[160];struct ep_writer w={b,sizeof b,0,0};uint64_t from;
- if(!S.server_wake||!S.ha_selected||S.owner<0||S.turn||mic_muted()||S.now<S.server_retry)return -1;
+ if(!S.server_wake||!S.ha_selected||S.owner<0||S.turn||S.ic_phase>=2||mic_muted()||S.now<S.server_retry)return -1;
  ep_uint(&w,1,1);ep_string(&w,2,S.conversation);ep_uint(&w,3,3);voice_audio_settings(&w);if(send_writer(&S.clients[S.owner],90,&w)){S.server_retry=S.now+1000;return -1;}
  from=S.ring_end>16000?S.ring_end-16000:0;if(from<S.ring_first)from=S.ring_first;S.capture_next=from;
  S.turn=1;S.server_turn=1;S.turn_deadline=S.now+S.turn_limit;S.continue_turn=S.run_end=S.early_tts=S.tts_done=0;S.tts_url[0]=S.next_url[0]=0;S.announcement=0;S.pipeline=1;profile("listening");status_write();return 0;
@@ -818,21 +820,21 @@ static int service_execute(const void *p,size_t n){struct svc_value v[5];unsigne
  char text[SERVICE_TEXT_MAX+1],escaped[2*SERVICE_TEXT_MAX+16],args[2*SERVICE_TEXT_MAX+64];
  if(service_call(p,n,v,NELEM(v),&count))return -1;
  if(key==SERVICE_ANNOUNCE_KEY){if(count!=1||svc_text(&v[0],text,sizeof text)||!svc_plain_text(text)){fprintf(stderr,"esphomed: announce refused: text must be 1 to %u bytes with no control characters\n",SERVICE_TEXT_MAX);return -1;}
-  if(S.turn||S.playing)return 0;json_escape(escaped,sizeof escaped,text);snprintf(args,sizeof args,"{\"text\":\"%s\"}",escaped);return job(S.audio_path,"speak",args,0,0)?-1:0;}
+  if(S.turn||S.playing||S.ic_phase>=2)return 0;json_escape(escaped,sizeof escaped,text);snprintf(args,sizeof args,"{\"text\":\"%s\"}",escaped);return job(S.audio_path,"speak",args,0,0)?-1:0;}
  if(key==SERVICE_PLAY_SOUND_KEY){char name[SERVICE_NAME_MAX+2];if(count!=1||svc_text(&v[0],name,sizeof name)||!svc_sound_name(name))return -1;
-  if(S.turn||S.playing)return 0;snprintf(args,sizeof args,"{\"name\":\"%s\"}",name);return job(S.audio_path,"sample",args,0,0)?-1:0;}
+  if(S.turn||S.playing||S.ic_phase>=2)return 0;snprintf(args,sizeof args,"{\"name\":\"%s\"}",name);return job(S.audio_path,"sample",args,0,0)?-1:0;}
  /* set_room_eq: filters is room_eq.h's compact list ("" clears), enabled 0 or 1. */
  if(key==SERVICE_SET_ROOM_EQ_KEY){char list[LE_ROOM_LIST_MAX];struct le_room_eq r;int enabled;memset(&r,0,sizeof r);
   if(count!=2||ep_get_text(v[0].data,v[0].length,4,list,sizeof list)||le_room_parse_list(list,strlen(list),&r)<0||svc_int(&v[1],&enabled)||(enabled!=0&&enabled!=1))return -1;
   return room_eq_set(enabled,list);}
  /* room_eq_sweep: repeats 1-16 plays the calibration sweep, 0 stops it. */
  if(key==SERVICE_ROOM_EQ_SWEEP_KEY){int repeats;if(count!=1||svc_int(&v[0],&repeats)||repeats<0||repeats>LE_ROOM_SWEEP_REPEATS_MAX)return -1;
-  if(!repeats)return job(S.audio_path,"room_sweep_stop","{}",0,0)?-1:0;if(S.turn||S.playing)return 0;
+  if(!repeats)return job(S.audio_path,"room_sweep_stop","{}",0,0)?-1:0;if(S.turn||S.playing||S.ic_phase>=2)return 0;
   snprintf(args,sizeof args,"{\"repeats\":%d}",repeats);return job(S.audio_path,"room_sweep",args,0,0)?-1:0;}
  /* room_ident: play this Echo's identifying chord, slot 0..slots-1 of slots 1-8, so the room EQ page can
   * tell which Echo the phone is nearest. audiod refuses it while a sweep plays. */
  if(key==SERVICE_ROOM_IDENT_KEY){int slot,slots;if(count!=2||svc_int(&v[0],&slot)||svc_int(&v[1],&slots)||slots<1||slots>LE_ROOM_IDENT_SLOTS_MAX||slot<0||slot>=slots)return -1;
-  if(S.turn||S.playing)return 0;snprintf(args,sizeof args,"{\"slot\":%d,\"slots\":%d}",slot,slots);return job(S.audio_path,"room_ident",args,0,0)?-1:0;}
+  if(S.turn||S.playing||S.ic_phase>=2)return 0;snprintf(args,sizeof args,"{\"slot\":%d,\"slots\":%d}",slot,slots);return job(S.audio_path,"room_ident",args,0,0)?-1:0;}
  if(key==SERVICE_SET_RING_KEY){char colour[8],effect[16];unsigned r,g,b;int index,seconds;
   if(count!=3||svc_text(&v[0],colour,sizeof colour)||svc_colour(colour,&r,&g,&b))return -1;
   if(svc_text(&v[1],effect,sizeof effect))return -1;index=svc_effect(effect);if(index<0)return -1;
@@ -880,9 +882,9 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  {float lo=0,hi=100,step=1;uint32_t bits;w.length=0;ep_string(&w,1,"reply_volume");ep_fixed32(&w,2,REPLY_KEY);ep_string(&w,3,"Reply volume");ep_string(&w,5,"mdi:account-voice");
  memcpy(&bits,&lo,4);ep_fixed32(&w,6,bits);memcpy(&bits,&hi,4);ep_fixed32(&w,7,bits);memcpy(&bits,&step,4);ep_fixed32(&w,8,bits);ep_uint(&w,10,1);ep_string(&w,11,"%");ep_uint(&w,12,2);(void)send_writer(c,49,&w);}
  /* Settings (#396), config category: wake word on/off (ListEntitiesSwitchResponse) ... */
- w.length=0;ep_string(&w,1,"wake_word");ep_fixed32(&w,2,WAKE_SWITCH_KEY);ep_string(&w,3,"Wake word");ep_string(&w,5,"mdi:account-voice");ep_uint(&w,7,1);(void)send_writer(c,17,&w);
- w.length=0;ep_string(&w,1,"voice_sounds");ep_fixed32(&w,2,SOUNDS_SWITCH_KEY);ep_string(&w,3,"Voice sounds");ep_string(&w,5,"mdi:bell-ring-outline");ep_uint(&w,7,1);(void)send_writer(c,17,&w);
- w.length=0;ep_string(&w,1,"whisper_replies");ep_fixed32(&w,2,WHISPER_SWITCH_KEY);ep_string(&w,3,"Whisper replies");ep_string(&w,5,"mdi:account-voice-off");ep_uint(&w,7,1);(void)send_writer(c,17,&w);
+ w.length=0;ep_string(&w,1,"wake_word");ep_fixed32(&w,2,WAKE_SWITCH_KEY);ep_string(&w,3,"Wake word");ep_string(&w,5,"mdi:account-voice");ep_uint(&w,8,1);(void)send_writer(c,17,&w);
+ w.length=0;ep_string(&w,1,"voice_sounds");ep_fixed32(&w,2,SOUNDS_SWITCH_KEY);ep_string(&w,3,"Voice sounds");ep_string(&w,5,"mdi:bell-ring-outline");ep_uint(&w,8,1);(void)send_writer(c,17,&w);
+ w.length=0;ep_string(&w,1,"whisper_replies");ep_fixed32(&w,2,WHISPER_SWITCH_KEY);ep_string(&w,3,"Whisper replies");ep_string(&w,5,"mdi:account-voice-off");ep_uint(&w,8,1);(void)send_writer(c,17,&w);
  /* ... and the 0-100 numbers (ListEntitiesNumberResponse: min 8, max 9, step 10, unit 11). */
  for(unsigned i=0;i<NELEM(setting_numbers);i++){w.length=0;ep_string(&w,1,setting_numbers[i].id);ep_fixed32(&w,2,setting_numbers[i].key);ep_string(&w,3,setting_numbers[i].label);ep_string(&w,5,setting_numbers[i].icon);put_float(&w,6,0.0f);put_float(&w,7,100.0f);put_float(&w,8,1.0f);ep_uint(&w,10,1);if(setting_numbers[i].unit[0])ep_string(&w,11,setting_numbers[i].unit);ep_uint(&w,12,2);(void)send_writer(c,49,&w);}
  /* ListEntitiesEventResponse, one per button: the gesture is the event type. */
@@ -1140,7 +1142,8 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  case 91:if(S.owner!=(int)idx||S.turn!=1)return 0;if(ep_get_uint(p,n,2,0)||ep_get_uint(p,n,1,0)){cancel_turn("ha_rejected");return 0;}S.turn=2;if(S.server_turn)status_write();return 0;
  case 92:if(S.owner==(int)idx)voice_event(p,n);return 0;
  case 119:if(S.owner!=(int)idx)return -1;if(S.turn){(void)announce_done(0);return 0;}
- if(dnd_blocks_announcements()){(void)announce_done(1);return 0;}
+ /* An open call owns the speaker and the microphones: decline quietly, like Do not disturb does. */
+ if(dnd_blocks_announcements()||S.ic_phase>=2){(void)announce_done(1);return 0;}
  if(ep_get_text(p,n,1,url,sizeof url)||ep_get_text(p,n,3,S.next_url,sizeof S.next_url))return -1;S.turn=3;S.announcement=1;S.voice_open=1;S.turn_deadline=S.now+S.turn_limit;S.continue_turn=!!ep_get_uint(p,n,4,0);snprintf(S.tts_url,sizeof S.tts_url,"%s",url);
  /* Field 3 is HA's preannounce chime (an ffmpeg_proxy WAV), field 1 the announcement: the chime plays first while
   * next_url holds the announcement. A chime that cannot play is skipped, never the announcement. */
@@ -1165,7 +1168,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  if(ep_get_uint(p,n,6,0)){if(ep_get_text(p,n,7,url,sizeof url)||strlen(url)>900)return -1;json_escape(escaped,sizeof escaped,url);snprintf(args,sizeof args,"{\"url\":\"%.1900s\"}",escaped);
  /* Finite announcement completion (type120) belongs to the voice owner.
  * Other clients retain ordinary radio/media controls, never this channel. */
- if(ep_get_uint(p,n,8,0)&&ep_get_uint(p,n,9,0)){if(S.owner!=(int)idx||S.turn)return 0;S.turn=3;S.turn_deadline=S.now+S.turn_limit;if(playback_start(url)<0)turn_clear("playback_error",1);}else if(job(S.radio_path,"play",args,0,0))return -1;}
+ if(ep_get_uint(p,n,8,0)&&ep_get_uint(p,n,9,0)){if(S.owner!=(int)idx||S.turn||S.ic_phase>=2)return 0;S.turn=3;S.turn_deadline=S.now+S.turn_limit;if(playback_start(url)<0)turn_clear("playback_error",1);}else if(job(S.radio_path,"play",args,0,0))return -1;}
  if(ep_get_uint(p,n,2,0)){unsigned command=(unsigned)ep_get_uint(p,n,3,0);const char *cmd=NULL,*transport=NULL;if(command==0)cmd="resume";else if(command==1)cmd="pause";else if(command==2)cmd="stop";else if(command==5)cmd=S.radio_state==2?"pause":"resume";
  if(cmd)transport=media_transport(command);
  if(transport){snprintf(args,sizeof args,"{\"action\":\"%s\"}",transport);if(job(S.sendspin_path,"transport",args,0,0))return -1;}
@@ -1248,33 +1251,47 @@ static void capture_tick(void){if(S.turn!=2||S.owner<0)return;if(mic_muted()){st
  * bus, so the canceller removes it from this Echo's microphones. Both Echos always play the call tones and
  * light the ring while the call is open, so a drop-in call never opens a microphone unannounced. "Stop", the
  * action button or HA's intercom_end hang up; the transport ends it when the peer goes quiet or away. */
-#define INTERCOM_ANSWER_MS 20000U   /* the peer may still be finishing its own reply before it sends */
+#define INTERCOM_ANSWER_MS 45000U   /* the peer may still be finishing its own reply (up to INTERCOM_SETUP_MS) before it sends */
 #define INTERCOM_SETUP_MS 30000U    /* longest this Echo's own turn may hold a call back */
 #define INTERCOM_OWNER "intercom"
+#define INTERCOM_RING_MS 3000U      /* the ring is asserted again this often while a call is open */
+#define INTERCOM_ORPHAN_MS 15000U   /* a call ends when Home Assistant has been gone this long */
 static void intercom_state(struct client *c){unsigned char b[48];struct ep_writer w={b,sizeof b,0,0};
  ep_fixed32(&w,1,INTERCOM_STATE_KEY);ep_string(&w,2,S.ic_phase==3?"connected":S.ic_phase?"calling":"idle");(void)send_writer(c,TEXT_STATE_TYPE,&w);}
 static void intercom_publish(void){int st=S.ic_phase==3?2:S.ic_phase?1:0;if(st==S.ic_sent)return;S.ic_sent=st;
+ /* buttond reads "in_progress" from the status file to decide whether an Action press is a hang-up. */
+ status_write();
  for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].states)intercom_state(&S.clients[i]);}
 static void intercom_bus_close(void){if(S.ic_bus>=0)close(S.ic_bus);S.ic_bus=-1;S.ic_tone_n=S.ic_tone_pos=0;}
+static int intercom_bus_open(void){
+ if(S.ic_bus<0){S.ic_bus=open(S.bus_path,O_WRONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);if(S.ic_bus<0)return -1;le_radio_resample_reset(&S.ic_rs);S.ic_play_at=S.now;}return 0;}
 static void intercom_tone(enum le_intercom_tone t){
- if(S.ic_bus<0){S.ic_bus=open(S.bus_path,O_WRONLY|O_NONBLOCK|O_CLOEXEC|O_NOFOLLOW);if(S.ic_bus<0)return;le_radio_resample_reset(&S.ic_rs);S.ic_play_at=S.now;}
+ if(intercom_bus_open())return;
  S.ic_tone_n=le_intercom_tone(t,S.ic_tone,LE_INTERCOM_TONE_MAX);S.ic_tone_pos=0;}
-static void intercom_ring(int on){(void)job(S.led_path,"pattern",on?"{\"name\":\"solid\",\"r\":40,\"g\":210,\"b\":120,\"brightness\":100,\"repeats\":0,\"owner\":\"" INTERCOM_OWNER "\"}":"{\"name\":\"stop\",\"owner\":\"" INTERCOM_OWNER "\"}",0,0);}
+static void intercom_ring(int on){S.ic_ring_at=S.now;(void)job(S.led_path,"pattern",on?"{\"name\":\"solid\",\"r\":40,\"g\":210,\"b\":120,\"brightness\":100,\"repeats\":0,\"owner\":\"" INTERCOM_OWNER "\"}":"{\"name\":\"stop\",\"owner\":\"" INTERCOM_OWNER "\"}",0,0);}
 static int intercom_request(const char *peer,const char *token,int caller,const char *room){
  if(S.ic_phase){fprintf(stderr,"esphomed: intercom call ignored: already on a call\n");return 0;}
+ /* Room audio never leaves the local network, whoever asks. */
+ if(!le_intercom_peer_allowed(peer)){fprintf(stderr,"esphomed: intercom call ignored: the peer is not a local address\n");return 0;}
+ /* Do not disturb is enforced here too, not only by Home Assistant: nobody drops in on a quiet room. */
+ if(!caller&&dnd_on()){fprintf(stderr,"esphomed: intercom call ignored: Do not disturb is on\n");return 0;}
  snprintf(S.ic_peer,sizeof S.ic_peer,"%s",peer);snprintf(S.ic_token,sizeof S.ic_token,"%s",token);snprintf(S.ic_room,sizeof S.ic_room,"%s",room);
- S.ic_caller=caller;S.ic_phase=1;S.ic_setup_at=S.now;fprintf(stderr,"esphomed: intercom call %s %s\n",caller?"to":"from",room[0]?room:peer);intercom_publish();return 0;}
+ S.ic_caller=caller;S.ic_phase=1;S.ic_setup_at=S.ic_ha_at=S.now;fprintf(stderr,"esphomed: intercom call %s %s\n",caller?"to":"from",room[0]?room:peer);intercom_publish();return 0;}
 static void intercom_hang_up(const char *why,int bye){int open_call=S.ic_phase>=2;if(!S.ic_phase)return;
  le_intercom_stop(&S.ic,bye&&open_call);S.ic_phase=0;mbedtls_platform_zeroize(S.ic_token,sizeof S.ic_token);
- fprintf(stderr,"esphomed: intercom call ended (%s)\n",why);if(open_call){intercom_ring(0);intercom_tone(LE_INTERCOM_TONE_END);}intercom_publish();}
+ fprintf(stderr,"esphomed: intercom call ended (%s)\n",why);if(open_call){intercom_ring(0);S.ic_ring_off=2;intercom_tone(LE_INTERCOM_TONE_END);}intercom_publish();}
 static void intercom_begin(void){
- if(le_intercom_start(&S.ic,S.ic_peer,S.ic_peer_port,S.ic_port,S.ic_token,S.ic_caller,S.now)){fprintf(stderr,"esphomed: intercom call could not open its socket\n");S.ic_phase=0;intercom_publish();return;}
+ /* No call without its announcement: if the speaker bus cannot be opened the start tone cannot play, so the
+  * call is refused rather than opened silently. */
+ if(intercom_bus_open()){fprintf(stderr,"esphomed: intercom call refused: the speaker bus is not available\n");S.ic_phase=0;mbedtls_platform_zeroize(S.ic_token,sizeof S.ic_token);intercom_publish();return;}
+ if(le_intercom_start(&S.ic,S.ic_peer,S.ic_peer_port,S.ic_port,S.ic_token,S.ic_caller,S.now)){fprintf(stderr,"esphomed: intercom call could not open its socket\n");S.ic_phase=0;mbedtls_platform_zeroize(S.ic_token,sizeof S.ic_token);intercom_bus_close();intercom_publish();return;}
  S.ic_phase=2;S.ic_send=S.ring_end;S.ic_last_send=S.now;intercom_tone(LE_INTERCOM_TONE_START);intercom_ring(1);intercom_publish();}
 /* Local speech to the peer. Muted or without a mic stream it sends silence, which also keeps the call alive
- * until the silence limit ends it. */
+ * until the silence limit ends it. It also sends silence until the start tone has been written to the
+ * speaker, so the room is told before it is heard. */
 static void intercom_send_tick(void){int16_t f[LE_INTERCOM_FRAME];if(S.ic_phase<2)return;
  if(S.ic_send<S.ring_first||S.ic_send>S.ring_end)S.ic_send=S.ring_end;
- for(unsigned i=0;i<4&&S.ring_end-S.ic_send>=LE_INTERCOM_FRAME;i++){int quiet=mic_muted();for(unsigned k=0;k<LE_INTERCOM_FRAME;k++)f[k]=quiet?0:S.ring[(S.ic_send+k)%RING_SAMPLES];
+ for(unsigned i=0;i<4&&S.ring_end-S.ic_send>=LE_INTERCOM_FRAME;i++){int quiet=mic_muted()||S.ic_bus<0||S.ic_tone_pos<S.ic_tone_n;for(unsigned k=0;k<LE_INTERCOM_FRAME;k++)f[k]=quiet?0:S.ring[(S.ic_send+k)%RING_SAMPLES];
   (void)le_intercom_send(&S.ic,f,S.now);S.ic_send+=LE_INTERCOM_FRAME;S.ic_last_send=S.now;}
  if(S.now-S.ic_last_send>=200){memset(f,0,sizeof f);(void)le_intercom_send(&S.ic,f,S.now);S.ic_last_send=S.now;}}
 /* The peer's audio, with the call tones mixed in, at real time with a 40 ms lead; the bus closes once the
@@ -1287,6 +1304,11 @@ static void intercom_play_tick(void){if(S.ic_bus<0)return;if(S.now>S.ic_play_at+
   S.ic_play_at+=LE_INTERCOM_FRAME/16U;if(!have)continue;
   m=le_radio_resample(&S.ic_rs,f,(int)LE_INTERCOM_FRAME,1,16000,out,1024);if(m>0&&write(S.ic_bus,out,(size_t)m*4)<0){/* a full bus drops the frame */}}}
 static void intercom_tick(void){
+ /* One dropped LED job must not leave an open call without its ring, or the ring lit after it. */
+ if(S.ic_phase>=2&&S.now-S.ic_ring_at>=INTERCOM_RING_MS)intercom_ring(1);
+ if(!S.ic_phase&&S.ic_ring_off&&S.now-S.ic_ring_at>=1000){S.ic_ring_off--;intercom_ring(0);}
+ /* Home Assistant set the call up and is the only remote way to end it. */
+ if(S.ic_phase){int ha=0;for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].hello)ha=1;if(ha)S.ic_ha_at=S.now;else if(S.now-S.ic_ha_at>=INTERCOM_ORPHAN_MS)intercom_hang_up("Home Assistant went away",1);}
  if(S.ic_phase==1){if(!S.turn&&!S.playing)intercom_begin();else if(S.now-S.ic_setup_at>=INTERCOM_SETUP_MS)intercom_hang_up("this Echo stayed busy",0);}
  if(S.ic_phase>=2){enum le_intercom_end e;if(le_intercom_receive(&S.ic,S.now)>0&&S.ic_phase==2){S.ic_phase=3;intercom_publish();}
   e=le_intercom_check(&S.ic,S.now);if(e==LE_INTERCOM_END_PEER_LOST&&S.ic_phase==2&&S.now-S.ic.started_ms<INTERCOM_ANSWER_MS)e=LE_INTERCOM_RUNNING;

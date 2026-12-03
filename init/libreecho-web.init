@@ -181,7 +181,33 @@ startup_services_ready() {
             ;;
         *) return 1 ;;
     esac
+    # The Home Assistant daemon only runs while its integration bit is set.
+    # With voice switched off (or before setup) it is stopped on purpose, and
+    # startup must still be reported ready, or the ring never leaves its
+    # startup animation and setup times out.
+    case "$(home_assistant_integration_state)" in
+        disabled) return 0 ;;
+    esac
     esphome_service_ready
+}
+
+home_assistant_integration_state() {
+    integrations=
+    if [ -r "$CONFIG_FILE" ]; then
+        integrations=$(sed -n \
+            's/.*"integrations"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' \
+            "$CONFIG_FILE" 2>/dev/null | sed -n '1p' | tr -d '[:space:]')
+    fi
+    case "$integrations" in
+        ''|*[!0-9]*) printf '%s\n' disabled ;;
+        *)
+            if [ $((integrations & 1)) -ne 0 ]; then
+                printf '%s\n' enabled
+            else
+                printf '%s\n' disabled
+            fi
+            ;;
+    esac
 }
 
 esphome_service_ready() {

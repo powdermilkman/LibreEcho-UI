@@ -445,6 +445,12 @@ static int check_operators(const struct fb_view *v, size_t operators,
     return 0;
 }
 
+/* Feature frames a model may take per inference. The wake worker feeds 80 ms
+ * blocks, and the first one yields six frames; a model that needs more gives
+ * no score for that block, which the worker treats as a failed engine. Such a
+ * model would be accepted and then never wake, so it is refused here. */
+#define LE_WAKE_MODEL_STRIDE_MAX 6
+
 static int check_subgraph(const struct fb_view *v, size_t model, size_t subgraph,
                           char *reason, size_t reason_size)
 {
@@ -474,7 +480,8 @@ static int check_subgraph(const struct fb_view *v, size_t model, size_t subgraph
     if (tensor_named(v, tensors, (uint32_t)input_index, &tensor) < 0 ||
         !tensor_type_is(v, tensor, TFLITE_TENSOR_INT8) ||
         tensor_shape(v, tensor, dims, 8, &count) < 0 || count != 3 ||
-        dims[0] != 1 || dims[1] <= 0 || dims[2] != 40)
+        dims[0] != 1 || dims[1] <= 0 || dims[1] > LE_WAKE_MODEL_STRIDE_MAX ||
+        dims[2] != 40)
         return fail(reason, reason_size, "model input is not int8 [1, N, 40]");
     if (tensor_named(v, tensors, (uint32_t)output_index, &tensor) < 0 ||
         !tensor_type_is(v, tensor, TFLITE_TENSOR_UINT8) ||

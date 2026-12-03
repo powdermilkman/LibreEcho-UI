@@ -52,11 +52,11 @@ class SettingsEntities(Settings):
   self.subscribe()
   self.assertEqual([t for t,_ in self.listed][4:10],[17,17,17,49,49,49])
   sw=all_fields(self.listed[4][1])
-  self.assertIn((1,b'wake_word'),sw);self.assertIn((2,struct.pack('<I',WAKE_SWITCH)),sw);self.assertIn((7,1),sw)
+  self.assertIn((1,b'wake_word'),sw);self.assertIn((2,struct.pack('<I',WAKE_SWITCH)),sw);self.assertIn((8,1),sw)  # entity_category CONFIG, not disabled_by_default
   sw=all_fields(self.listed[5][1])
-  self.assertIn((1,b'voice_sounds'),sw);self.assertIn((2,struct.pack('<I',SOUNDS_SWITCH)),sw);self.assertIn((7,1),sw)
+  self.assertIn((1,b'voice_sounds'),sw);self.assertIn((2,struct.pack('<I',SOUNDS_SWITCH)),sw);self.assertIn((8,1),sw)  # entity_category CONFIG, not disabled_by_default
   sw=all_fields(self.listed[6][1])
-  self.assertIn((1,b'whisper_replies'),sw);self.assertIn((2,struct.pack('<I',WHISPER_SWITCH)),sw);self.assertIn((7,1),sw)
+  self.assertIn((1,b'whisper_replies'),sw);self.assertIn((2,struct.pack('<I',WHISPER_SWITCH)),sw);self.assertIn((8,1),sw)  # entity_category CONFIG, not disabled_by_default
   for idx,(object_id,key) in zip((7,8,9),((b'volume',VOLUME),(b'wake_word_sensitivity',SENSITIVITY),(b'led_brightness',LED_BRIGHTNESS))):
    f=all_fields(self.listed[idx][1])
    self.assertIn((1,object_id),f);self.assertIn((2,struct.pack('<I',key)),f);self.assertIn((10,1),f)  # entity_category CONFIG

@@ -2010,6 +2010,15 @@ static int wake_set(struct le_backend *b, const char *word)
     char escaped[LE_TEXT * 2], args[LE_TEXT * 2 + 16];
     (void)b;
     if (!word || !word[0] || strlen(word) >= LE_TEXT) return LE_INVALID;
+    /* The saved "wake word" is the phrase of whichever model waked runs, and
+     * waked's set_word only knows the stock word. A different phrase belongs
+     * to an owner-staged model (the image's default word included), which the
+     * model store selects, not this call; a restore or an import that hands
+     * such a phrase back has nothing to apply here. Sending it would be
+     * refused, and at boot that failed the whole settings restore on every
+     * retry. */
+    if (strcmp(word, "Alexa") && strcmp(word, "alexa"))
+        return LE_OK;
     json_escape(escaped, sizeof(escaped), word);
     if (snprintf(args, sizeof(args), "{\"word\":\"%s\"}", escaped) >= (int)sizeof(args)) return LE_INVALID;
     return adapter_json_command(LE_ADAPTER_WAKEWORD_SOCK, "set_word", args);
