@@ -251,6 +251,23 @@ static void feed_block(struct scenario *scenario, float score1, float score2,
   assert(consumed_blocks == before + 1);
 }
 
+/*
+ * The worker writes and removes tuner files after it has consumed a block,
+ * so a file's arrival or removal is waited for, not assumed, once feed returns.
+ */
+static int file_settles(const char *path, off_t more_than, int present) {
+  struct stat st;
+  unsigned int wait;
+
+  for (wait = 0; wait < 20000; ++wait) {
+    int there = stat(path, &st) == 0 && st.st_size > more_than;
+    if (present ? there : stat(path, &st) != 0)
+      return 1;
+    short_sleep();
+  }
+  return 0;
+}
+
 static void feed(struct scenario *scenario, float score, float vad) {
   feed_block(scenario, score, 0.0f, vad);
 }
@@ -550,7 +567,7 @@ int main(void) {
     assert(stat(path, &st) != 0);
     le_wake_worker_tuner_watch(&scenario.worker);
     feed(&scenario, 0.10f, 0.0f);
-    assert(stat(path, &st) == 0 && st.st_size > 0);
+    assert(file_settles(path, 0, 1));
     /* A near miss: over the 0.3 floor, under the 0.9 cutoff, then quiet. */
     feed(&scenario, 0.6f, 0.9f);
     feed(&scenario, 0.7f, 0.9f);
@@ -558,10 +575,10 @@ int main(void) {
       feed(&scenario, 0.05f, 0.0f);
     assert(scenario.capture.count == 0);
     snprintf(path, sizeof(path), "%s/wake-0.wav", tuner);
-    assert(stat(path, &st) == 0 && st.st_size > 44);
+    assert(file_settles(path, 44, 1));
     le_wake_worker_tuner_forget(&scenario.worker);
     feed(&scenario, 0.05f, 0.0f);
-    assert(stat(path, &st) != 0);
+    assert(file_settles(path, 0, 0));
     finish(&scenario, &metrics);
     assert(unsetenv("LIBREECHO_TUNER_DIR") == 0);
     rmdir(tuner);
