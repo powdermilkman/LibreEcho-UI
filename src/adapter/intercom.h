@@ -84,6 +84,11 @@ struct le_intercom {
 /* Parse 32 hex digits into a token. Returns 0 on success. */
 int le_intercom_parse_token(const char *hex, uint8_t token[LE_INTERCOM_TOKEN_BYTES]);
 
+/* Whether a call may go to this dotted IPv4 address: only a private, link-local
+ * or loopback unicast address, so a call can never carry room audio off the
+ * local network. Returns 1 when allowed. */
+int le_intercom_peer_allowed(const char *peer_ip);
+
 void le_intercom_init(struct le_intercom *ic);
 
 /* Open the UDP socket on local_port (LE_INTERCOM_PORT normally; tests use

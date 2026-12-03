@@ -77,7 +77,8 @@ int le_intercom_start(struct le_intercom *ic, const char *peer_ip,
     memset(&ic->peer, 0, sizeof ic->peer);
     ic->peer.sin_family = AF_INET;
     ic->peer.sin_port = htons((uint16_t)peer_port);
-    if (inet_pton(AF_INET, peer_ip, &ic->peer.sin_addr) != 1)
+    if (!le_intercom_peer_allowed(peer_ip) ||
+        inet_pton(AF_INET, peer_ip, &ic->peer.sin_addr) != 1)
         return -1;
     if (le_intercom_parse_token(token_hex, ic->token) < 0)
         return -1;
@@ -169,6 +170,31 @@ static void accept_audio(struct le_intercom *ic, uint16_t seq,
         ic->last_voice_ms = now_ms;
 }
 
+int le_intercom_peer_allowed(const char *peer_ip)
+{
+    struct in_addr ip;
+    uint32_t a;
+
+    if (!peer_ip || inet_pton(AF_INET, peer_ip, &ip) != 1)
+        return 0;
+    a = ntohl(ip.s_addr);
+    return (a >> 24) == 10 ||                 /* 10.0.0.0/8 */
+           (a >> 20) == ((172U << 4) | 1) ||  /* 172.16.0.0/12 */
+           (a >> 16) == ((192U << 8) | 168) ||/* 192.168.0.0/16 */
+           (a >> 16) == ((169U << 8) | 254) ||/* 169.254.0.0/16 */
+           (a >> 24) == 127;                  /* loopback (tests) */
+}
+
+/* Constant-time: the token is the call's only secret. */
+static int token_equal(const uint8_t *a, const uint8_t *b)
+{
+    uint8_t diff = 0;
+
+    for (unsigned i = 0; i < LE_INTERCOM_TOKEN_BYTES; i++)
+        diff |= (uint8_t)(a[i] ^ b[i]);
+    return diff == 0;
+}
+
 int le_intercom_receive(struct le_intercom *ic, uint64_t now_ms)
 {
     uint8_t packet[LE_INTERCOM_PACKET + 1];
@@ -176,7 +202,9 @@ int le_intercom_receive(struct le_intercom *ic, uint64_t now_ms)
 
     if (ic->state != LE_INTERCOM_ACTIVE)
         return 0;
-    for (;;) {
+    /* At most this many datagrams per call: a flood to the call port must not
+     * hold the daemon's single event loop. A real peer sends one per 20 ms. */
+    for (unsigned budget = 64; budget; budget--) {
         struct sockaddr_in from;
         socklen_t from_len = sizeof from;
         ssize_t n = recvfrom(ic->fd, packet, sizeof packet, MSG_DONTWAIT,
@@ -189,8 +217,7 @@ int le_intercom_receive(struct le_intercom *ic, uint64_t now_ms)
             from.sin_addr.s_addr != ic->peer.sin_addr.s_addr)
             continue;
         if ((size_t)n < LE_INTERCOM_HEADER || memcmp(packet, MAGIC, 4) ||
-            packet[4] != 1 ||
-            memcmp(packet + 8, ic->token, LE_INTERCOM_TOKEN_BYTES))
+            packet[4] != 1 || !token_equal(packet + 8, ic->token))
             continue;
         seq = (uint16_t)(packet[6] | (packet[7] << 8));
         if (packet[5] == KIND_BYE && (size_t)n == LE_INTERCOM_HEADER) {

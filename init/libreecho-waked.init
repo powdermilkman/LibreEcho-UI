@@ -178,6 +178,32 @@ ensure_owner_vad() {
     done
 }
 
+# The engine also takes the "stop" word from the selected word's parent, so an
+# owner-staged word (the seeded default included) needs it beside vad, or
+# "stop" is never heard for timers, replies and calls. It is optional: a
+# payload without it, or a failed copy, leaves the owner word running without
+# a stop word. The copy follows the payload, so an update's newer model is
+# picked up.
+ensure_owner_stop() {
+    source_dir=$BUNDLED_MODEL_ROOT/stop
+    target_dir=$WAKE_MODEL_BASE/stop
+    model_files_present "$source_dir" stop || return 0
+    if model_files_present "$target_dir" stop &&
+       cmp -s "$source_dir/stop.tflite" "$target_dir/stop.tflite" &&
+       cmp -s "$source_dir/stop.json" "$target_dir/stop.json"; then
+        return 0
+    fi
+    rm -rf "$target_dir.seeding"
+    mkdir -p "$target_dir.seeding" || return 0
+    for suffix in tflite json; do
+        cp "$source_dir/stop.$suffix" "$target_dir.seeding/stop.$suffix" || {
+            rm -rf "$target_dir.seeding"; return 0; }
+    done
+    rm -rf "$target_dir"
+    mv "$target_dir.seeding" "$target_dir" || rm -rf "$target_dir.seeding"
+    return 0
+}
+
 # Copies the payload's default owner word into $WAKE_MODEL_BASE once and selects
 # it when nothing is selected yet. Any problem leaves the stock word in place.
 seed_default_owner_model() {
@@ -350,6 +376,7 @@ start_service() {
     SELECTED_MODEL_ROOT=$(custom_model_root)
     if [ -n "$SELECTED_MODEL_ROOT" ]; then
         if ensure_owner_vad; then
+            ensure_owner_stop
             build_args "$SELECTED_MODEL_ROOT"
             model_note "using owner-staged model $MODEL_DIR"
         else

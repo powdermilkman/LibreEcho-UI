@@ -135,6 +135,10 @@ start_sound_events() {
     [ -x "$SOUND_DAEMON" ] && [ -f "$SOUND_MODEL" ] || return 0
     [ -n "$(sound_pids)" ] && return 0
     mkdir -p "$(dirname "$SOUND_PIDFILE")" "$(dirname "$SOUND_LOGFILE")"
+    # soundd reads the sound_events setting from LE_CONFIG_PATH and falls back
+    # to the read-only factory file, where the owner's choice never lands.
+    LE_CONFIG_PATH=$CONFIG
+    export LE_CONFIG_PATH
     if command -v setsid >/dev/null 2>&1; then
         setsid "$SOUND_DAEMON" --model "$SOUND_MODEL" --foreground \
             </dev/null >>"$SOUND_LOGFILE" 2>&1 &

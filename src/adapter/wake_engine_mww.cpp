@@ -488,8 +488,11 @@ private:
             std::nearbyint(feature / static_cast<double>(model->input_scale) +
                            model->input_zero_point);
 
-        input[row * kFeatureChannels + channel] =
-            static_cast<int8_t>(static_cast<int>(quantized));
+        /* Saturate like the reference front end: a loud frame must not wrap
+         * to the other end of the int8 range. */
+        input[row * kFeatureChannels + channel] = static_cast<int8_t>(
+            quantized < -128.0 ? -128 : quantized > 127.0 ? 127
+                                                          : static_cast<int>(quantized));
       }
     }
     const auto started = std::chrono::steady_clock::now();

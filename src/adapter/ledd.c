@@ -800,6 +800,9 @@ static int hardware_write_pixels(const struct hardware *hw,
  * (The function names are the old night mode's; per-pixel renderers call
  * night_capped().)
  */
+/* Lowest brightness (percent) the intercom call ring is drawn at. */
+#define INTERCOM_RING_FLOOR 15
+
 static int quiet_cap_active(const struct daemon_context *ctx)
 {
     return ctx->dnd_active;
@@ -809,6 +812,12 @@ static unsigned int quiet_cap(const struct daemon_context *ctx)
 {
     int cap = ctx->dnd.quiet_brightness;
 
+    /* An open intercom call means a microphone is streaming to another room.
+     * Its ring is the only sign of that on this Echo, so Do not disturb may
+     * dim it but never to nothing (a quiet brightness of 0 otherwise would). */
+    if (ctx->pattern_active && !strcmp(ctx->pattern_owner, "intercom") &&
+        cap < INTERCOM_RING_FLOOR)
+        cap = INTERCOM_RING_FLOOR;
     return cap < 0 ? 0U : cap > 100 ? 100U : (unsigned int)cap;
 }
 

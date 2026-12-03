@@ -19,10 +19,13 @@
 /* The folder that holds the bundled VAD model shares the model root but is
  * not a selectable wake word. */
 #define VAD_FOLDER_NAME "vad"
+/* So does the bundled stop word, which the init script copies beside it. */
+#define STOP_FOLDER_NAME "stop"
 
 static int reserved_name(const char *name)
 {
-    return !strcmp(name, LE_WAKE_MODEL_STOCK_NAME) || !strcmp(name, VAD_FOLDER_NAME);
+    return !strcmp(name, LE_WAKE_MODEL_STOCK_NAME) || !strcmp(name, VAD_FOLDER_NAME) ||
+           !strcmp(name, STOP_FOLDER_NAME);
 }
 
 /* Builds "<folder>/<name><suffix>"; returns the number of bytes written or -1. */

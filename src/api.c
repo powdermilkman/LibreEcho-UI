@@ -1146,9 +1146,21 @@ int api_apply_persisted_configuration(struct api_context *c, char *unrestored,
         APPLY_CONFIG("stop sensitivity",
                  le_tuner_command(c->backend, "set_stop_sensitivity", stop_args));
     }
-    if (json_get_bool(saved, "do_not_disturb", &value) > 0)
-        APPLY_CONFIG("do not disturb",
-                 le_set_do_not_disturb(c->backend, value));
+    /* dnd.json is the source of truth for Do not disturb: the web daemon,
+     * Home Assistant and the schedule all write it, and it survives a reboot
+     * by itself. The "do_not_disturb" key here is only a snapshot of whether
+     * it was active when some setting was last saved; re-applying it as a
+     * manual switch at boot forced Do not disturb on (or off) against the
+     * schedule and undid changes made from Home Assistant. It is applied only
+     * when no dnd.json exists yet, which is an install upgraded from a
+     * release that kept the switch here. */
+    {
+        struct le_dnd dnd_file;
+        if (le_dnd_load(NULL, &dnd_file) == 0 &&
+            json_get_bool(saved, "do_not_disturb", &value) > 0)
+            APPLY_CONFIG("do not disturb",
+                     le_set_do_not_disturb(c->backend, value));
+    }
     if (json_get_bool(saved, "hostname_persisted",
                       &hostname_persisted) > 0 &&
         hostname_persisted &&
