@@ -1463,10 +1463,11 @@ static void read_microphone_mix(struct le_audio_state *o)
 {
     char response[LE_ADAPTER_MSG_MAX];
     char mode[sizeof(o->microphone_mix)];
-    int lane;
+    int lane, null_enabled;
 
     strcpy(o->microphone_mix, "beamformer");
     o->microphone_lane = -1;
+    o->microphone_null = 0;
     if (adapter_command(LE_ADAPTER_MIC_SOCK, "status", NULL,
                         response, sizeof(response)) != LE_OK)
         return;
@@ -1475,6 +1476,8 @@ static void read_microphone_mix(struct le_audio_state *o)
     if (json_get_int(response, "microphone_lane", &lane) > 0 &&
         lane >= -1 && lane <= 6)
         o->microphone_lane = lane;
+    if (json_get_bool(response, "microphone_null", &null_enabled) > 0)
+        o->microphone_null = null_enabled;
 }
 
 static int microphone_mix(struct le_backend *b, const char *mode)
@@ -1497,6 +1500,15 @@ static int microphone_lane(struct le_backend *b, int lane)
         return LE_INVALID;
     snprintf(args, sizeof(args), "{\"lane\":%d}", lane);
     return adapter_json_command(LE_ADAPTER_MIC_SOCK, "set_lane", args);
+}
+
+/* The learned null toward steady noise (le_beamformer_null) on or off. */
+static int microphone_null(struct le_backend *b, int enabled)
+{
+    (void)b;
+    return adapter_json_command(LE_ADAPTER_MIC_SOCK, "set_null",
+                                enabled ? "{\"enabled\":true}"
+                                        : "{\"enabled\":false}");
 }
 
 static int tone(struct le_backend *b)
@@ -3609,7 +3621,8 @@ static const struct le_backend_ops ops = {
     duck_percent,
     tuner_command,
     room_eq, room_sweep, room_ident,
-    dnd_get, dnd_put
+    dnd_get, dnd_put,
+    microphone_null
 };
 
 int le_linux_create(struct le_backend *b, const char *cfg)

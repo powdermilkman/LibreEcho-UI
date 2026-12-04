@@ -29,15 +29,21 @@
 #define LE_VOICE_AEC_GUARD_SETTLE_FRAMES 200U
 #define LE_VOICE_AEC_GUARD_CHECK_FRAMES 100U
 /*
- * A move needs both a clear peak and a filter that is actually removing
- * echo, so music the microphones barely pick up (or a filter fitted to noise,
- * whose biggest tap stands ~9-14 dB over the mean by chance) never walks
- * the cursor away.  Peak: tap energy over the mean tap energy (18 dB; a
- * converged filter on real echo shows 30+ dB).  ERLE: mic over output energy
- * across the last check window (6 dB, a 4x energy ratio).
+ * A move needs a clear peak, so music the microphones barely pick up (or a
+ * filter fitted to noise, whose biggest tap stands ~9-14 dB over the mean by
+ * chance) never walks the cursor away.  Peak: tap energy over the mean tap
+ * energy (18 dB; a converged filter on real echo shows 20-30+ dB).  On top,
+ * either the filter is already removing echo (ERLE, mic over output energy
+ * across the last check window, 6 dB = 4x) or the peak sat in the same place
+ * (within the tolerance) for LE_VOICE_AEC_GUARD_REPEAT_CHECKS checks in a
+ * row.  The second way matters: an echo near the end of the tail can only be
+ * modelled in part, so ERLE stays low (1.2 dB on a real Echo with the peak at
+ * 184.5 ms, 23 dB clear) until the move it would be waiting for.  A chance
+ * peak in noise does not stay put.
  */
 #define LE_VOICE_AEC_GUARD_MIN_PEAK_RATIO 63.0f
 #define LE_VOICE_AEC_GUARD_MIN_ERLE 4.0
+#define LE_VOICE_AEC_GUARD_REPEAT_CHECKS 3U
 
 /* Keeps the echo canceller from using a filter that belongs to a previous
  * playback session or to a reference stream that lost packets. Detection
@@ -59,6 +65,9 @@ struct le_voice_aec_guard {
     unsigned int delay_resets;
     int last_peak_sample;
     float last_peak_ratio;
+    /* Where the clear peak sat at the last checks, and how many in a row. */
+    int steady_peak_sample;
+    unsigned int steady_peak_checks;
     /* Mic and output energy since the last delay check. */
     double window_mic;
     double window_clean;

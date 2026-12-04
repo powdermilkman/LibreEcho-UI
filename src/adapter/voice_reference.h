@@ -15,10 +15,13 @@
 #define LE_VOICE_REFERENCE_RING_SAMPLES 16384U
 /* Where a playback session starts reading before the delay is known: this
  * many ms of reference behind what the engine has published by now.  Kept
- * short of the real delay (~100 ms, not measured yet) on purpose: a
- * reference that leads the echo can still be cancelled, one that trails it
- * cannot. */
-#define LE_VOICE_REFERENCE_DEFAULT_HOLDBACK_MS 60U
+ * short of the real delay on purpose: a reference that leads the echo can
+ * still be cancelled, one that trails it cannot.  A real Echo playing music
+ * with 60 ms here showed the echo 184.5 ms into the filter (so ~235 ms in
+ * all) and ran out of reference in most frames, so 200 ms puts the echo
+ * ~45 ms in, inside the tail with room either way, and the delay tracker
+ * (voice_aec_guard.h) takes it the rest of the way. */
+#define LE_VOICE_REFERENCE_DEFAULT_HOLDBACK_MS 200U
 
 struct le_voice_reference_header {
     uint32_t magic;

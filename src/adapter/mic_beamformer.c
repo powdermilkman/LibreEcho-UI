@@ -34,6 +34,42 @@
  * pointing the wrong way; with it, the beam stays on the last talker.
  */
 #define BEAM_ACTIVE_SCORE 2.0f
+/*
+ * Spatial score.  A loud source that stays put (a TV, a game, music from
+ * another speaker) raises every beam, the beam facing it most, and its
+ * loudness and colour keep changing, so power over a per-beam floor jumps
+ * around on all beams and the selection used to wander between them
+ * (24 switches a minute on a real Echo in front of a TV) and settle on the
+ * TV side.  So beams are also compared against their own long-term level, per
+ * sub-band, by their share of the band's energy: each beam's share is
+ * compared with its long-term share (an ~8 s average of the share, every hop
+ * counted alike, so loudness does not weigh in).  A steady source's spatial
+ * pattern becomes the long-term shares, so it scores ~1 on every beam
+ * however loud it gets or whatever its colour; a talker who starts from a
+ * new direction raises their beam's share and scores above 1 there.  The
+ * long-term shares follow four times slower while the selected beam stands
+ * out within BEAM_TALK_HOPS (3 s) of being chosen, so a wake word does not
+ * teach them the talker; only that long, or a beam that stood out by chance
+ * would keep them slow and itself standing out.  For the first 2 s they
+ * follow fast, so start-up does not leave them on one unlucky first hop.
+ */
+static const unsigned int beam_band_first[LE_BEAM_BANDS + 1] = {5, 13, 25, 41, 65};
+#define BEAM_LONGTERM_RATE 0.001f
+#define BEAM_LONGTERM_RATE_SLOW 0.00025f
+#define BEAM_LONGTERM_RATE_WARMUP 0.01f
+#define BEAM_WARMUP_HOPS 250UL
+#define BEAM_TALK_HOPS 375UL
+#define BEAM_SPATIAL_SMOOTHING 0.96f
+/*
+ * Shares move less than powers (a talker's beam holds maybe 1.5-2x its usual
+ * share), so the thresholds are smaller than the power ones: the winner must
+ * score 0.8 dB above "no different" and 0.5 dB above the selected beam
+ * (1 dB while the speaker plays, see le_beamformer_hold) for the usual
+ * 96 ms (248 ms).
+ */
+#define BEAM_SPATIAL_ACTIVE 1.2f
+#define BEAM_SPATIAL_RATIO 1.12f
+#define BEAM_HOLD_SPATIAL_RATIO 1.25f
 
 struct cplx { double re, im; };
 
@@ -119,12 +155,13 @@ static int solve(struct cplx a[LE_VOICE_LOGICAL_CHANNELS]
 }
 
 /*
- * MVDR weights against diffuse noise loaded by mu, for steering vector d:
- * w = (G + mu I)^-1 d / (d^H (G + mu I)^-1 d).  Returns the white-noise gain
- * 1/|w|^2, or a negative value when the system is singular.
+ * MVDR weights against a noise model q (Hermitian, trace n; left unchanged)
+ * loaded by mu, for steering vector d:
+ * w = (q + mu I)^-1 d / (d^H (q + mu I)^-1 d).  Returns the white-noise gain
+ * 1/|w|^2, or a negative value when singular.
  */
-static double mvdr(double gamma[LE_VOICE_LOGICAL_CHANNELS]
-                                     [LE_VOICE_LOGICAL_CHANNELS],
+static double mvdr(struct cplx q[LE_VOICE_LOGICAL_CHANNELS]
+                                      [LE_VOICE_LOGICAL_CHANNELS],
                    const struct cplx d[LE_VOICE_LOGICAL_CHANNELS],
                    unsigned int n, double mu,
                    struct cplx w[LE_VOICE_LOGICAL_CHANNELS])
@@ -136,8 +173,9 @@ static double mvdr(double gamma[LE_VOICE_LOGICAL_CHANNELS]
 
     for (i = 0; i < n; ++i) {
         for (j = 0; j < n; ++j) {
-            a[i][j].re = gamma[i][j] + (i == j ? mu : 0.0);
-            a[i][j].im = 0.0;
+            a[i][j] = q[i][j];
+            if (i == j)
+                a[i][j].re += mu;
         }
         w[i] = d[i];
     }
@@ -160,6 +198,53 @@ static double mvdr(double gamma[LE_VOICE_LOGICAL_CHANNELS]
     return energy > 0.0 ? 1.0 / energy : -1.0;
 }
 
+/*
+ * MVDR against q with the smallest loading (found by bisection in log
+ * steps) that keeps white-noise gain above LE_BEAM_WNG_MIN_DB, so the beam
+ * never trades robustness to microphone mismatch and sensor noise for
+ * directivity.  Returns -1 when no loading gives a usable solution.
+ */
+static int loaded_mvdr(struct cplx q[LE_VOICE_LOGICAL_CHANNELS]
+                                          [LE_VOICE_LOGICAL_CHANNELS],
+                       const struct cplx d[LE_VOICE_LOGICAL_CHANNELS],
+                       unsigned int n, int steps,
+                       struct cplx w[LE_VOICE_LOGICAL_CHANNELS])
+{
+    double wng_min = pow(10.0, LE_BEAM_WNG_MIN_DB / 10.0);
+    double lo = 1e-6, hi = 1e3;
+    int step;
+
+    if (mvdr(q, d, n, lo, w) >= wng_min)
+        return 0;
+    for (step = 0; step < steps; ++step) {
+        double mid = sqrt(lo * hi);
+        if (mvdr(q, d, n, mid, w) >= wng_min)
+            hi = mid;
+        else
+            lo = mid;
+    }
+    return mvdr(q, d, n, hi, w) < 0.0 ? -1 : 0;
+}
+
+/* Spherically diffuse coherence sin(x)/x, x = 2 pi f r / c, as a matrix. */
+static void diffuse(const double px[], const double py[], unsigned int n,
+                    double frequency,
+                    struct cplx q[LE_VOICE_LOGICAL_CHANNELS]
+                                 [LE_VOICE_LOGICAL_CHANNELS])
+{
+    double c = LE_MIC_ARRAY_SPEED_OF_SOUND_MM_S * 1e-3;
+    unsigned int i, j;
+
+    for (i = 0; i < n; ++i) {
+        for (j = 0; j < n; ++j) {
+            double r = hypot(px[i] - px[j], py[i] - py[j]);
+            double x = 2.0 * BEAM_PI * frequency * r / c;
+            q[i][j].re = x < 1e-9 ? 1.0 : sin(x) / x;
+            q[i][j].im = 0.0;
+        }
+    }
+}
+
 static void steering(const double px[], const double py[], unsigned int n,
                      double frequency, double azimuth,
                      struct cplx d[LE_VOICE_LOGICAL_CHANNELS])
@@ -180,51 +265,26 @@ static void steering(const double px[], const double py[], unsigned int n,
 
 static int design(struct le_beamformer *bf)
 {
-    double px[LE_VOICE_LOGICAL_CHANNELS], py[LE_VOICE_LOGICAL_CHANNELS];
-    double gamma[LE_VOICE_LOGICAL_CHANNELS][LE_VOICE_LOGICAL_CHANNELS];
-    double wng_min = pow(10.0, LE_BEAM_WNG_MIN_DB / 10.0);
-    double c = LE_MIC_ARRAY_SPEED_OF_SOUND_MM_S * 1e-3;
-    unsigned int n = bf->mic_count, k, b, i, j;
+    struct cplx gamma[LE_VOICE_LOGICAL_CHANNELS][LE_VOICE_LOGICAL_CHANNELS];
+    unsigned int n = bf->mic_count, k, b, i;
 
     for (i = 0; i < n; ++i)
-        mic_position(bf->mics[i], &px[i], &py[i]);
+        mic_position(bf->mics[i], &bf->mic_x[i], &bf->mic_y[i]);
     for (k = 0; k < LE_BEAM_BINS; ++k) {
         double frequency = (double)k * LE_VOICE_RATE / LE_BEAM_FFT;
         struct cplx d[LE_VOICE_LOGICAL_CHANNELS], w[LE_VOICE_LOGICAL_CHANNELS];
 
-        /* Spherically diffuse coherence: sin(x)/x with x = 2 pi f r / c. */
-        for (i = 0; i < n; ++i) {
-            for (j = 0; j < n; ++j) {
-                double r = hypot(px[i] - px[j], py[i] - py[j]);
-                double x = 2.0 * BEAM_PI * frequency * r / c;
-                gamma[i][j] = x < 1e-9 ? 1.0 : sin(x) / x;
-            }
-        }
+        diffuse(bf->mic_x, bf->mic_y, n, frequency, gamma);
         /*
-         * For each beam, pick the smallest loading that keeps white-noise
-         * gain above the floor.  Beams are not all alike: a four-microphone
-         * square only repeats every 90 degrees, so a beam aimed at a
-         * microphone needs different loading from one aimed between two.
+         * Each beam gets its own loading.  Beams are not all alike: a
+         * four-microphone square only repeats every 90 degrees, so a beam
+         * aimed at a microphone needs different loading from one aimed
+         * between two.
          */
         for (b = 0; b < bf->beam_count; ++b) {
-            double lo = 1e-6, hi = 1e3;
-            int step;
-
-            steering(px, py, n, frequency,
+            steering(bf->mic_x, bf->mic_y, n, frequency,
                      bf->azimuth_deg[b] * BEAM_PI / 180.0, d);
-            if (mvdr(gamma, d, n, lo, w) >= wng_min) {
-                hi = lo;
-            } else {
-                for (step = 0; step < 40; ++step) {
-                    double mid = sqrt(lo * hi);
-                    double wng = mvdr(gamma, d, n, mid, w);
-                    if (wng >= wng_min)
-                        hi = mid;
-                    else
-                        lo = mid;
-                }
-            }
-            if (mvdr(gamma, d, n, hi, w) < 0.0)
+            if (loaded_mvdr(gamma, d, n, 40, w) < 0)
                 return -1;
             for (i = 0; i < n; ++i) {
                 /* Store conj(w) so the hot loop is a plain multiply-add. */
@@ -234,6 +294,115 @@ static int design(struct le_beamformer *bf)
         }
     }
     return 0;
+}
+
+/*
+ * Learned null.  The noise covariance of every bin from NULL_FIRST_BIN up is
+ * learned (an ~2 s average) only while the selected beam is no louder than
+ * the average beam, and not while the speaker plays (see
+ * le_beamformer_hold).  The selection avoids a steady source, so with only
+ * the TV on the selected beam is one of the quiet ones; a talker on it makes
+ * it the loudest, and is not learned as noise.  The selected beam is then redesigned,
+ * NULL_BINS_PER_HOP bins per hop so no hop runs long, against
+ * (1 - NULL_LEARNED_WEIGHT) diffuse + NULL_LEARNED_WEIGHT learned (scaled to
+ * the same trace), with the same white-noise gain floor as the fixed beams.
+ * Keeping some diffuse model and the floor stops the beam from chasing
+ * every detail of the room.  Below ~300 Hz the array is too small to null
+ * anything, so those bins keep the fixed weights.
+ */
+#define NULL_FIRST_BIN 5U
+#define NULL_LAST_BIN (LE_BEAM_BINS - 2U)
+#define NULL_LEARN_RATE 0.004f
+#define NULL_MIN_LEARNED 250UL
+#define NULL_BINS_PER_HOP 4U
+#define NULL_LEARNED_WEIGHT 0.9
+#define NULL_REPORT_SMOOTHING 0.999f
+
+static void null_design_bin(struct le_beamformer *bf, unsigned int k)
+{
+    struct cplx q[LE_VOICE_LOGICAL_CHANNELS][LE_VOICE_LOGICAL_CHANNELS];
+    struct cplx d[LE_VOICE_LOGICAL_CHANNELS], w[LE_VOICE_LOGICAL_CHANNELS];
+    double frequency = (double)k * LE_VOICE_RATE / LE_BEAM_FFT;
+    double trace = 0.0, scale;
+    unsigned int n = bf->mic_count, b = bf->null_beam, i, j;
+
+    for (i = 0; i < n; ++i)
+        trace += bf->cov_re[k][i][i];
+    if (trace > 1e-6) {
+        diffuse(bf->mic_x, bf->mic_y, n, frequency, q);
+        scale = NULL_LEARNED_WEIGHT * (double)n / trace;
+        for (i = 0; i < n; ++i) {
+            for (j = 0; j < n; ++j) {
+                /* Only the upper triangle is learned; R is Hermitian. */
+                double re = i <= j ? bf->cov_re[k][i][j] : bf->cov_re[k][j][i];
+                double im = i <= j ? bf->cov_im[k][i][j] : -bf->cov_im[k][j][i];
+
+                q[i][j].re = (1.0 - NULL_LEARNED_WEIGHT) * q[i][j].re + scale * re;
+                q[i][j].im = (1.0 - NULL_LEARNED_WEIGHT) * q[i][j].im + scale * im;
+            }
+        }
+        steering(bf->mic_x, bf->mic_y, n, frequency,
+                 bf->azimuth_deg[b] * BEAM_PI / 180.0, d);
+        if (loaded_mvdr(q, d, n, 24, w) == 0) {
+            for (i = 0; i < n; ++i) {
+                bf->a_re[k][i] = (float)w[i].re;
+                bf->a_im[k][i] = (float)-w[i].im;
+            }
+            return;
+        }
+    }
+    for (i = 0; i < n; ++i) {
+        bf->a_re[k][i] = bf->w_re[b][k][i];
+        bf->a_im[k][i] = bf->w_im[b][k][i];
+    }
+}
+
+static void null_update(struct le_beamformer *bf,
+                        float xr[][LE_BEAM_BINS], float xi[][LE_BEAM_BINS],
+                        int quiet)
+{
+    unsigned int n = bf->mic_count, k, i, j, done;
+
+    if (quiet && !bf->hold) {
+        float rate = bf->null_learned ? NULL_LEARN_RATE : 1.0f;
+
+        for (k = NULL_FIRST_BIN; k <= NULL_LAST_BIN; ++k) {
+            for (i = 0; i < n; ++i) {
+                for (j = i; j < n; ++j) {
+                    /* x_i conj(x_j) */
+                    float re = xr[i][k] * xr[j][k] + xi[i][k] * xi[j][k];
+                    float im = xi[i][k] * xr[j][k] - xr[i][k] * xi[j][k];
+                    bf->cov_re[k][i][j] += rate * (re - bf->cov_re[k][i][j]);
+                    bf->cov_im[k][i][j] += rate * (im - bf->cov_im[k][i][j]);
+                }
+            }
+        }
+        ++bf->null_learned;
+        bf->null_dirty = 1;
+    }
+    if (bf->null_beam != bf->selected) {
+        /* New beam: fixed weights until a whole sweep is designed for it. */
+        bf->null_beam = bf->selected;
+        bf->null_ready = 0;
+        bf->null_next_bin = NULL_FIRST_BIN;
+    }
+    if (bf->null_learned < NULL_MIN_LEARNED)
+        return;
+    /* Sweep while one is under way, when there is none yet, or when the
+       field has been learned since; a held beam keeps its weights. */
+    if (bf->null_next_bin == NULL_FIRST_BIN && bf->null_ready &&
+        (!bf->null_dirty || bf->hold))
+        return;
+    if (bf->null_next_bin == NULL_FIRST_BIN)
+        bf->null_dirty = 0;
+    for (done = 0; done < NULL_BINS_PER_HOP; ++done) {
+        null_design_bin(bf, bf->null_next_bin);
+        if (++bf->null_next_bin > NULL_LAST_BIN) {
+            bf->null_next_bin = NULL_FIRST_BIN;
+            bf->null_ready = 1;
+            break;
+        }
+    }
 }
 
 static void fft(const struct le_beamformer *bf, float re[], float im[])
@@ -318,18 +487,30 @@ static void process_hop(struct le_beamformer *bf)
     }
     for (b = 0; b < bf->beam_count; ++b) {
         float energy = 0.0f;
-        for (k = BEAM_SCORE_FIRST_BIN; k <= BEAM_SCORE_LAST_BIN; ++k) {
-            float sr = 0.0f, si = 0.0f;
-            for (m = 0; m < bf->mic_count; ++m) {
-                sr += bf->w_re[b][k][m] * xr[m][k] - bf->w_im[b][k][m] * xi[m][k];
-                si += bf->w_re[b][k][m] * xi[m][k] + bf->w_im[b][k][m] * xr[m][k];
+        unsigned int q;
+
+        for (q = 0; q < LE_BEAM_BANDS; ++q) {
+            float band = 0.0f;
+
+            for (k = beam_band_first[q]; k < beam_band_first[q + 1]; ++k) {
+                float sr = 0.0f, si = 0.0f;
+                for (m = 0; m < bf->mic_count; ++m) {
+                    sr += bf->w_re[b][k][m] * xr[m][k] - bf->w_im[b][k][m] * xi[m][k];
+                    si += bf->w_re[b][k][m] * xi[m][k] + bf->w_im[b][k][m] * xr[m][k];
+                }
+                band += sr * sr + si * si;
             }
-            energy += sr * sr + si * si;
+            energy += band;
+            if (!bf->primed)
+                bf->band_power[b][q] = band + 1e-3f;
+            bf->band_power[b][q] = BEAM_POWER_SMOOTHING * bf->band_power[b][q] +
+                                   (1.0f - BEAM_POWER_SMOOTHING) * band;
         }
         if (!bf->primed) {
             /* Start every beam at its first measurement, scored 0 dB. */
             bf->power[b] = bf->floor[b] = energy;
             bf->score[b] = 1.0f;
+            bf->spatial[b] = 1.0f;
         }
         bf->power[b] = BEAM_POWER_SMOOTHING * bf->power[b] +
                        (1.0f - BEAM_POWER_SMOOTHING) * energy;
@@ -340,22 +521,58 @@ static void process_hop(struct le_beamformer *bf)
         bf->score[b] = BEAM_SCORE_SMOOTHING * bf->score[b] +
                        (1.0f - BEAM_SCORE_SMOOTHING) *
                        (bf->power[b] / (bf->floor[b] + 1e-3f));
-        if (bf->score[b] > bf->score[best])
-            best = b;
+    }
+    {
+        /* Spatial score (see BEAM_SPATIAL_ACTIVE). */
+        float rise[LE_BEAM_MAX_BEAMS] = {0.0f};
+        int standing_out = bf->primed &&
+                           bf->spatial[bf->selected] > BEAM_SPATIAL_ACTIVE &&
+                           bf->hops - bf->switch_hop < BEAM_TALK_HOPS;
+        float rate = bf->hops < BEAM_WARMUP_HOPS ? BEAM_LONGTERM_RATE_WARMUP
+                     : standing_out             ? BEAM_LONGTERM_RATE_SLOW
+                                                : BEAM_LONGTERM_RATE;
+        unsigned int q;
+
+        for (q = 0; q < LE_BEAM_BANDS; ++q) {
+            float total = 0.0f;
+
+            for (b = 0; b < bf->beam_count; ++b)
+                total += bf->band_power[b][q];
+            total += 1e-9f;
+            for (b = 0; b < bf->beam_count; ++b) {
+                float share = bf->band_power[b][q] / total;
+
+                if (!bf->primed)
+                    bf->band_longterm[b][q] = share;
+                rise[b] += share / (bf->band_longterm[b][q] + 1e-9f);
+                bf->band_longterm[b][q] += rate * (share -
+                                                   bf->band_longterm[b][q]);
+            }
+        }
+        for (b = 0; b < bf->beam_count; ++b) {
+            bf->spatial[b] = BEAM_SPATIAL_SMOOTHING * bf->spatial[b] +
+                             (1.0f - BEAM_SPATIAL_SMOOTHING) *
+                                 (rise[b] / (float)LE_BEAM_BANDS);
+            if (bf->spatial[b] > bf->spatial[best])
+                best = b;
+        }
     }
     bf->primed = 1;
+    ++bf->hops;
     if (bf->locked >= 0) {
         bf->selected = (unsigned int)bf->locked;
         bf->candidate_frames = 0;
     } else if (best != bf->selected && bf->score[best] > BEAM_ACTIVE_SCORE &&
-        bf->score[best] > bf->score[bf->selected] *
-                              (bf->hold ? BEAM_HOLD_SWITCH_RATIO
-                                        : BEAM_SWITCH_RATIO)) {
+        bf->spatial[best] > BEAM_SPATIAL_ACTIVE &&
+        bf->spatial[best] > bf->spatial[bf->selected] *
+                                (bf->hold ? BEAM_HOLD_SPATIAL_RATIO
+                                          : BEAM_SPATIAL_RATIO)) {
         if (best == bf->candidate) {
             if (++bf->candidate_frames >=
                 (bf->hold ? BEAM_HOLD_SWITCH_HOPS : BEAM_SWITCH_HOPS)) {
                 bf->selected = best;
                 bf->candidate_frames = 0;
+                bf->switch_hop = bf->hops;
                 ++bf->switches;
                 if (bf->hold)
                     ++bf->held_switches;
@@ -367,6 +584,15 @@ static void process_hop(struct le_beamformer *bf)
     } else {
         bf->candidate_frames = 0;
     }
+    if (bf->null_enabled) {
+        float mean = 0.0f;
+
+        for (b = 0; b < bf->beam_count; ++b)
+            mean += bf->power[b];
+        mean /= (float)bf->beam_count;
+        /* Quiet: the selected beam is no louder than the average beam. */
+        null_update(bf, xr, xi, bf->power[bf->selected] <= mean);
+    }
     b = bf->selected;
     for (k = 0; k < LE_BEAM_BINS; ++k) {
         float sr = 0.0f, si = 0.0f;
@@ -376,6 +602,27 @@ static void process_hop(struct le_beamformer *bf)
         }
         yr[k] = sr;
         yi[k] = si;
+    }
+    if (bf->null_enabled && bf->null_ready && bf->null_beam == b) {
+        float fixed = 0.0f, nulled = 0.0f;
+
+        for (k = NULL_FIRST_BIN; k <= NULL_LAST_BIN; ++k) {
+            float sr = 0.0f, si = 0.0f;
+            for (m = 0; m < bf->mic_count; ++m) {
+                sr += bf->a_re[k][m] * xr[m][k] - bf->a_im[k][m] * xi[m][k];
+                si += bf->a_re[k][m] * xi[m][k] + bf->a_im[k][m] * xr[m][k];
+            }
+            if (k <= BEAM_SCORE_LAST_BIN) {
+                fixed += yr[k] * yr[k] + yi[k] * yi[k];
+                nulled += sr * sr + si * si;
+            }
+            yr[k] = sr;
+            yi[k] = si;
+        }
+        bf->null_fixed_power = NULL_REPORT_SMOOTHING * bf->null_fixed_power +
+                               (1.0f - NULL_REPORT_SMOOTHING) * fixed;
+        bf->null_out_power = NULL_REPORT_SMOOTHING * bf->null_out_power +
+                             (1.0f - NULL_REPORT_SMOOTHING) * nulled;
     }
     /* Inverse real FFT via the conjugate trick on the Hermitian spectrum. */
     for (k = 0; k < LE_BEAM_BINS; ++k) {
@@ -451,6 +698,31 @@ void le_beamformer_hold(struct le_beamformer *bf, int hold)
 {
     if (bf)
         bf->hold = hold ? 1 : 0;
+}
+
+void le_beamformer_null(struct le_beamformer *bf, int enabled)
+{
+    if (!bf || !!enabled == bf->null_enabled)
+        return;
+    bf->null_enabled = enabled ? 1 : 0;
+    /* Off forgets the room, so turning it on later starts afresh. */
+    memset(bf->cov_re, 0, sizeof(bf->cov_re));
+    memset(bf->cov_im, 0, sizeof(bf->cov_im));
+    bf->null_ready = 0;
+    bf->null_dirty = 0;
+    bf->null_learned = 0;
+    bf->null_beam = bf->selected;
+    bf->null_next_bin = NULL_FIRST_BIN;
+    bf->null_fixed_power = 0.0f;
+    bf->null_out_power = 0.0f;
+}
+
+float le_beamformer_null_reduction_db(const struct le_beamformer *bf)
+{
+    if (!bf || !bf->null_enabled || !bf->null_ready ||
+        bf->null_out_power <= 0.0f || bf->null_fixed_power <= 0.0f)
+        return 0.0f;
+    return 10.0f * log10f(bf->null_fixed_power / bf->null_out_power);
 }
 
 int le_beamformer_selected_azimuth(const struct le_beamformer *bf)

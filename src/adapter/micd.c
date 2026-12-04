@@ -73,6 +73,10 @@ struct beam_view {
     volatile long long playback_hold_until_ms;
     int hold;
     unsigned long held_switches;
+    /* "set_null": the learned null (le_beamformer_null), read per hop. */
+    volatile int null_enabled;
+    int null_ready;
+    float null_reduction_db;
 };
 
 static struct beam_view *beam_view;
@@ -179,8 +183,8 @@ static int lane_from_json(const char *text, const char *key, int *lane)
     return 0;
 }
 
-/* The owner's saved mix mode and lane from LE_MIC_CONFIG, read once at start-up. */
-static void saved_mix_settings(int *mode, int *lane)
+/* The owner's saved mix mode, lane and null from LE_MIC_CONFIG, read once at start-up. */
+static void saved_mix_settings(int *mode, int *lane, int *null_enabled)
 {
     const char *path = getenv("LE_MIC_CONFIG");
     static char text[MIX_CONFIG_MAX_BYTES];
@@ -190,6 +194,7 @@ static void saved_mix_settings(int *mode, int *lane)
 
     *mode = LE_MIC_MIX_BEAMFORMER;
     *lane = -1;
+    *null_enabled = 0;
     if (path && path[0] && (file = fopen(path, "r"))) {
         used = fread(text, 1, sizeof(text) - 1, file);
         (void)fclose(file);
@@ -200,6 +205,8 @@ static void saved_mix_settings(int *mode, int *lane)
         *mode = (int)value;
     if (lane_from_json(text, "\"microphone_lane\"", &value) == 0)
         *lane = value;
+    if (bool_from_json(text, "\"microphone_null\"", &value) == 0)
+        *null_enabled = value;
 }
 
 static long long monotonic_ms(void)
@@ -231,6 +238,8 @@ static void beam_view_publish(const struct le_beamformer *bf)
     beam_view->switches = bf->switches;
     beam_view->hold = bf->hold;
     beam_view->held_switches = bf->held_switches;
+    beam_view->null_ready = bf->null_ready;
+    beam_view->null_reduction_db = le_beamformer_null_reduction_db(bf);
     beam_view->updated_ms = monotonic_ms();
     __sync_synchronize();
     beam_view->seq++;
@@ -312,11 +321,16 @@ static int format_beams(char *buffer, size_t size)
                  "\"reference\":\"0 deg front (volume down), clockwise viewed "
                  "from above\",\"selected_deg\":%d,\"locked\":%s,"
                  "\"playback_hold\":%s,\"held_switches\":%lu,"
+                 "\"null\":{\"enabled\":%s,\"active\":%s,"
+                 "\"reduction_db\":%.1f},"
                  "\"doa_deg\":%.1f,\"peak_db\":%.1f,\"contrast_db\":%.1f,"
                  "\"beams\":[",
                  monotonic_ms() - v.updated_ms, v.hops, v.switches,
                  v.selected_deg, v.locked ? "true" : "false",
                  v.hold ? "true" : "false", v.held_switches,
+                 v.null_enabled ? "true" : "false",
+                 v.null_enabled && v.null_ready ? "true" : "false",
+                 v.null_enabled ? v.null_reduction_db : 0.0f,
                  doa, db[peak], db[peak] - mean);
     if (n < 0 || (size_t)n >= size)
         return -1;
@@ -843,6 +857,7 @@ static int format_status(char *buffer, size_t size,
         "\"relative_delay_samples\":{}},"
         "\"pipeline\":{\"stage\":\"fixed-beam-select\","
         "\"microphone_mix\":\"%s\",\"microphone_lane\":%d,"
+        "\"microphone_null\":%s,"
         "\"beams\":%d,\"fft\":%d,\"hop\":%d,"
         "\"beam_design\":\"superdirective, white-noise gain >= -3 dB\","
         "\"highpass_hz\":80,\"vad\":\"native-energy-baseline\","
@@ -856,6 +871,7 @@ static int format_status(char *buffer, size_t size,
         miccal_source(config->idme_dir, config->dt_idme_dir),
         count, count == MIC_LOGICAL_CHANNELS ? "true" : "false",
         mics, le_mic_mix_name(current_mix_mode()), current_mix_lane(),
+        beam_view && beam_view->null_enabled ? "true" : "false",
         LE_BEAM_DEFAULT_BEAMS, LE_BEAM_FFT, LE_BEAM_HOP);
     return n < 0 || (size_t)n >= size ? -1 : n;
 }
@@ -1063,6 +1079,9 @@ static int relay_capture_mono(int client_fd, unsigned long id,
                             &beamformer,
                             beam_view && beam_view->playback_hold_until_ms >
                                              monotonic_ms());
+                        le_beamformer_null(&beamformer,
+                                           beam_view &&
+                                               beam_view->null_enabled);
                         beam_view_publish(&beamformer);
                     }
                 }
@@ -1206,12 +1225,13 @@ int main(int argc, char **argv)
     if (beam_view == MAP_FAILED)
         beam_view = NULL;
     else {
-        int mode, lane;
+        int mode, lane, null_enabled;
 
         memset(beam_view, 0, sizeof(*beam_view));
-        saved_mix_settings(&mode, &lane);
+        saved_mix_settings(&mode, &lane, &null_enabled);
         beam_view->mix_mode = (unsigned int)mode;
         beam_view->mix_lane = lane;
+        beam_view->null_enabled = null_enabled;
     }
     listen_fd = le_adapter_listen(config.socket_path);
     if (listen_fd < 0) {
@@ -1307,6 +1327,24 @@ int main(int argc, char **argv)
                 (void)snprintf(status, sizeof(status),
                                "{\"playback_hold\":%s}",
                                active ? "true" : "false");
+                (void)respond(client_fd, id, 1, status);
+            }
+            close(client_fd);
+        } else if (!strcmp(command, "set_null")) {
+            /* {"enabled":true|false}; see le_beamformer_null. */
+            int enabled = 0;
+
+            if (bool_from_json(args, "\"enabled\"", &enabled) < 0) {
+                (void)respond(client_fd, id, 0, "invalid null setting");
+            } else if (!beam_view) {
+                (void)respond(client_fd, id, 0,
+                              "beam selection is unavailable");
+            } else {
+                beam_view->null_enabled = enabled;
+                le_log_info("learned null %s", enabled ? "on" : "off");
+                (void)snprintf(status, sizeof(status),
+                               "{\"microphone_null\":%s}",
+                               enabled ? "true" : "false");
                 (void)respond(client_fd, id, 1, status);
             }
             close(client_fd);
