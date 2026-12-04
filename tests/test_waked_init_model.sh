@@ -202,4 +202,30 @@ case "$(tail -n 1 "$T/args")" in *"--model-dir $T/models/mine "*) ;; *)
 [ -f "$T/models/hey_test/hey_test.tflite" ] || { echo "FAIL: default word not copied" >&2; exit 1; }
 run_seed stop
 echo "waked init: an existing selection is kept and the default word is still offered"
+
+# A newer image's copy of the default word replaces an untouched seeded copy,
+# never one the owner changed. A pre-digest (empty) marker refreshes only the
+# manifest, and only when the model file is still the payload's.
+rm -f "$T/seeded" "$T/wake-model"; rm -rf "$T/models/hey_test"
+: >"$T/args"; run_seed start; wait_args 1; run_seed stop
+[ -s "$T/seeded" ] || { echo "FAIL: seeding recorded no digests" >&2; exit 1; }
+echo json-v2 >"$STOCK/hey_test/hey_test.json"
+: >"$T/args"; run_seed start; wait_args 1; run_seed stop
+[ "$(cat "$T/models/hey_test/hey_test.json")" = json-v2 ] || {
+    echo "FAIL: an untouched default word did not follow the image" >&2; exit 1; }
+echo owner-tuned >"$T/models/hey_test/hey_test.json"
+echo json-v3 >"$STOCK/hey_test/hey_test.json"
+: >"$T/args"; run_seed start; wait_args 1; run_seed stop
+[ "$(cat "$T/models/hey_test/hey_test.json")" = owner-tuned ] || {
+    echo "FAIL: the image overwrote the owner's copy of the default word" >&2; exit 1; }
+echo "waked init: a newer default word replaces only an untouched copy"
+echo json >"$T/models/hey_test/hey_test.json"; : >"$T/seeded"
+: >"$T/args"; run_seed start; wait_args 1; run_seed stop
+[ "$(cat "$T/models/hey_test/hey_test.json")" = json-v3 ] && [ -s "$T/seeded" ] || {
+    echo "FAIL: an old seeded copy did not take the image's manifest" >&2; exit 1; }
+echo owner-model >"$T/models/hey_test/hey_test.tflite"; echo json >"$T/models/hey_test/hey_test.json"; : >"$T/seeded"
+: >"$T/args"; run_seed start; wait_args 1; run_seed stop
+[ "$(cat "$T/models/hey_test/hey_test.json")" = json ] || {
+    echo "FAIL: an old marker refreshed a manifest beside the owner's model" >&2; exit 1; }
+echo "waked init: an old seeded copy takes only a corrected manifest"
 rm -rf "$STOCK/hey_test"

@@ -235,7 +235,58 @@ seed_default_owner_model() {
         mv "$WAKE_MODEL_FILE.tmp" "$WAKE_MODEL_FILE" || return 0
         model_note "selected the image's default wake word '$name'"
     fi
-    mkdir -p "$(dirname "$WAKE_MODEL_DEFAULT_SEEDED")" && : >"$WAKE_MODEL_DEFAULT_SEEDED" || true
+    # The marker records the seeded files' digests, so a later image can
+    # tell an untouched copy from one the owner replaced. A same-named word
+    # the owner staged before seeding is not the payload's, so it gets none.
+    seeded=$(default_model_digests "$target" "$name") &&
+        [ "$seeded" = "$(default_model_digests "$default_root/$name" "$name")" ] || seeded=
+    mkdir -p "$(dirname "$WAKE_MODEL_DEFAULT_SEEDED")" &&
+        { [ -z "$seeded" ] || printf '%s\n' "$seeded"; } >"$WAKE_MODEL_DEFAULT_SEEDED" || true
+}
+
+# One "<sha256> <suffix>" line per model file, or nothing when a file is
+# missing or sha256sum is unavailable.
+default_model_digests() {
+    for suffix in tflite json; do
+        [ -f "$1/$2.$suffix" ] && [ ! -L "$1/$2.$suffix" ] || return 1
+        digest=$(sha256sum "$1/$2.$suffix" 2>/dev/null) || return 1
+        printf '%s %s\n' "${digest%% *}" "$suffix"
+    done
+}
+
+# An image update can ship a newer copy of the default owner word (a retrained
+# model or a corrected manifest). The seeded copy in $WAKE_MODEL_BASE follows
+# it while the owner has not changed that copy: its files still match what was
+# seeded. Markers from before digests were recorded are empty; for those only
+# the manifest is refreshed, and only when the model file is the payload's own.
+refresh_default_owner_model() {
+    [ -f "$WAKE_MODEL_DEFAULT_SEEDED" ] || return 0
+    name=$WAKE_MODEL_DEFAULT_NAME
+    case "$name" in
+        ''|.*|*[!A-Za-z0-9._-]*|vad|alexa|stop) return 0 ;;
+    esac
+    source_dir=$BUNDLED_MODEL_ROOT/$name
+    target=$WAKE_MODEL_BASE/$name
+    [ -d "$target" ] && [ ! -L "$target" ] || return 0
+    bundled=$(default_model_digests "$source_dir" "$name") || return 0
+    current=$(default_model_digests "$target" "$name") || return 0
+    [ "$current" != "$bundled" ] || return 0
+    seeded=$(cat "$WAKE_MODEL_DEFAULT_SEEDED" 2>/dev/null)
+    if [ -n "$seeded" ]; then
+        [ "$current" = "$seeded" ] || return 0
+        suffixes="tflite json"
+    else
+        [ "$(printf '%s\n' "$current" | sed -n 1p)" = "$(printf '%s\n' "$bundled" | sed -n 1p)" ] || return 0
+        suffixes=json
+    fi
+    for suffix in $suffixes; do
+        cp "$source_dir/$name.$suffix" "$target/$name.$suffix.tmp" &&
+            mv "$target/$name.$suffix.tmp" "$target/$name.$suffix" || {
+            rm -f "$target/$name.$suffix.tmp"; return 0; }
+    done
+    printf '%s\n' "$bundled" >"$WAKE_MODEL_DEFAULT_SEEDED.tmp" &&
+        mv "$WAKE_MODEL_DEFAULT_SEEDED.tmp" "$WAKE_MODEL_DEFAULT_SEEDED" || rm -f "$WAKE_MODEL_DEFAULT_SEEDED.tmp"
+    model_note "updated the default wake word '$name' from the image"
 }
 
 # Prints the owner-selected model directory, or nothing for stock.
@@ -373,6 +424,7 @@ start_service() {
     ARG_OVERRIDE=${ARGS:-}
     build_args "$STOCK_MODEL_ROOT"
     seed_default_owner_model
+    refresh_default_owner_model
     SELECTED_MODEL_ROOT=$(custom_model_root)
     if [ -n "$SELECTED_MODEL_ROOT" ]; then
         if ensure_owner_vad; then
