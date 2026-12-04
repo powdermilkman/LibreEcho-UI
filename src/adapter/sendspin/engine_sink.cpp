@@ -27,6 +27,9 @@ namespace libreecho {
 namespace sendspin {
 namespace {
 
+// How many queued replies an OPEN may skip while looking for its own answer.
+constexpr int kOpenReplyScanMax = 256;
+
 int64_t now_us() {
     return std::chrono::duration_cast<std::chrono::microseconds>(
                std::chrono::steady_clock::now().time_since_epoch())
@@ -350,7 +353,11 @@ SinkResult EngineSink::open(uint32_t generation, uint32_t timeout_ms) {
         inflight_open_generation_ = generation;
     }
 
-    for (int guard = 0; guard < 8; ++guard) {
+    // Replies to requests that timed out earlier (a starved engine answers
+    // late) can still be queued ahead of the OPEN_ACK: credits, progress and,
+    // once a generation is dropped, STALE_GENERATION errors. They are not this
+    // OPEN's answer, so skip them; the deadline still bounds the wait.
+    for (int guard = 0; guard < kOpenReplyScanMax; ++guard) {
         uint8_t type = 0;
         const uint8_t* pl = nullptr;
         uint32_t len = 0;
@@ -360,6 +367,10 @@ SinkResult EngineSink::open(uint32_t generation, uint32_t timeout_ms) {
             if (r != SinkResult::Timeout) inflight_open_generation_ = 0;
             last_result_ = r;
             return r;
+        }
+        if (type == LE_AUDIO_SINK_TYPE_ERROR && len >= 16) {
+            const uint32_t opcode = le_audio_sink_get_u32(pl + 12);
+            if (opcode != 0 && opcode != LE_AUDIO_SINK_TYPE_OPEN) continue;
         }
         if (type == LE_AUDIO_SINK_TYPE_ERROR) {
             inflight_open_generation_ = 0;

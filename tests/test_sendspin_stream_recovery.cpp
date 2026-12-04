@@ -104,6 +104,47 @@ void test_write_refusal_after_engine_drop_rearms() {
     server.stop();
 }
 
+// A starved engine answers late: progress polls that timed out leave their
+// replies (STALE_GENERATION errors once the generation is dropped) queued on
+// the socket. The re-arm OPEN must not read one of those as its own refusal,
+// or it probes far past the next generation and burns its budget on old
+// replies, as a microwave-beep underrun on hardware showed (84 attempts and a
+// generation jump of about 1.3 million before audio resumed).
+void test_rearm_ignores_late_replies_to_earlier_requests() {
+    std::string path = unique_socket_path("rearm");
+    EngineServer server;
+    CHECK(server.start(path), "server start");
+
+    EngineSinkSession s(make_config(path));
+    CHECK(s.start_stream() == SinkResult::Ok, "start gen1");
+    const uint32_t gen1 = s.generation();
+    CHECK(write_frames(s, 256, 1000) == 256 * kBytesPerFrame, "gen1 audio accepted");
+
+    engine_drops_generation(server, gen1);
+    server.pause();
+    EngineSinkTiming timing{};
+    // The first poll's request is queued unanswered; the loss is only seen
+    // once replies come back, so keep polling until it is.
+    for (int i = 0; i < 6; ++i) (void)s.poll(&timing);
+    server.resume();
+    for (int i = 0; i < 200 && s.state() != SessionState::Lost; ++i) {
+        (void)s.poll(&timing);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(s.state() == SessionState::Lost, "the drop is noticed");
+    // Let the engine answer every queued poll before re-arming.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+    CHECK(rearm_until_settled(s, 4) == SinkResult::Ok,
+          "re-arm succeeds at once despite queued late replies");
+    CHECK(s.generation() == gen1 + 1, "re-arm opens the very next generation");
+    CHECK(write_frames(s, 128, 1000) == 128 * kBytesPerFrame,
+          "audio flows after the re-arm");
+
+    s.disconnect();
+    server.stop();
+}
+
 void test_progress_poll_notices_drop_without_writes() {
     std::string path = unique_socket_path("rearm");
     EngineServer server;
@@ -528,6 +569,7 @@ int main() {
                  "test_sendspin_stream_recovery: engine drop and re-arm vs real engine\n");
     test_write_refusal_after_engine_drop_rearms();
     test_progress_poll_notices_drop_without_writes();
+    test_rearm_ignores_late_replies_to_earlier_requests();
     test_rearm_attempts_are_bounded_when_engine_is_gone();
     test_stream_end_while_lost_does_not_rearm();
     test_slow_retry_rearms_after_the_budget_is_spent();
