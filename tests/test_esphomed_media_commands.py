@@ -152,4 +152,17 @@ class Commands(Daemon):
   self.s.sendall(media_command(MUTE));self.assertEqual(self.wait_sent(audio,'set_volume',2),{'volume':0});self.media_states(.5)
   self.s.sendall(media_command(UNMUTE));self.assertEqual(self.wait_sent(audio,'set_volume',3),{'volume':25})
 
+ def test_music_assistant_playback_shows_as_playing(self):
+  # Sendspin audio goes to the engine's framed sink, so the engine's media bus stays idle;
+  # Home Assistant must still see the speaker as playing while Music Assistant's queue plays.
+  self.serve_sendspin(True,False);self.hello();self.s.sendall(frame(20));self.settle()
+  states=self.media_states(1.2);self.assertTrue(states and states[-1]['state']==1,states)
+  self.set_sendspin(True,True)
+  states=self.media_states(2.5);self.assertTrue(states and states[-1]['state']==2,states)
+  self.set_sendspin(True,False)
+  states=self.media_states(2.5);self.assertTrue(states and states[-1]['state']==1,states)
+  # A server that leaves while playing is not left showing as playing.
+  self.set_sendspin(True,True);self.media_states(2.5);self.set_sendspin(False,False)
+  states=self.media_states(2.5);self.assertTrue(states and states[-1]['state']==1,states)
+
 if __name__=='__main__':unittest.main()
