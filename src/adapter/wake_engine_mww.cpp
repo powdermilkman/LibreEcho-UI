@@ -37,6 +37,8 @@ constexpr std::size_t kFeatureChannels = 40;
 constexpr std::size_t kStepSamples = 160;   /* 10 ms at 16 kHz */
 constexpr double kFeatureScale = 0.0390625; /* pymicro-features FLOAT32_SCALE */
 constexpr std::size_t kResourceVariables = 8;
+/* Largest arena a model may grow to when its manifest size is too small. */
+constexpr std::size_t kArenaCeiling = 262144;
 
 struct WordModel {
   std::string directory;
@@ -46,6 +48,8 @@ struct WordModel {
   std::size_t feature_step_size = 0;
   std::size_t tensor_arena_size = 0;
   std::size_t stride = 0;
+  /* Features that arrived since this model last ran. */
+  std::size_t fresh = 0;
 
   std::vector<uint8_t> bytes;
   std::vector<uint8_t> arena;
@@ -249,28 +253,54 @@ bool LoadManifest(const std::string &directory, WordModel *model) {
     return false;
   }
 
-  model->arena.assign(model->tensor_arena_size, 0);
-  model->allocator =
-      tflite::MicroAllocator::Create(model->arena.data(), model->arena.size());
-  if (!model->allocator)
-    return false;
-  model->variables = tflite::MicroResourceVariables::Create(model->allocator,
-                                                            kResourceVariables);
-  if (!model->variables)
-    return false;
-  model->resolver.reset(new tflite::MicroMutableOpResolver<
-                        libreecho::microwakeword::kSupportedOperatorCount>());
-  if (libreecho::microwakeword::RegisterSupportedOps(*model->resolver) !=
-      kTfLiteOk)
-    return false;
-  model->interpreter =
-      new tflite::MicroInterpreter(tflite_model, *model->resolver,
-                                   model->allocator, model->variables, nullptr);
-  if (model->interpreter->AllocateTensors() != kTfLiteOk) {
-    std::fprintf(stderr, "wake: %s does not fit its tensor arena of %zu\n",
-                 tflite_path.c_str(), model->tensor_arena_size);
-    return false;
+  /* The manifest's tensor_arena_size is what the model needed on the ESP32
+   * build it was trained for.  This TFLM build keeps more bookkeeping in the
+   * arena (the memory planner's per-buffer records live there too), so a
+   * model can need more than it states: hey_subtlety asks for 30000 and fails
+   * with "Too many buffers".  Start at the stated size and grow by half until
+   * it fits, up to a fixed ceiling. */
+  std::size_t arena_size = model->tensor_arena_size;
+  for (;;) {
+    delete model->interpreter;
+    model->interpreter = nullptr;
+    model->variables = nullptr;
+    model->allocator = nullptr;
+    model->resolver.reset();
+    model->arena.assign(arena_size, 0);
+    model->allocator = tflite::MicroAllocator::Create(model->arena.data(),
+                                                      model->arena.size());
+    if (!model->allocator)
+      return false;
+    model->variables = tflite::MicroResourceVariables::Create(
+        model->allocator, kResourceVariables);
+    if (!model->variables)
+      return false;
+    model->resolver.reset(new tflite::MicroMutableOpResolver<
+                          libreecho::microwakeword::kSupportedOperatorCount>());
+    if (libreecho::microwakeword::RegisterSupportedOps(*model->resolver) !=
+        kTfLiteOk)
+      return false;
+    model->interpreter =
+        new tflite::MicroInterpreter(tflite_model, *model->resolver,
+                                     model->allocator, model->variables,
+                                     nullptr);
+    if (model->interpreter->AllocateTensors() == kTfLiteOk)
+      break;
+    if (arena_size >= kArenaCeiling) {
+      std::fprintf(stderr,
+                   "wake: %s does not fit a tensor arena of %zu "
+                   "(manifest asks for %zu)\n",
+                   tflite_path.c_str(), arena_size, model->tensor_arena_size);
+      return false;
+    }
+    arena_size = std::min(kArenaCeiling, arena_size + arena_size / 2);
   }
+  if (arena_size != model->tensor_arena_size)
+    std::fprintf(stderr,
+                 "wake: %s needed a tensor arena of %zu "
+                 "(manifest asks for %zu)\n",
+                 tflite_path.c_str(), arena_size, model->tensor_arena_size);
+  model->tensor_arena_size = arena_size;
   model->input = model->interpreter->input(0);
   model->output = model->interpreter->output(0);
   if (!model->input || !model->output || model->input->type != kTfLiteInt8 ||
@@ -335,8 +365,7 @@ public:
       std::unique_ptr<WordModel> second(new WordModel);
       const std::string second_directory = second_classifier;
 
-      if (LoadManifest(second_directory, second.get()) &&
-          second->stride == stride_) {
+      if (LoadManifest(second_directory, second.get())) {
         words_[1] = std::move(second);
         word_count_ = 2;
       } else {
@@ -348,7 +377,7 @@ public:
         JoinPath(DirectoryOf(word_directory), "vad");
     std::unique_ptr<WordModel> vad(new WordModel);
 
-    if (LoadManifest(vad_directory, vad.get()) && vad->stride == stride_)
+    if (LoadManifest(vad_directory, vad.get()))
       vad_ = std::move(vad);
     else
       std::fprintf(stderr, "wake: VAD model not loaded from %s\n",
@@ -360,8 +389,18 @@ public:
         JoinPath(DirectoryOf(word_directory), "stop");
     std::unique_ptr<WordModel> stop(new WordModel);
 
-    if (LoadManifest(stop_directory, stop.get()) && stop->stride == stride_)
+    if (LoadManifest(stop_directory, stop.get()))
       stop_ = std::move(stop);
+
+    /* Each model runs on its own stride: a trained word such as hey_subtlety
+     * can take a different number of feature rows per inference than the
+     * stock vad and stop models, and must not lock them out. */
+    for (std::size_t i = 0; i < word_count_; ++i)
+      stride_ = std::max(stride_, words_[i]->stride);
+    if (vad_)
+      stride_ = std::max(stride_, vad_->stride);
+    if (stop_)
+      stride_ = std::max(stride_, stop_->stride);
 
     FillFrontendConfig(&config);
     if (!FrontendPopulateState(&config, &frontend_, 16000))
@@ -389,8 +428,11 @@ public:
 
   /* Arming starts a fresh window, so audio from before it cannot count. */
   void SetStopActive(bool active) {
-    if (active != stop_active_)
+    if (active != stop_active_) {
       stop_window_.clear();
+      if (stop_)
+        stop_->fresh = 0;
+    }
     stop_active_ = active && stop_;
   }
 
@@ -451,39 +493,51 @@ private:
     pending_.push_back(std::array<uint16_t, kFeatureChannels>());
     std::memcpy(pending_.back().data(), output.values,
                 kFeatureChannels * sizeof(output.values[0]));
-    if (pending_.size() < stride_)
-      return false;
+    while (pending_.size() > stride_)
+      pending_.pop_front();
 
+    /* A new score is reported only when a wake word ran; vad and stop keep
+     * their own windows. */
+    bool word_invoked = false;
     bool invoked = false;
     unsigned int stride_us = 0;
 
     for (std::size_t i = 0; i < word_count_; ++i) {
-      if (Invoke(words_[i].get(), word_window_[i])) {
-        invoked = true;
+      if (Due(words_[i].get()) && Invoke(words_[i].get(), word_window_[i])) {
+        word_invoked = invoked = true;
         stride_us = std::max(stride_us, invoke_us_);
       }
     }
-    if (stop_active_ && Invoke(stop_.get(), stop_window_)) {
+    if (stop_active_ && Due(stop_.get()) && Invoke(stop_.get(), stop_window_)) {
       invoked = true;
       stride_us = std::max(stride_us, invoke_us_);
     }
-    if (vad_ && Invoke(vad_.get(), vad_window_)) {
+    if (vad_ && Due(vad_.get()) && Invoke(vad_.get(), vad_window_)) {
       invoked = true;
       stride_us = std::max(stride_us, invoke_us_);
     }
-    pending_.clear();
     if (invoked)
       last_inference_us_ = stride_us;
-    return invoked;
+    return word_invoked;
+  }
+
+  /* Counts the new feature row for this model; true once it has a full
+   * stride of rows it has not seen. */
+  bool Due(WordModel *model) {
+    if (++model->fresh < model->stride || pending_.size() < model->stride)
+      return false;
+    model->fresh = 0;
+    return true;
   }
 
   bool Invoke(WordModel *model, std::deque<float> &window) {
     int8_t *input = model->input->data.int8;
+    const std::size_t first = pending_.size() - model->stride;
 
     for (std::size_t row = 0; row < model->stride; ++row) {
       for (std::size_t channel = 0; channel < kFeatureChannels; ++channel) {
         const double feature =
-            static_cast<double>(pending_[row][channel]) * kFeatureScale;
+            static_cast<double>(pending_[first + row][channel]) * kFeatureScale;
         const double quantized =
             std::nearbyint(feature / static_cast<double>(model->input_scale) +
                            model->input_zero_point);
@@ -535,7 +589,7 @@ private:
 
   std::array<int16_t, kStepSamples> step_{};
   std::size_t step_fill_ = 0;
-  std::vector<std::array<uint16_t, kFeatureChannels>> pending_;
+  std::deque<std::array<uint16_t, kFeatureChannels>> pending_;
   struct FrontendState frontend_{};
   bool frontend_ready_ = false;
   std::size_t stride_ = 0;

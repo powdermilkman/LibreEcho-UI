@@ -243,6 +243,8 @@ struct state {
  time_t result_time;struct esp_playback playback;int mdns_fd;
  /* Voice-turn duck hold (#550): duck.hold beside the system bus; held: the hold file is ours; refresh: next re-touch (ms). */
  char duck_hold_path[256];int duck_held,server_heard;uint64_t duck_refresh;
+ /* Server-side wake failures in a row before HA heard a wake word, and HA's last error code for them. */
+ int server_fails;char server_error[48];
  char process_start[32],boot_id[64],listener_inode[32];unsigned listener_port;
  /* set_ring (#397): when its ledd overlay ends; 0 when none is running. */
  uint64_t action_ring_end;
@@ -316,8 +318,14 @@ static void ha_seen_note(void){char b[32],tmp[200];long long now=(long long)time
  n=snprintf(b,sizeof b,"%lld\n",now);if(snprintf(tmp,sizeof tmp,"%s.tmp",S.ha_seen_path)>=(int)sizeof tmp)return;fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0644);if(fd<0)return;
  if(write(fd,b,(size_t)n)==n&&!fsync(fd)){close(fd);if(!rename(tmp,S.ha_seen_path))S.ha_seen=now;else unlink(tmp);}else{close(fd);unlink(tmp);}}
 static void ha_seen_load(void){char b[32];FILE *f=S.ha_seen_path[0]?fopen(S.ha_seen_path,"r"):NULL;S.ha_seen=0;if(!f)return;if(fgets(b,sizeof b,f))S.ha_seen=atoll(b);fclose(f);if(S.ha_seen<0)S.ha_seen=0;}
+/* Server-side wake that Home Assistant keeps rejecting (no wake engine, unknown
+ * word) must not loop or leave the device deaf: after SERVER_FALLBACK_FAILS
+ * runs in a row fail before HA hears a wake word, the device's own detector
+ * starts turns again, and the stream is retried with a growing delay. */
+#define SERVER_FALLBACK_FAILS 3
+static int server_fallback(void){return S.server_wake&&S.server_fails>=SERVER_FALLBACK_FAILS;}
 static void status_write(void){char b[512],tmp[512];int connected=0,fd,n;for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].hello)connected=1;
- n=snprintf(b,sizeof b,"{\"pid\":%ld,\"start_time\":\"%s\",\"boot_id\":\"%s\",\"listener_inode\":\"%s\",\"port\":%u,\"ready\":%s,\"connected\":%s,\"in_progress\":%s,\"server_wake\":%s,\"server_wake_streaming\":%s,\"last_result\":\"%s\",\"last_result_time\":%lld}\n",(long)getpid(),S.process_start,S.boot_id,S.listener_inode,S.listener_port,S.ready?"true":"false",connected?"true":"false",(S.turn||S.ic_phase)?"true":"false",S.server_wake?"true":"false",S.server_turn&&S.turn==2?"true":"false",S.result,(long long)S.result_time);
+ n=snprintf(b,sizeof b,"{\"pid\":%ld,\"start_time\":\"%s\",\"boot_id\":\"%s\",\"listener_inode\":\"%s\",\"port\":%u,\"ready\":%s,\"connected\":%s,\"in_progress\":%s,\"server_wake\":%s,\"server_wake_streaming\":%s,\"server_wake_error\":\"%s\",\"server_wake_fallback\":%s,\"last_result\":\"%s\",\"last_result_time\":%lld}\n",(long)getpid(),S.process_start,S.boot_id,S.listener_inode,S.listener_port,S.ready?"true":"false",connected?"true":"false",(S.turn||S.ic_phase)?"true":"false",S.server_wake?"true":"false",S.server_turn&&S.turn==2?"true":"false",S.server_error,server_fallback()?"true":"false",S.result,(long long)S.result_time);
  if(n<0||(size_t)n>=sizeof b||snprintf(tmp,sizeof tmp,"%s.tmp",S.status_path)>=(int)sizeof tmp)return;
  fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0600);if(fd<0)return;if(write(fd,b,(size_t)n)==n){close(fd);if(rename(tmp,S.status_path))unlink(tmp);}else{close(fd);unlink(tmp);}
 }
@@ -651,7 +659,10 @@ static int dnd_command(unsigned type,const void *p,size_t n){struct le_dnd d;uns
  if(type==105&&(key==DND_START_KEY||key==DND_END_KEY)){uint64_t h=ep_get_uint(p,n,2,0),m=ep_get_uint(p,n,3,0);if(h>23||m>59)return -1;if(key==DND_START_KEY)d.start_minute=(int)(h*60+m);else d.end_minute=(int)(h*60+m);d.manual=LE_DND_MANUAL_SCHEDULE;d.manual_until=0;return dnd_write(&d);}
  return 1;}
 static int announce_done(int success){unsigned char b[4];struct ep_writer w={b,sizeof b,0,0};ep_uint(&w,1,(unsigned)success);return S.owner>=0?send_writer(&S.clients[S.owner],120,&w):-1;}
-static void capture_end(void){if(S.turn==2&&S.owner>=0){unsigned char b[4];struct ep_writer w={b,sizeof b,0,0};ep_uint(&w,2,1);(void)send_writer(&S.clients[S.owner],106,&w);}if(S.turn==1||S.turn==2){S.turn=3;S.followup_deadline=0;if(!S.server_turn)earcon(2);event_send(ACTIVITY_VOICE_KEY,"thinking");}if(!S.speech_on)profile("thinking");}
+static void capture_end(void){if(S.turn==2&&S.owner>=0){unsigned char b[4];struct ep_writer w={b,sizeof b,0,0};ep_uint(&w,2,1);(void)send_writer(&S.clients[S.owner],106,&w);}/* Only the step out of capture shows the thinking pulse. A repeat (TTS start
+ * or end after STT_VAD_END) would go out on another LED job connection and can
+ * reach ledd after the reply's speech pattern, restarting the pulse over it. */
+ if(S.turn==1||S.turn==2){S.turn=3;S.followup_deadline=0;if(!S.server_turn)earcon(2);event_send(ACTIVITY_VOICE_KEY,"thinking");if(!S.speech_on)profile("thinking");}}
 /* Playback ends through turn_clear or the tick; report it once, when S.playing drops. */
 static void playback_stopped(void){if(!S.playing)return;S.playing=0;event_send(ACTIVITY_PLAYBACK_KEY,"stopped");}
 /* Wake-word ducking (#550): from wake until the reply has played (turn 1-3,
@@ -682,7 +693,7 @@ static void duck_paths(void){const char *slash=strrchr(S.bus_path,'/');int dir=s
  if(!slash||dir>200)return;snprintf(S.duck_hold_path,sizeof S.duck_hold_path,"%.*s/duck.hold",dir,S.bus_path);}
 static void turn_clear(const char *result,int notify){S.aim_sent_ok=0;int active=S.turn||S.playing,server=S.server_turn;duck_release();if(notify)(void)announce_done(0);playback_stopped();esp_playback_close(&S.playback);S.playing=S.turn=S.continue_turn=S.run_end=S.early_tts=S.announcement=S.pipeline=S.tts_done=S.server_turn=S.server_heard=S.followup=0;S.followup_deadline=0;S.next_url[0]=S.tts_url[0]=S.conversation[0]=0;snprintf(S.result,sizeof S.result,"%s",result);S.result_time=time(NULL);
  /* A server-wake stream ends by timeout or HA error; retry after a second so a rejected run cannot spin. */
- if(server)S.server_retry=S.now+1000;
+ if(server){uint64_t delay=1000;if(S.server_fails>0){int shift=S.server_fails<7?S.server_fails-1:6;delay=2000ULL<<shift;if(delay>60000)delay=60000;}S.server_retry=S.now+delay;}
  /* One voice event per opened turn (wake, announcement or continued turn). */
  if(S.voice_open){S.voice_open=0;event_send(ACTIVITY_VOICE_KEY,strcmp(result,"success")?"stopped":"finished");}/* Error flash only for a turn that was really interrupted: an idle HA
  * reconnect is not a user-visible failure. */
@@ -722,7 +733,7 @@ static int server_listen_start(void){unsigned char b[160];struct ep_writer w={b,
  if(!S.server_wake||!S.ha_selected||S.owner<0||S.turn||S.ic_phase>=2||mic_muted()||S.now<S.server_retry)return -1;
  ep_uint(&w,1,1);ep_string(&w,2,S.conversation);ep_uint(&w,3,3);voice_audio_settings(&w);if(send_writer(&S.clients[S.owner],90,&w)){S.server_retry=S.now+1000;return -1;}
  from=S.ring_end>16000?S.ring_end-16000:0;if(from<S.ring_first)from=S.ring_first;S.capture_next=from;
- S.turn=1;S.server_turn=1;S.turn_deadline=S.now+S.turn_limit;S.continue_turn=S.run_end=S.early_tts=S.tts_done=0;S.tts_url[0]=S.next_url[0]=0;S.announcement=0;S.pipeline=1;profile("listening");status_write();return 0;
+ S.turn=1;S.server_turn=1;S.turn_deadline=S.now+S.turn_limit;S.continue_turn=S.run_end=S.early_tts=S.tts_done=0;S.tts_url[0]=S.next_url[0]=0;S.announcement=0;S.pipeline=1;status_write();return 0;
 }
 static unsigned whisper_gain(void);
 static int playback_start(const char *url){if(!url[0]||S.playing||S.ic_phase>=2)return -1;if(esp_playback_start(&S.playback,url,S.bus_path,S.ca_path,S.now)<0){esp_playback_close(&S.playback);return -1;}if(S.pipeline&&!S.announcement)S.playback.gain_permille=whisper_gain();S.playing=1;S.turn=4;speech_start();all_states();event_send(ACTIVITY_PLAYBACK_KEY,"started");return 0;}
@@ -1061,12 +1072,15 @@ static void voice_event(const void *p,size_t n){unsigned event=(unsigned)ep_get_
  /* Speech text (#398): STT_END carries the transcript, TTS_START the reply text. Published only with the owner setting. */
  if(S.speech_text&&(event==4||event==7)){char t[TEXT_VALUE_MAX];if(event_data(p,n,"text",t,sizeof t)>0)text_set(event==4?TEXT_TRANSCRIPT_KEY:TEXT_REPLY_KEY,t);}
  /* An unanswered follow-up comes back as stt-no-text-recognized: end it quietly, no red flash or error sound. */
- if(event==0){char code[64];if(S.followup&&event_data(p,n,"code",code,sizeof code)>0&&!strcmp(code,"stt-no-text-recognized")){cancel_turn("no_reply");return;}cancel_turn("ha_error");return;}if(event==12)capture_end();if(event==3||event==10)S.server_heard=1;
+ if(event==0){char code[64];if(S.followup&&event_data(p,n,"code",code,sizeof code)>0&&!strcmp(code,"stt-no-text-recognized")){cancel_turn("no_reply");return;}
+  if(S.server_turn&&!S.server_heard){size_t k=0;if(event_data(p,n,"code",code,sizeof code)<=0)snprintf(code,sizeof code,"unknown");for(size_t i=0;code[i]&&k+1<sizeof S.server_error;i++)if(isalnum((unsigned char)code[i])||code[i]=='-'||code[i]=='_')S.server_error[k++]=code[i];S.server_error[k]=0;
+   if(++S.server_fails==SERVER_FALLBACK_FAILS)fprintf(stderr,"esphomed: Home Assistant rejected the wake word stream (%s); the device's own wake word is used until it works again\n",S.server_error);}
+  cancel_turn("ha_error");return;}if(event==12)capture_end();if(event==3||event==10){S.server_heard=1;if(S.server_turn){S.server_fails=0;S.server_error[0]=0;}}
  /* Server-side wake: HA's wake engine, not the continuous stream, starts the turn (WAKE_WORD_END). */
  /* STT_VAD_START: speech began, so a follow-up keeps listening for as long as it takes. */
  if(event==11)S.followup_deadline=0;
  /* WAKE_WORD_END in server-wake mode: Home Assistant heard the wake word on the stream. */
- if(event==10&&S.server_turn)earcon(0);
+ if(event==10&&S.server_turn){profile("listening");earcon(0);}
  if(event==6){if(event_data(p,n,"conversation_id",S.conversation,sizeof S.conversation)<0){cancel_turn("bad_event");return;}if(event_data(p,n,"continue_conversation",v,sizeof v)<0){cancel_turn("bad_event");return;}S.continue_turn=!strcmp(v,"1");}
  if(event==100){if(event_data(p,n,"tts_start_streaming",v,sizeof v)<0){cancel_turn("bad_event");return;}S.early_tts=!strcmp(v,"1");}
  if((event==100&&S.early_tts)||event==8){capture_end();if(!S.playing&&!S.tts_done&&S.tts_url[0]){event_send(ACTIVITY_VOICE_KEY,"replying");if(playback_start(S.tts_url)<0){(void)announce_done(0);cancel_turn("playback_error");return;}}}
@@ -1223,7 +1237,7 @@ static void stream_tick(struct io *j,int audio){if(j->fd<0)return;
  for(unsigned loop=0;loop<8;loop++){char *end=memchr(j->rx,'\n',j->rx_n);if(!end)break;*end=0;long long sample;char event[64];if(json_get_string(j->rx,"event",event,sizeof event)>0&&!strcmp(event,"wake_detected")){char model[TEXT_VALUE_MAX];if(json_get_string(j->rx,"model",model,sizeof model)>0)text_set(TEXT_WAKE_KEY,model);}
  if(json_get_string(j->rx,"event",event,sizeof event)>0&&!strcmp(event,"stop_detected"))stop_heard();
  if(json_get_string(j->rx,"event",event,sizeof event)>0&&!strcmp(event,"wake_yielded"))voice_yielded();
- if(json_get_string(j->rx,"event",event,sizeof event)>0&&!strcmp(event,"wake_detected")&&json_get_int64(j->rx,"detection_sample",&sample)>0&&sample>=0&&!S.server_wake)wake_detected((uint64_t)sample);size_t z=(size_t)(end-j->rx)+1;memmove(j->rx,j->rx+z,j->rx_n-z);j->rx_n-=z;}
+ if(json_get_string(j->rx,"event",event,sizeof event)>0&&!strcmp(event,"wake_detected")&&json_get_int64(j->rx,"detection_sample",&sample)>0&&sample>=0&&(!S.server_wake||server_fallback())){if(S.server_turn&&!S.server_heard)cancel_turn("fallback");wake_detected((uint64_t)sample);}size_t z=(size_t)(end-j->rx)+1;memmove(j->rx,j->rx+z,j->rx_n-z);j->rx_n-=z;}
  if(j->rx_n==sizeof j->rx-1){stream_loss(j);return;}ssize_t n=recv(j->fd,j->rx+j->rx_n,sizeof j->rx-1-j->rx_n,MSG_DONTWAIT);if(n>0){j->rx_n+=(size_t)n;j->rx[j->rx_n]=0;}else if(!n||(errno!=EAGAIN&&errno!=EWOULDBLOCK&&errno!=EINTR))stream_loss(j);return;
  }
  /* First consume bytes coalesced with the JSON stream handshake. */
@@ -1411,7 +1425,7 @@ static int load_configuration(void){char b[16384],key[45],mac[64],name[64],wake[
   if(min<100)min=100;if(min>1000)min=1000;if(hold<10)hold=10;if(hold>600)hold=600;S.voice_sensor=on!=0;S.voice_min_ms=min;S.voice_hold_s=hold;S.voice_at=S.voice_yield_until=0;S.voice_n=S.voice_active_n=0;S.voice_sent_known=0;}
  {int sound=0;(void)json_get_bool(b,"sound_events",&sound);S.sound_events=sound!=0;}
  /* esphome_server_wake: Home Assistant runs wake detection on a continuous stream. Absent or invalid means off. */
- {int server=0;S.server_wake=json_get_bool(b,"esphome_server_wake",&server)>0&&server;}
+ {int server=0;S.server_wake=json_get_bool(b,"esphome_server_wake",&server)>0&&server;S.server_fails=0;S.server_error[0]=0;}
  voice_sounds_load(b,(size_t)n);
  /* Home Assistant is the only voice pipeline, so it owns the device unless
   * the owner turned the integration off: the web API then persists
