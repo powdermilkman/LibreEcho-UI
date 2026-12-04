@@ -89,6 +89,7 @@ int le_ble_proxy_subscribe(struct le_ble_proxy *proxy, int client,
         if (proxy->owner == client) {
             proxy->owner = -1;
             proxy->stop_pending = 1;
+            proxy->state_dirty = 0;
         }
         return 0;
     }
@@ -99,8 +100,44 @@ int le_ble_proxy_subscribe(struct le_ble_proxy *proxy, int client,
         proxy->cursor_valid = 0;
         proxy->lease_due_ms = 0;
         proxy->poll_due_ms = 0;
+        proxy->scanner_state = LE_BLE_SCANNER_STARTING;
     }
+    /* Answer every subscribe, repeats included: Home Assistant resubscribes
+     * until it has seen a scanner state. */
+    proxy->state_dirty = 1;
     return 0;
+}
+
+void le_ble_proxy_lease_result(struct le_ble_proxy *proxy, int ok)
+{
+    int state = ok ? LE_BLE_SCANNER_RUNNING : LE_BLE_SCANNER_FAILED;
+
+    if (proxy->owner < 0 || proxy->scanner_state == state)
+        return;
+    proxy->scanner_state = state;
+    proxy->state_dirty = 1;
+}
+
+void le_ble_proxy_set_mode(struct le_ble_proxy *proxy, int client)
+{
+    if (proxy->owner == client)
+        proxy->state_dirty = 1;
+}
+
+size_t le_ble_proxy_state_message(struct le_ble_proxy *proxy,
+                                  unsigned char *out, size_t out_size)
+{
+    struct sink s = { out, out_size, 0, 0 };
+
+    if (proxy->owner < 0 || !proxy->state_dirty || !out)
+        return 0;
+    /* mode and configured_mode are PASSIVE, the proto3 default. */
+    put_tag(&s, 1, 0);
+    put_varint(&s, (uint64_t)proxy->scanner_state);
+    if (s.error)
+        return 0;
+    proxy->state_dirty = 0;
+    return s.length;
 }
 
 void le_ble_proxy_close(struct le_ble_proxy *proxy, int client)
@@ -108,6 +145,7 @@ void le_ble_proxy_close(struct le_ble_proxy *proxy, int client)
     if (proxy->owner == client) {
         proxy->owner = -1;
         proxy->stop_pending = 1;
+        proxy->state_dirty = 0;
     }
 }
 

@@ -270,6 +270,7 @@ struct bt_pairing {
 
 struct bt_context {
     int activation_attempted;
+    int wmt_ready;           /* WMT bring-up succeeded this boot */
     int enabled;
     int capability_ready;
     int mgmt_fd;
@@ -2274,9 +2275,6 @@ static int handle_request(struct bt_context *context, char *message,
             return le_adapter_respond_ok(response, response_size, id,
                                          "{\"enabled\":false}");
         }
-        if (!wmt_present())
-            return le_adapter_respond_err(response, response_size, id,
-                                           "MT8163 WMT device is unavailable");
         if (context->enabled) {
             uint8_t io_capability = MGMT_IO_CAP_DISPLAY_YES_NO;
 
@@ -2312,22 +2310,34 @@ static int handle_request(struct bt_context *context, char *message,
             return le_adapter_respond_ok(response, response_size, id,
                                          "{\"enabled\":true}");
         }
-        if (context->activation_attempted)
-            return le_adapter_respond_err(response, response_size, id,
-                                           "activation already attempted; reboot before retry");
-        context->activation_attempted = 1;
-        le_log_info("btd: explicit Bluetooth activation requested");
-        if (run_helper(CONFIGURE_HELPER, "wmt_configure", configure) != 0) {
-            snprintf(context->last_error, sizeof(context->last_error),
-                     "wmt_configure failed");
-            return le_adapter_respond_err(response, response_size, id,
-                                           context->last_error);
-        }
-        if (run_helper(BT_ON_HELPER, "wmt_bt_on", bt_on) != 0) {
-            snprintf(context->last_error, sizeof(context->last_error),
-                     "wmt_bt_on failed");
-            return le_adapter_respond_err(response, response_size, id,
-                                           context->last_error);
+        /* WMT bring-up runs once per boot (wmt_bt_on is
+         * --execute-bt-only-once).  After it succeeded, turning Bluetooth
+         * off only powers hci0 down, so turning it back on is a plain
+         * SET_POWERED; only a failed bring-up needs a reboot. */
+        if (!context->wmt_ready) {
+            if (!wmt_present())
+                return le_adapter_respond_err(response, response_size, id,
+                                               "MT8163 WMT device is unavailable");
+            if (context->activation_attempted)
+                return le_adapter_respond_err(response, response_size, id,
+                                               "activation already attempted; reboot before retry");
+            context->activation_attempted = 1;
+            le_log_info("btd: explicit Bluetooth activation requested");
+            if (run_helper(CONFIGURE_HELPER, "wmt_configure", configure) != 0) {
+                snprintf(context->last_error, sizeof(context->last_error),
+                         "wmt_configure failed");
+                return le_adapter_respond_err(response, response_size, id,
+                                               context->last_error);
+            }
+            if (run_helper(BT_ON_HELPER, "wmt_bt_on", bt_on) != 0) {
+                snprintf(context->last_error, sizeof(context->last_error),
+                         "wmt_bt_on failed");
+                return le_adapter_respond_err(response, response_size, id,
+                                               context->last_error);
+            }
+            context->wmt_ready = 1;
+        } else {
+            le_log_info("btd: Bluetooth power-on requested");
         }
         /* WMT has prepared BTIF; the supported Linux 6.1 management
          * SET_POWERED command performs the HCI open transition.  Do not use
@@ -2674,8 +2684,12 @@ int main(int argc, char **argv)
         close(listener);
         return 1;
     }
-    if (access(HCI_DEVICE, F_OK) == 0 && refresh_info(&context) != 0)
-        le_log_warn("btd: controller not ready; activation remains available");
+    /* hci0 only exists after WMT bring-up, e.g. when btd restarts. */
+    if (access(HCI_DEVICE, F_OK) == 0) {
+        context.wmt_ready = 1;
+        if (refresh_info(&context) != 0)
+            le_log_warn("btd: controller not ready; activation remains available");
+    }
     if (context.enabled && !context.capability_ready) {
         uint8_t io_capability = MGMT_IO_CAP_DISPLAY_YES_NO;
 

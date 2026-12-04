@@ -8,6 +8,7 @@ try:
  from aioesphomeapi import APIClient
  from aioesphomeapi.api_pb2 import PingRequest,PingResponse
  from aioesphomeapi.core import APIConnectionError
+ from aioesphomeapi.model import BluetoothScannerMode,BluetoothScannerState
 except ImportError as exc:
  raise SystemExit('NOT RUN: pinned aioesphomeapi client unavailable; dependency installation requires approval') from exc
 if importlib.metadata.version('aioesphomeapi')!='46.2.0':
@@ -203,7 +204,17 @@ class PinnedBluetoothProxy(PinnedFixture):
   async def run():
    client=APIClient('127.0.0.1',self.port,client_info='LibreEcho ble proxy acceptance',provide_time=False)
    try:
-    await client.connect(login=True);info=await client.device_info();self.assertEqual(info.bluetooth_proxy_feature_flags,33);self.assertEqual(info.bluetooth_mac_address,'0C:47:C9:12:34:56')
+    await client.connect(login=True);info=await client.device_info();self.assertEqual(info.bluetooth_proxy_feature_flags,97);self.assertEqual(info.bluetooth_mac_address,'0C:47:C9:12:34:56')
+    # FEATURE_STATE_AND_MODE: HA learns the scan mode from scanner state, else it lists "No scanning".
+    # The fixture has no btd, so the lease is refused and the state moves from STARTING to FAILED.
+    states=[];client.subscribe_bluetooth_scanner_state(states.append);client.subscribe_bluetooth_le_raw_advertisements(lambda advs:None)
+    await self.wait_for(lambda:[s.state for s in states][:2]==[BluetoothScannerState.STARTING,BluetoothScannerState.FAILED],'scanner state after subscribe')
+    self.assertTrue(all(s.mode==BluetoothScannerMode.PASSIVE for s in states))
+    # An ACTIVE request is answered with the passive state, and the connection stays up.
+    n=len(states);client.bluetooth_scanner_set_mode(BluetoothScannerMode.ACTIVE)
+    await self.wait_for(lambda:len(states)>n,'scanner state after a mode request')
+    self.assertEqual((states[-1].state,states[-1].mode),(BluetoothScannerState.FAILED,BluetoothScannerMode.PASSIVE))
+    self.assertEqual((await client.device_info()).name,info.name)
    finally:await client.disconnect(force=True)
   asyncio.run(asyncio.wait_for(run(),12))
 # Owner option esphome_sound_activity_sensor: the pinned client parses the binary sensor (device class sound) and the

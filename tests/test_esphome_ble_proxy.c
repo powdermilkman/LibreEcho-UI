@@ -43,7 +43,8 @@ int main(void)
     size_t n;
     int kind;
 
-    check(LE_BLE_PROXY_FEATURES == 33U, "feature flags are PASSIVE_SCAN | RAW_ADVERTISEMENTS");
+    check(LE_BLE_PROXY_FEATURES == 97U,
+          "feature flags are PASSIVE_SCAN | RAW_ADVERTISEMENTS | STATE_AND_MODE");
 
     le_ble_proxy_init(&proxy);
     check(le_ble_proxy_due(&proxy, 0, args, sizeof(args)) == 0,
@@ -204,6 +205,45 @@ int main(void)
     check(le_ble_proxy_subscribe(&proxy, 2, body, n) == 0, "subscribe again");
     check(le_ble_proxy_due(&proxy, 1000, args, 4) == 0,
           "undersized args buffer does not schedule a request");
+
+    /* Scanner state: Home Assistant shows "No scanning" until it is told. */
+    le_ble_proxy_init(&proxy);
+    check(le_ble_proxy_state_message(&proxy, out, sizeof(out)) == 0,
+          "no scanner state without a subscriber");
+    n = subscribe_body(LE_BLE_PROXY_SUB_RAW, body);
+    check(le_ble_proxy_subscribe(&proxy, 0, body, n) == 0, "state: subscribe");
+    n = le_ble_proxy_state_message(&proxy, out, sizeof(out));
+    check(n == 2 && out[0] == 0x08 && out[1] == LE_BLE_SCANNER_STARTING,
+          "subscribe reports STARTING (mode PASSIVE by default)");
+    check(le_ble_proxy_state_message(&proxy, out, sizeof(out)) == 0,
+          "an unchanged state is sent once");
+    le_ble_proxy_lease_result(&proxy, 1);
+    n = le_ble_proxy_state_message(&proxy, out, sizeof(out));
+    check(n == 2 && out[1] == LE_BLE_SCANNER_RUNNING, "accepted lease reports RUNNING");
+    le_ble_proxy_lease_result(&proxy, 1);
+    check(le_ble_proxy_state_message(&proxy, out, sizeof(out)) == 0,
+          "lease renewals do not repeat RUNNING");
+    le_ble_proxy_lease_result(&proxy, 0);
+    n = le_ble_proxy_state_message(&proxy, out, sizeof(out));
+    check(n == 2 && out[1] == LE_BLE_SCANNER_FAILED,
+          "refused lease (Bluetooth off) reports FAILED");
+    le_ble_proxy_set_mode(&proxy, 1);
+    check(le_ble_proxy_state_message(&proxy, out, sizeof(out)) == 0,
+          "a non-owner's mode request is ignored");
+    le_ble_proxy_set_mode(&proxy, 0);
+    n = le_ble_proxy_state_message(&proxy, out, sizeof(out));
+    check(n == 2 && out[1] == LE_BLE_SCANNER_FAILED,
+          "a mode request is answered with the current passive state");
+    n = subscribe_body(LE_BLE_PROXY_SUB_RAW, body);
+    check(le_ble_proxy_subscribe(&proxy, 0, body, n) == 0, "state: resubscribe");
+    check(le_ble_proxy_state_message(&proxy, out, sizeof(out)) == 2,
+          "a repeated subscribe is answered again");
+    check(le_ble_proxy_state_message(&proxy, out, 1) == 0,
+          "undersized state buffer sends nothing");
+    le_ble_proxy_close(&proxy, 0);
+    le_ble_proxy_lease_result(&proxy, 1);
+    check(le_ble_proxy_state_message(&proxy, out, sizeof(out)) == 0,
+          "no state after the owner leaves");
 
     if (failures) {
         fprintf(stderr, "esphome ble proxy: %d failure(s)\n", failures);

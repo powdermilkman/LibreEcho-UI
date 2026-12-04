@@ -415,6 +415,57 @@ static int test_scan_without_le_falls_back_to_classic(void)
     return 0;
 }
 
+/*
+ * Turning Bluetooth off and on again from the web page answered "activation
+ * already attempted; reboot before retry": the one-shot WMT bring-up guard
+ * also blocked a plain power-on.  Once WMT is up, power-on is SET_POWERED.
+ */
+static int test_power_on_again_after_power_off(void)
+{
+    struct bt_context context;
+    int pair[2], param;
+    uint8_t settings[4] = { 0 };
+    char request[128], response[2048];
+
+    fill_table(&context, 0);
+    context.device_count = 0;
+    context.enabled = 1;
+    context.capability_ready = 1;
+    context.activation_attempted = 1;
+    context.wmt_ready = 1;
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0);
+    context.mgmt_fd = pair[0];
+
+    queue_complete(pair[1], MGMT_OP_SET_POWERED, MGMT_STATUS_SUCCESS, settings, 4);
+    snprintf(request, sizeof(request),
+             "{\"v\":1,\"id\":1,\"cmd\":\"set_enabled\",\"args\":{\"enabled\":false}}");
+    CHECK(handle_request(&context, request, response, sizeof(response)) >= 0);
+    CHECK(strstr(response, "\"enabled\":false") != NULL);
+    CHECK(next_command(pair[1], &param) == MGMT_OP_SET_POWERED && param == 0);
+    CHECK(context.enabled == 0);
+
+    /* hci0 is absent here, so the controller-info wait fails after the
+     * power-on; what matters is that power-on is attempted at all. */
+    queue_complete(pair[1], MGMT_OP_SET_POWERED, MGMT_STATUS_SUCCESS, settings, 4);
+    snprintf(request, sizeof(request),
+             "{\"v\":1,\"id\":2,\"cmd\":\"set_enabled\",\"args\":{\"enabled\":true}}");
+    CHECK(handle_request(&context, request, response, sizeof(response)) >= 0);
+    CHECK(strstr(response, "reboot before retry") == NULL);
+    CHECK(next_command(pair[1], &param) == MGMT_OP_SET_POWERED && param == 1);
+
+    /* A bring-up that never succeeded still needs a reboot. */
+    context.wmt_ready = 0;
+    context.enabled = 0;
+    snprintf(request, sizeof(request),
+             "{\"v\":1,\"id\":3,\"cmd\":\"set_enabled\",\"args\":{\"enabled\":true}}");
+    CHECK(handle_request(&context, request, response, sizeof(response)) >= 0);
+    CHECK(strstr(response, "reboot before retry") != NULL ||
+          strstr(response, "WMT device is unavailable") != NULL);
+    close(pair[0]);
+    close(pair[1]);
+    return 0;
+}
+
 static int test_bond_name_clip_preserves_utf8(void)
 {
     char name[64];
@@ -438,6 +489,7 @@ int main(void)
         test_scan_without_le_falls_back_to_classic() ||
         test_proxy_runs_passive_mesh_scan() ||
         test_proxy_falls_back_without_mesh() ||
+        test_power_on_again_after_power_off() ||
         test_bond_name_clip_preserves_utf8())
         return 1;
     printf("bluetooth status capacity: ok\n");
