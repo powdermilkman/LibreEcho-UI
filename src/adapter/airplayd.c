@@ -22,12 +22,14 @@
 #include <math.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <sched.h>
 #include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -1656,11 +1658,35 @@ static int sendspin_reset_pairing(struct airplay_ctx *ctx)
     return 0;
 }
 
+/* The engine feeds the speaker's DMA ring. At normal priority, wake word,
+ * speech and sound detection on a busy CPU can starve it long enough to
+ * underrun (heard as music cutting out while a microwave beeped). Give it a
+ * modest real-time priority; the kernel's RT throttling still leaves the
+ * other cores' work room if it ever spins. Fall back to a high nice value
+ * where real-time scheduling is refused. */
+#define ENGINE_RT_PRIORITY 20
+#ifndef SCHED_RESET_ON_FORK
+#define SCHED_RESET_ON_FORK 0x40000000 /* Linux uapi; children start normal */
+#endif
+#define ENGINE_FALLBACK_NICE (-10)
+
+static void engine_raise_priority(void)
+{
+    struct sched_param param;
+
+    memset(&param, 0, sizeof(param));
+    param.sched_priority = ENGINE_RT_PRIORITY;
+    if (sched_setscheduler(0, SCHED_FIFO | SCHED_RESET_ON_FORK, &param) == 0)
+        return;
+    (void)setpriority(PRIO_PROCESS, 0, ENGINE_FALLBACK_NICE);
+}
+
 static pid_t spawn_engine(const struct airplay_ctx *ctx)
 {
     pid_t pid = fork();
     if (pid != 0)
         return pid;
+    engine_raise_priority();
     execl(AIRPLAY_CHROOT, AIRPLAY_CHROOT, "chroot", ctx->runtime_root,
           ctx->engine_path, (char *)NULL);
     _exit(127);
