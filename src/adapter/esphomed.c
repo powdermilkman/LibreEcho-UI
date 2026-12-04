@@ -270,6 +270,7 @@ struct state {
  uint64_t ic_setup_at,ic_send,ic_last_send,ic_play_at,ic_ring_at,ic_ha_at;int ic_ring_off;struct le_radio_resampler ic_rs;
  int16_t ic_tone[LE_INTERCOM_TONE_MAX];size_t ic_tone_n,ic_tone_pos;
 };
+static void ble_state_flush(void);
 static struct state S;static struct le_ble_proxy B;static volatile sig_atomic_t running=1,reload_config;
 /* One waked restart at a time. waked is micd's only stream consumer and micd
  * offers it once, so the init script's restart bounces the pair (micd first).
@@ -1168,7 +1169,8 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  if(active){wake_list_refresh(1);if(!wake_list_has(word)||wake_apply(word))return -1;}
  else if(wake_set_active(0))return -1;
  configuration(c);return 0;}
- case LE_BLE_PROXY_MSG_SUBSCRIBE:if(!S.ble_proxy)return 0;return le_ble_proxy_subscribe(&B,(int)idx,p,n);
+ case LE_BLE_PROXY_MSG_SUBSCRIBE:if(!S.ble_proxy)return 0;if(le_ble_proxy_subscribe(&B,(int)idx,p,n))return -1;ble_state_flush();return 0;
+ case LE_BLE_PROXY_MSG_SET_MODE:if(!S.ble_proxy)return 0;le_ble_proxy_set_mode(&B,(int)idx);ble_state_flush();return 0;
  case 124:return provision(c,p,n);
  case TEXT_ENTITY_COMMAND_TYPE:return room_command(p,n);
  case 33:case 54:case 105:{int rc=dnd_command(type,p,n);if(rc<=0)return rc;if(type!=33)return -1;}
@@ -1328,8 +1330,9 @@ static void intercom_tick(void){
   e=le_intercom_check(&S.ic,S.now);if(e==LE_INTERCOM_END_PEER_LOST&&S.ic_phase==2&&S.now-S.ic.started_ms<INTERCOM_ANSWER_MS)e=LE_INTERCOM_RUNNING;
   if(e!=LE_INTERCOM_RUNNING)intercom_hang_up(le_intercom_end_name(e),e!=LE_INTERCOM_END_PEER_LOST&&e!=LE_INTERCOM_END_PEER_HUNG_UP);}
  intercom_send_tick();intercom_play_tick();}
-static void ble_job_done(struct io *j,int rc){int ok=0;if(rc>0&&j->kind==LE_BLE_JOB_POLL){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);if(ok){unsigned char out[2048];size_t m=le_ble_proxy_poll_result(&B,j->rx,j->rx_n,out,sizeof out);if(m&&B.owner>=0)(void)send_msg(&S.clients[B.owner],LE_BLE_PROXY_MSG_RAW_ADVS,out,m);}}io_close(j);}
-static void ble_tick(void){char args[160];for(unsigned n=0;n<3;n++){int k=le_ble_proxy_due(&B,S.now,args,sizeof args);if(!k)break;(void)job(LE_ADAPTER_BLUETOOTH_SOCK,k==LE_BLE_JOB_LEASE?"proxy_scan":"adverts",args,k,0);}}
+static void ble_state_flush(void){unsigned char out[16];size_t m;if(B.owner<0)return;m=le_ble_proxy_state_message(&B,out,sizeof out);if(m)(void)send_msg(&S.clients[B.owner],LE_BLE_PROXY_MSG_STATE,out,m);}
+static void ble_job_done(struct io *j,int rc){int ok=0;if(j->kind==LE_BLE_JOB_LEASE&&j->target){if(rc>0){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);}le_ble_proxy_lease_result(&B,ok);ble_state_flush();ok=0;}if(rc>0&&j->kind==LE_BLE_JOB_POLL){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);if(ok){unsigned char out[2048];size_t m=le_ble_proxy_poll_result(&B,j->rx,j->rx_n,out,sizeof out);if(m&&B.owner>=0)(void)send_msg(&S.clients[B.owner],LE_BLE_PROXY_MSG_RAW_ADVS,out,m);}}io_close(j);}
+static void ble_tick(void){char args[160];for(unsigned n=0;n<3;n++){int k=le_ble_proxy_due(&B,S.now,args,sizeof args);if(!k)break;int start=k==LE_BLE_JOB_LEASE&&!strncmp(args,"{\"enabled\":true",15);if(job(LE_ADAPTER_BLUETOOTH_SOCK,k==LE_BLE_JOB_LEASE?"proxy_scan":"adverts",args,k,start)<0&&start){le_ble_proxy_lease_result(&B,0);ble_state_flush();}}}
 static void jobs_tick(void){for(unsigned i=0;i<JOBS;i++){struct io *j=&S.jobs[i];if(j->stage==3&&j->kind==JOB_TIMER){if(S.timer_pending)continue;if(io_connect(j,S.timer_path)<0){io_close(j);continue;}j->stage=1;j->deadline=S.now+500;}if(j->fd<0)continue;int rc=io_tick(j);if(!rc)continue;if(j->kind==LE_BLE_JOB_POLL||j->kind==LE_BLE_JOB_LEASE){ble_job_done(j,rc);continue;}int ok=0;if(rc>0){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);}if(ok){
  if(j->kind==1){room_eq_status(j->rx);}if(j->kind==1){int muted,volume;if(json_get_bool(j->rx,"muted",&muted)>0&&json_get_int(j->rx,"volume",&volume)>0&&volume>=0&&volume<=100){S.muted=muted;S.volume=volume;S.last_audio_status=S.now;
   /* Output mute is volume 0 here. Once something else (buttons, the web UI, Music Assistant) raises the volume, the speaker is no longer muted. The grace covers a status reply that was already in flight when the mute landed. */
