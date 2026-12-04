@@ -1417,6 +1417,54 @@ static void test_room_eq(void)
         }
         free(pcm); close(fd); unlink(path);
     }
+
+    /* The engine holds the bus for about 1.4 s while it wakes the output, and
+     * the sweep's silent lead alone fills the pipe: the writers must wait that
+     * out and deliver every frame, and a stop must end them promptly. */
+    {
+        const size_t want = (size_t)LE_PCM_RATE * (LE_ROOM_SWEEP_LEAD_MS + LE_ROOM_SWEEP_MS + LE_ROOM_SWEEP_GAP_MS) / 1000U * 4U;
+        int pipes[2], status = 0, which;
+        pid_t reader;
+
+        for (which = 0; which < 2; ++which) {
+            size_t expect = which ? (size_t)LE_PCM_RATE * LE_ROOM_IDENT_MS / 1000U * 4U : want;
+            require_condition(pipe(pipes) == 0, "room signal pipe");
+            reader = fork();
+            require_condition(reader >= 0, "room signal reader");
+            if (reader == 0) {
+                unsigned char sink[8192];
+                size_t got = 0;
+                ssize_t n;
+                struct timespec wake = { 1, 600000000L };
+
+                close(pipes[1]);
+                nanosleep(&wake, NULL);
+                while ((n = read(pipes[0], sink, sizeof(sink))) > 0)
+                    got += (size_t)n;
+                _exit(got == expect ? 0 : 1);
+            }
+            close(pipes[0]);
+            require_condition(fcntl(pipes[1], F_SETFL, O_NONBLOCK) == 0, "room signal pipe non-blocking");
+            g_sample_stop = 0;
+            require_condition((which ? write_room_ident_fd(pipes[1], 0, 1) : write_room_sweep_fd(pipes[1], 1)) == 0,
+                              "room signal survives a 1.6 s bus wake");
+            close(pipes[1]);
+            require_condition(waitpid(reader, &status, 0) == reader && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+                              "every frame of the room signal reached the bus");
+        }
+
+        /* Stopped while the bus is full: returns at once, nothing more written. */
+        require_condition(pipe(pipes) == 0 && fcntl(pipes[1], F_SETFL, O_NONBLOCK) == 0, "stop pipe");
+        g_sample_stop = 1;
+        require_condition(write_room_sweep_fd(pipes[1], 10) == 0, "a stopped sweep ends without error");
+        g_sample_stop = 0;
+        close(pipes[0]); close(pipes[1]);
+
+        /* A bus nobody drains fails after the stall budget instead of hanging. */
+        require_condition(pipe(pipes) == 0 && fcntl(pipes[1], F_SETFL, O_NONBLOCK) == 0, "stall pipe");
+        require_condition(write_room_ident_fd(pipes[1], 0, 1) < 0 && errno == ETIMEDOUT, "an undrained bus times out");
+        close(pipes[0]); close(pipes[1]);
+    }
     unlink(LE_ROOM_PATH); unlink(LE_ROOM_RUNTIME_PATH);
 }
 
