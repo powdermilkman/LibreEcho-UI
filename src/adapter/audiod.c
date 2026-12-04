@@ -2426,6 +2426,47 @@ static double room_sweep_sample(size_t index)
     return sin(phase) * gain * 32767.0;
 }
 
+/* Write one chunk of a room calibration signal to the bus.  The engine
+ * holds the bus while it wakes the output from idle (see
+ * LE_SAMPLE_STALL_BUDGET_MS), and the sweep opens with a second of silence
+ * that alone fills the 64 KiB pipe, so a short wait here would end the signal
+ * before a sound was heard.  1 written, 0 stopped (room_sweep_stop), -1 the
+ * bus stalled past the budget or failed. */
+static int write_room_chunk(int fd, const unsigned char *data, size_t bytes)
+{
+    size_t sent = 0;
+    unsigned int stalled_ms = 0;
+
+    while (sent < bytes) {
+        ssize_t n;
+
+        if (g_sample_stop)
+            return 0;
+        n = write(fd, data + sent, bytes - sent);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            struct pollfd pfd = { fd, POLLOUT, 0 };
+            int rc = poll(&pfd, 1, LE_SAMPLE_POLL_MS);
+
+            if (rc < 0 && errno == EINTR)
+                continue;
+            if (rc == 0 && (stalled_ms += LE_SAMPLE_POLL_MS) < LE_SAMPLE_STALL_BUDGET_MS)
+                continue;
+            if (rc <= 0) {
+                errno = ETIMEDOUT;
+                return -1;
+            }
+            continue;
+        }
+        if (n <= 0)
+            return -1;
+        sent += (size_t)n;
+        stalled_ms = 0;
+    }
+    return 1;
+}
+
 static int write_room_sweep_fd(int fd, int repeats)
 {
     int16_t buffer[LE_TONE_CHUNK_FRAMES * LE_TONE_CHANNELS];
@@ -2436,8 +2477,8 @@ static int write_room_sweep_fd(int fd, int repeats)
     size_t done = 0;
 
     while (done < total) {
-        size_t frames = total - done < LE_TONE_CHUNK_FRAMES ? total - done : LE_TONE_CHUNK_FRAMES;
-        size_t bytes = frames * LE_TONE_CHANNELS * sizeof(int16_t), sent = 0, i;
+        size_t frames = total - done < LE_TONE_CHUNK_FRAMES ? total - done : LE_TONE_CHUNK_FRAMES, i;
+        int rc;
 
         for (i = 0; i < frames; ++i) {
             size_t at = done + i, in;
@@ -2448,29 +2489,9 @@ static int write_room_sweep_fd(int fd, int repeats)
             buffer[i * 2] = value;
             buffer[i * 2 + 1] = value;
         }
-        while (sent < bytes) {
-            ssize_t n = write(fd, (unsigned char *)buffer + sent, bytes - sent);
-
-            if (n < 0 && errno == EINTR)
-                continue;
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                struct pollfd pfd = { fd, POLLOUT, 0 };
-                int rc;
-
-                do {
-                    rc = poll(&pfd, 1, 1000);
-                } while (rc < 0 && errno == EINTR);
-                if (rc > 0)
-                    continue;
-                if (rc == 0) {
-                    errno = ETIMEDOUT;
-                    return -1;
-                }
-            }
-            if (n <= 0)
-                return -1;
-            sent += (size_t)n;
-        }
+        rc = write_room_chunk(fd, (const unsigned char *)buffer, frames * LE_TONE_CHANNELS * sizeof(int16_t));
+        if (rc <= 0)
+            return rc;
         done += frames;
     }
     return 0;
@@ -2492,8 +2513,8 @@ static int write_room_ident_fd(int fd, int slot, int slots)
     for (k = 0; k < LE_ROOM_IDENT_TONES; ++k)
         step[k] = 2.0 * pi * le_room_ident_hz(slot, slots, k) / LE_PCM_RATE;
     while (done < total) {
-        size_t frames = total - done < LE_TONE_CHUNK_FRAMES ? total - done : LE_TONE_CHUNK_FRAMES;
-        size_t bytes = frames * LE_TONE_CHANNELS * sizeof(int16_t), sent = 0, i;
+        size_t frames = total - done < LE_TONE_CHUNK_FRAMES ? total - done : LE_TONE_CHUNK_FRAMES, i;
+        int rc;
 
         for (i = 0; i < frames; ++i) {
             double at = (double)(done + i), g = gain, v = 0.0;
@@ -2510,29 +2531,9 @@ static int write_room_ident_fd(int fd, int slot, int slots)
             buffer[i * 2] = value;
             buffer[i * 2 + 1] = value;
         }
-        while (sent < bytes) {
-            ssize_t n = write(fd, (unsigned char *)buffer + sent, bytes - sent);
-
-            if (n < 0 && errno == EINTR)
-                continue;
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                struct pollfd pfd = { fd, POLLOUT, 0 };
-                int rc;
-
-                do {
-                    rc = poll(&pfd, 1, 1000);
-                } while (rc < 0 && errno == EINTR);
-                if (rc > 0)
-                    continue;
-                if (rc == 0) {
-                    errno = ETIMEDOUT;
-                    return -1;
-                }
-            }
-            if (n <= 0)
-                return -1;
-            sent += (size_t)n;
-        }
+        rc = write_room_chunk(fd, (const unsigned char *)buffer, frames * LE_TONE_CHANNELS * sizeof(int16_t));
+        if (rc <= 0)
+            return rc;
         done += frames;
     }
     return 0;
@@ -2565,8 +2566,17 @@ static int start_room_signal(struct audio_hw *audio, int repeats, int slot, int 
         return -1;
     }
     if (pid == 0) {
-        int result = repeats > 0 ? write_room_sweep_fd(fd, repeats)
-                                 : write_room_ident_fd(fd, slot, slots);
+        int result;
+
+        /* room_sweep_stop's SIGTERM ends the writer at the next chunk;
+           without this the child would keep audiod's own stop handler and
+           play on while audiod waits for it. */
+        g_sample_stop = 0;
+        signal(SIGTERM, sample_stop_signal);
+        result = repeats > 0 ? write_room_sweep_fd(fd, repeats)
+                             : write_room_ident_fd(fd, slot, slots);
+        if (result < 0)
+            le_log_warn("audiod: room calibration signal cut short: %s", strerror(errno));
         close(fd);
         _exit(result == 0 ? 0 : 1);
     }
