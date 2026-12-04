@@ -1,0 +1,368 @@
+#!/usr/bin/env bash
+# le-dev: fast build-and-push loop for a DEV/DEBUG Echo.
+#
+# Rebuilds only the LibreEcho-UI daemons you name (static ARM32, same compiler
+# family, flags, mbedTLS/Opus pins and Platform adapter as the signed build),
+# then pushes them to a debug Echo over root SSH. Pushed files live in a RAM
+# disk on the Echo and are bind-mounted over the installed ones: nothing is
+# written to the Echo's storage, `le-dev revert` or a reboot restores the
+# installed build.
+#
+#   le-dev push ledd esphomed     build, push and restart those daemons
+#   le-dev push webui             push the web UI files (no restart needed)
+#   le-dev build ledd             build only (results in .le-dev/out/)
+#   le-dev status                 what is overridden on the Echo right now
+#   le-dev revert [NAME...|all]   put the installed build back (default all)
+#   le-dev logs ledd              follow a daemon's log
+#   le-dev ssh [CMD...]           root shell on the Echo
+#   le-dev config [KEY VALUE]     show or save settings (echo, key, engine)
+#
+# Settings (environment, or saved in .le-dev/config by `le-dev config KEY VAL`):
+#   LE_DEV_ECHO   Echo address (IP or hostname)               required
+#   LE_DEV_KEY    root SSH private key for the debug build     default: ssh's own
+#   LE_DEV_ENGINE docker or podman                             default: whichever exists
+#
+# Works with macOS bash 3.2. Needs Docker Desktop, OrbStack or Podman.
+set -euo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "$0")" && pwd -P)
+UI_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd -P)
+STATE_DIR="$UI_ROOT/.le-dev"
+OUT_DIR="$STATE_DIR/out"
+CONFIG="$STATE_DIR/config"
+WORK_VOLUME=libreecho-ui-dev-work
+
+# Core daemons shipped in the UI bundle under /usr/local/sbin. Feature daemons
+# (waked, ttsd, soundd) live in signed squashfs payloads and need the large
+# TFLM/ONNX prefixes; they are not supported here yet.
+CORE="web logd networkd timed timerd watchdogd audiod micd ledd buttond radiod btd airplayd esphomed mdnsd"
+
+die() { printf 'le-dev: %s\n' "$*" >&2; exit 1; }
+note() { printf '%s\n' "$*" >&2; }
+
+load_config() {
+    if [ -f "$CONFIG" ]; then
+        while IFS='=' read -r key value; do
+            case "$key" in
+                LE_DEV_ECHO|LE_DEV_KEY|LE_DEV_ENGINE)
+                    # environment wins over the saved file
+                    if [ -z "$(eval "printf '%s' \"\${$key:-}\"")" ]; then
+                        eval "$key=\$value"
+                    fi ;;
+            esac
+        done < "$CONFIG"
+    fi
+    LE_DEV_ECHO=${LE_DEV_ECHO:-}
+    LE_DEV_KEY=${LE_DEV_KEY:-}
+    LE_DEV_ENGINE=${LE_DEV_ENGINE:-}
+}
+
+save_config() {
+    key=$1 value=$2
+    case "$key" in
+        echo|LE_DEV_ECHO) key=LE_DEV_ECHO ;;
+        key|LE_DEV_KEY) key=LE_DEV_KEY ;;
+        engine|LE_DEV_ENGINE) key=LE_DEV_ENGINE ;;
+        *) die "unknown setting: $key (echo, key, engine)" ;;
+    esac
+    mkdir -p "$STATE_DIR"
+    [ -f "$STATE_DIR/.gitignore" ] || printf '*\n' > "$STATE_DIR/.gitignore"
+    tmp="$CONFIG.tmp"
+    { [ -f "$CONFIG" ] && grep -v "^$key=" "$CONFIG" || true; printf '%s=%s\n' "$key" "$value"; } > "$tmp"
+    mv "$tmp" "$CONFIG"
+    note "saved $key=$value"
+}
+
+engine() {
+    if [ -n "$LE_DEV_ENGINE" ]; then printf '%s\n' "$LE_DEV_ENGINE"; return; fi
+    if command -v docker >/dev/null 2>&1; then printf 'docker\n'; return; fi
+    if command -v podman >/dev/null 2>&1; then printf 'podman\n'; return; fi
+    die "no container engine: install Docker Desktop, OrbStack or Podman (or set LE_DEV_ENGINE)"
+}
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi
+}
+
+image_tag() {
+    # The image is rebuilt whenever its recipe changes.
+    hash=$(cat "$SCRIPT_DIR/Dockerfile" "$SCRIPT_DIR/container-build.sh" \
+        "$SCRIPT_DIR/apply_platform_adapter.py" | sha256_of | cut -c1-12)
+    printf 'libreecho-ui-dev:%s\n' "$hash"
+}
+
+ensure_image() {
+    eng=$(engine) tag=$(image_tag)
+    if ! "$eng" image inspect "$tag" >/dev/null 2>&1; then
+        note "building the dev build image $tag (first time only, a few minutes)..."
+        "$eng" build ${LE_DEV_PLATFORM_REF:+--build-arg PLATFORM_REF="$LE_DEV_PLATFORM_REF"} \
+            -t "$tag" "$SCRIPT_DIR" >&2
+    fi
+}
+
+resolve_names() {
+    # Expand "all" and validate names. Prints one name per line.
+    for name in "$@"; do
+        name=${name#libreecho-}
+        case "$name" in
+            all) for n in $CORE; do printf '%s\n' "$n"; done; printf 'webui\n' ;;
+            webui) printf 'webui\n' ;;
+            waked|ttsd|soundd|ttsd-sherpa)
+                die "$name ships in a signed feature payload and is not supported by le-dev yet" ;;
+            *)
+                case " $CORE " in
+                    *" $name "*) printf '%s\n' "$name" ;;
+                    *) die "unknown daemon: $name (known: $CORE webui all)" ;;
+                esac ;;
+        esac
+    done
+}
+
+cmd_build() {
+    [ $# -gt 0 ] || die "usage: le-dev build NAME... (e.g. ledd esphomed webui, or all)"
+    names=$(resolve_names "$@")
+    ensure_image
+    eng=$(engine) tag=$(image_tag)
+    mkdir -p "$OUT_DIR"
+    [ -f "$STATE_DIR/.gitignore" ] || printf '*\n' > "$STATE_DIR/.gitignore"
+    # Build identity shown under Settings > Build identity: the commit you are
+    # on, always marked dirty (a dev build is never a reviewed release).
+    commit=$(git -C "$UI_ROOT" rev-parse HEAD 2>/dev/null || printf unknown)
+    # shellcheck disable=SC2086
+    "$eng" run --rm \
+        -v "$UI_ROOT:/src:ro" \
+        -v "$WORK_VOLUME:/work" \
+        -v "$OUT_DIR:/out" \
+        -e SOURCE_COMMIT="$commit" -e SOURCE_DIRTY=1 \
+        -e SOURCE_DIGEST=0000000000000000000000000000000000000000000000000000000000000000 \
+        ${LE_DEV_JOBS:+-e LE_DEV_JOBS="$LE_DEV_JOBS"} \
+        "$tag" $names
+}
+
+# ---- SSH ---------------------------------------------------------------
+
+SSH_OPTS=()
+ssh_setup() {
+    [ -n "$LE_DEV_ECHO" ] || die "no Echo address: run 'le-dev config echo <ip>' or set LE_DEV_ECHO"
+    # %C is a short hash: macOS $TMPDIR paths overflow the socket name limit.
+    control="/tmp/le-dev-ssh-%C"
+    SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=$control" -o ControlPersist=120
+              -o ConnectTimeout=8 -o BatchMode=yes -o ServerAliveInterval=10)
+    if [ -n "$LE_DEV_KEY" ]; then
+        [ -f "$LE_DEV_KEY" ] || die "SSH key not found: $LE_DEV_KEY"
+        SSH_OPTS+=(-i "$LE_DEV_KEY" -o IdentitiesOnly=yes)
+    fi
+}
+echo_ssh() { ssh "${SSH_OPTS[@]}" "root@$LE_DEV_ECHO" "$@"; }
+
+# Everything that runs on the Echo is this one BusyBox sh script, so the
+# behaviour is in one reviewable place. Usage on the Echo:
+#   sh -s -- preflight [--force]
+#   sh -s -- swap NAME SHA256           (file already uploaded to staging)
+#   sh -s -- swap-webui
+#   sh -s -- revert NAME...|all
+#   sh -s -- status
+read -r -d '' REMOTE <<'REMOTE_SH' || true
+set -u
+DEV=/run/le-dev
+STAGE=$DEV/staging
+UPD=/data/libreecho/update
+WEB_TARGET=/usr/local/share/libreecho/web
+
+is_mounted() { grep -q " $1 " /proc/self/mountinfo; }
+target_of() { printf '/usr/local/sbin/libreecho-%s\n' "$1"; }
+init_of() { printf '/etc/init.d/libreecho-%s.init\n' "$1"; }
+
+ensure_dev() {
+    mkdir -p "$DEV"
+    if ! is_mounted "$DEV"; then
+        # Own small tmpfs: RAM only, gone at reboot, exec allowed.
+        mount -t tmpfs -o mode=0700,size=96m le-dev "$DEV" || { echo "ERROR: cannot mount $DEV"; exit 1; }
+    fi
+    mkdir -p "$STAGE"
+}
+
+preflight() {
+    force=${1:-}
+    [ -d /etc/libreecho/ssh-debug-root ] || {
+        echo "ERROR: this Echo is not running a debug build; le-dev only pushes to debug Echos"; exit 3; }
+    if [ "$force" != --force ]; then
+        if [ -d "$UPD/install.lock" ]; then
+            echo "ERROR: an update is installing (install.lock held); try again when it finishes"; exit 4
+        fi
+        if [ -r "$UPD/state" ]; then
+            state=$(sed -n 's/^state=//p' "$UPD/state")
+            case "$state" in
+                ''|installed) ;;
+                *) echo "ERROR: update state is '$state' (install or reboot pending); finish it first or use --force"; exit 4 ;;
+            esac
+        fi
+    fi
+    ensure_dev
+    echo "ok"
+}
+
+running_pid() {
+    target=$1
+    for entry in /proc/[0-9]*; do
+        [ "$(readlink "$entry/exe" 2>/dev/null)" = "$target" ] && { echo "${entry#/proc/}"; return 0; }
+    done
+    return 1
+}
+
+swap() {
+    name=$1 want=$2
+    target=$(target_of "$name") init=$(init_of "$name")
+    staged=$STAGE/libreecho-$name
+    [ -f "$staged" ] || { echo "ERROR: nothing staged for $name"; exit 1; }
+    got=$(sha256sum "$staged" | cut -d' ' -f1)
+    [ "$got" = "$want" ] || { echo "ERROR: $name upload corrupted (sha256 $got)"; exit 1; }
+    [ -e "$target" ] || { echo "ERROR: $target does not exist on this Echo"; exit 1; }
+    chmod 0755 "$staged"
+    [ -x "$init" ] && "$init" stop >/dev/null 2>&1
+    is_mounted "$target" && umount "$target"
+    mv -f "$staged" "$DEV/libreecho-$name"
+    mount -o bind "$DEV/libreecho-$name" "$target" || { echo "ERROR: bind mount failed for $target"; exit 1; }
+    if [ -x "$init" ]; then
+        # restart, not start: a supervisor may have relaunched the old binary
+        # in the gap above.
+        "$init" restart >/dev/null 2>&1 || "$init" start >/dev/null 2>&1 || true
+    fi
+    sleep 1
+    if pid=$(running_pid "$target"); then
+        now=$(sha256sum "/proc/$pid/exe" | cut -d' ' -f1)
+        if [ "$now" = "$want" ]; then echo "$name: running dev build (pid $pid)"
+        else echo "WARNING: $name pid $pid is not running the pushed build; try: le-dev push $name again"; fi
+    else
+        echo "WARNING: $name is not running after restart; see: le-dev logs $name"
+    fi
+}
+
+swap_webui() {
+    [ -d "$STAGE/web" ] || { echo "ERROR: nothing staged for webui"; exit 1; }
+    is_mounted "$WEB_TARGET" && umount "$WEB_TARGET"
+    rm -rf "$DEV/web"
+    mv "$STAGE/web" "$DEV/web"
+    mount -o bind "$DEV/web" "$WEB_TARGET" || { echo "ERROR: bind mount failed for $WEB_TARGET"; exit 1; }
+    echo "webui: serving dev files (reload the page)"
+}
+
+revert_one() {
+    name=$1
+    if [ "$name" = webui ]; then
+        is_mounted "$WEB_TARGET" && umount "$WEB_TARGET"
+        rm -rf "$DEV/web"
+        echo "webui: back to the installed files"
+        return
+    fi
+    target=$(target_of "$name") init=$(init_of "$name")
+    if ! is_mounted "$target"; then echo "$name: not overridden"; return; fi
+    [ -x "$init" ] && "$init" stop >/dev/null 2>&1
+    umount "$target"
+    rm -f "$DEV/libreecho-$name"
+    [ -x "$init" ] && { "$init" restart >/dev/null 2>&1 || "$init" start >/dev/null 2>&1 || true; }
+    echo "$name: back to the installed build"
+}
+
+overridden() {
+    is_mounted "$DEV" || return 0
+    for f in "$DEV"/libreecho-*; do [ -f "$f" ] && echo "${f##*/libreecho-}"; done
+    [ -d "$DEV/web" ] && echo webui
+    return 0
+}
+
+status() {
+    if [ -r "$UPD/state" ]; then echo "update state: $(sed -n 's/^state=//p' "$UPD/state")"; fi
+    list=$(overridden)
+    if [ -z "$list" ]; then echo "no dev overrides: running the installed build"; return; fi
+    for name in $list; do
+        if [ "$name" = webui ]; then echo "webui: dev files"; continue; fi
+        target=$(target_of "$name")
+        sha=$(sha256sum "$DEV/libreecho-$name" | cut -c1-12)
+        if pid=$(running_pid "$target"); then echo "$name: dev build $sha, running (pid $pid)"
+        else echo "$name: dev build $sha, NOT running"; fi
+    done
+}
+
+cmd=$1; shift
+case "$cmd" in
+    preflight) preflight "$@" ;;
+    swap) swap "$@" ;;
+    swap-webui) swap_webui ;;
+    revert)
+        if [ "${1:-all}" = all ]; then set -- $(overridden); fi
+        [ $# -gt 0 ] || { echo "no dev overrides to revert"; exit 0; }
+        for n in "$@"; do revert_one "$n"; done ;;
+    status) status ;;
+    *) echo "ERROR: unknown remote command $cmd"; exit 2 ;;
+esac
+REMOTE_SH
+
+remote() { printf '%s\n' "$REMOTE" | echo_ssh sh -s -- "$@"; }
+
+cmd_push() {
+    force= nobuild=0 args=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --force) force=--force ;;
+            --no-build) nobuild=1 ;;
+            *) args+=("$1") ;;
+        esac
+        shift
+    done
+    [ ${#args[@]} -gt 0 ] || die "usage: le-dev push [--no-build] [--force] NAME... (e.g. ledd, webui, all)"
+    names=$(resolve_names "${args[@]}")
+    ssh_setup
+    # Check the Echo before spending time building.
+    remote preflight $force >/dev/null || exit $?
+    if [ "$nobuild" = 0 ]; then
+        # shellcheck disable=SC2086
+        cmd_build $names
+    fi
+    for name in $names; do
+        if [ "$name" = webui ]; then
+            [ -d "$OUT_DIR/web" ] || die "webui not built; run: le-dev build webui"
+            echo_ssh "rm -rf /run/le-dev/staging/web && mkdir -p /run/le-dev/staging/web"
+            # ustar and no AppleDouble files, so BusyBox tar unpacks it cleanly.
+            COPYFILE_DISABLE=1 tar -C "$OUT_DIR/web" --format ustar -cf - . | echo_ssh "tar -xf - -C /run/le-dev/staging/web"
+            remote swap-webui
+            continue
+        fi
+        file="$OUT_DIR/sbin/libreecho-$name"
+        [ -f "$file" ] || die "libreecho-$name not built; run: le-dev build $name"
+        sha=$(sha256_of "$file" | cut -d' ' -f1)
+        echo_ssh "cat > /run/le-dev/staging/libreecho-$name" < "$file"
+        remote swap "$name" "$sha"
+    done
+}
+
+cmd_logs() {
+    [ $# -eq 1 ] || die "usage: le-dev logs NAME"
+    name=${1#libreecho-}
+    ssh_setup
+    echo_ssh "tail -n 80 -f /var/log/libreecho-$name.log"
+}
+
+main() {
+    load_config
+    cmd=${1:-help}
+    [ $# -gt 0 ] && shift
+    case "$cmd" in
+        build) cmd_build "$@" ;;
+        push) cmd_push "$@" ;;
+        status) ssh_setup; remote status ;;
+        revert) ssh_setup; names=$( [ $# -gt 0 ] && [ "$1" != all ] && resolve_names "$@" || printf 'all'); remote revert $names ;;
+        logs) cmd_logs "$@" ;;
+        ssh) ssh_setup; echo_ssh "$@" ;;
+        config)
+            if [ $# -eq 2 ]; then save_config "$1" "$2"
+            else
+                printf 'echo   = %s\nkey    = %s\nengine = %s\n' "${LE_DEV_ECHO:-<unset>}" \
+                    "${LE_DEV_KEY:-<ssh default>}" "${LE_DEV_ENGINE:-$(engine 2>/dev/null || printf none)}"
+            fi ;;
+        help|-h|--help) sed -n '2,27p' "$0" | sed 's/^# \{0,1\}//' ;;
+        *) die "unknown command: $cmd (try: le-dev help)" ;;
+    esac
+}
+
+main "$@"
