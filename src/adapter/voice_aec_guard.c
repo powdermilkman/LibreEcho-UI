@@ -3,6 +3,7 @@
 #include "voice_aec_guard.h"
 
 #include <math.h>
+#include <stdlib.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -135,7 +136,20 @@ int le_voice_aec_guard_track(struct le_voice_aec_guard *guard,
         ++guard->delay_checks;
         guard->last_peak_sample = (int)peak;
         guard->last_peak_ratio = ratio;
-        if (!removing || ratio < LE_VOICE_AEC_GUARD_MIN_PEAK_RATIO)
+        if (ratio < LE_VOICE_AEC_GUARD_MIN_PEAK_RATIO) {
+            guard->steady_peak_checks = 0;
+            return 0;
+        }
+        if (guard->steady_peak_checks > 0 &&
+            abs((int)peak - guard->steady_peak_sample) <=
+                (int)LE_VOICE_AEC_GUARD_TOLERANCE_SAMPLES) {
+            ++guard->steady_peak_checks;
+        } else {
+            guard->steady_peak_sample = (int)peak;
+            guard->steady_peak_checks = 1;
+        }
+        if (!removing &&
+            guard->steady_peak_checks < LE_VOICE_AEC_GUARD_REPEAT_CHECKS)
             return 0;
     }
     delta = (int64_t)peak - (int64_t)LE_VOICE_AEC_GUARD_TARGET_SAMPLES;
@@ -147,6 +161,7 @@ int le_voice_aec_guard_track(struct le_voice_aec_guard *guard,
      * way round. */
     le_voice_reference_shift(reference, -delta);
     ++guard->delay_moves;
+    guard->steady_peak_checks = 0;
     guard->window_mic = guard->window_clean = 0.0;
     if (distance > LE_VOICE_AEC_GUARD_RESET_SAMPLES) {
         le_voice_aec_reset(aec);

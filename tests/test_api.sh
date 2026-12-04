@@ -574,6 +574,13 @@ curl -fsS "$URL/api/v1/audio" | grep -q '"duck_percent":5,"duck_percent_custom":
 curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"duck_percent_custom":false}' | grep -q '"duck_percent_custom":false'
 code=$(curl -sS -o /tmp/le-voice-invalid.out -w '%{http_code}' -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"tts_voice":"not-a-voice"}')
 [ "$code" = 400 ]
+# Learned null toward steady noise: off by default, set live, must be boolean.
+curl -fsS "$URL/api/v1/audio" | grep -q '"microphone_null":false'
+curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"microphone_null":true}' | grep -q '"microphone_null":true'
+curl -fsS "$URL/api/v1/audio" | grep -q '"microphone_null":true'
+code=$(curl -sS -o /tmp/le-null-invalid.out -w '%{http_code}' -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"microphone_null":"yes"}')
+[ "$code" = 400 ] || { echo "microphone_null accepted a non-boolean ($code)" >&2; exit 1; }
+curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"microphone_null":false}' | grep -q '"microphone_null":false'
 # Microphone mixing: beamformer by default, persisted choice, unknown mode rejected.
 curl -fsS "$URL/api/v1/audio" | grep -q '"microphone_mix":"beamformer"'
 curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"microphone_mix":"average"}' | grep -q '"microphone_mix":"average"'

@@ -107,10 +107,12 @@ int main(void)
 
     /*
      * Anchoring: a frame captured 30 ms after the newest packet was sent
-     * reads the sample published 30 ms - holdback (60 ms) = 30 ms before the
-     * packet's last sample.
+     * reads the sample published 30 ms - holdback (60 ms here) = 30 ms
+     * before the packet's last sample.
      */
-    CHECK(reference.holdback_samples == 960);
+    CHECK(reference.holdback_samples ==
+          (int64_t)LE_VOICE_REFERENCE_DEFAULT_HOLDBACK_MS * 16);
+    reference.holdback_samples = 960;
     CHECK(send_packet_at(sender, path, 3, 2000000000ULL) == 0);
     CHECK(send_packet_at(sender, path, 4, 2042666666ULL) == 0);
     CHECK(le_voice_reference_drain(&reference) == 2);

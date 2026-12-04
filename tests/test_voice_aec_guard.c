@@ -354,6 +354,102 @@ int main(void)
     }
 
     /*
+     * An echo near the end of the tail, under loud room noise: the filter
+     * can only model part of it and the noise stays in the output, so ERLE
+     * reads low (as on a real Echo: peak at 184.5 ms, 23 dB clear, ERLE
+     * 1.2 dB).  The peak stays put, so the guard must still move it in.
+     */
+    {
+        struct le_voice_reference ref4;
+        struct le_voice_aec_guard guard4;
+        struct le_voice_aec aec4;
+        char sock4[108];
+        const int64_t echo_delay = 2952;
+        int64_t start;
+        uint64_t t = 60000000000ULL;
+        uint64_t packet_ns = t;
+        uint32_t sequence = 0;
+        uint32_t room = 0x4e4f4953U;
+        unsigned int frames;
+        double mic_energy = 0.0, clean_energy = 0.0;
+        float first_erle = -1.0f;
+
+        memset(&ref4, 0, sizeof(ref4));
+        ref4.fd = -1;
+        memset(&aec4, 0, sizeof(aec4));
+        CHECK(snprintf(sock4, sizeof(sock4), "%s/ref4.sock", root) > 0);
+        CHECK(le_voice_reference_open(&ref4, sock4) == 0);
+        CHECK(le_voice_aec_init(&aec4, LE_VOICE_AEC_FRAME_SAMPLES,
+                                LE_VOICE_AEC_DEFAULT_FILTER_SAMPLES) == 0);
+        le_voice_aec_guard_init(&guard4, "");
+        for (frames = 0; frames < 4; ++frames) {
+            CHECK(send_noise_packet(sender, sock4, sequence++, packet_ns) == 0);
+            packet_ns += 42666666ULL;
+        }
+        CHECK(le_voice_reference_drain(&ref4) == 4);
+        (void)le_voice_aec_guard_update(&guard4, &aec4, &ref4, 1, t);
+        ref4.cursor = (int64_t)ref4.written - 400;
+        start = ref4.cursor;
+        for (frames = 0; frames < 1500; ++frames) {
+            int16_t mic[LE_VOICE_AEC_FRAME_SAMPLES];
+            int16_t far_end[LE_VOICE_AEC_FRAME_SAMPLES];
+            int16_t clean[LE_VOICE_AEC_FRAME_SAMPLES];
+            int64_t k0 = (int64_t)frames * LE_VOICE_AEC_FRAME_SAMPLES;
+            unsigned int moves = guard4.delay_moves;
+            size_t j;
+
+            while ((int64_t)ref4.written <
+                   start + k0 + 2 * (int64_t)LE_VOICE_AEC_FRAME_SAMPLES) {
+                CHECK(send_noise_packet(sender, sock4, sequence++,
+                                        packet_ns) == 0);
+                packet_ns += 42666666ULL;
+                CHECK(le_voice_reference_drain(&ref4) == 1);
+            }
+            for (j = 0; j < LE_VOICE_AEC_FRAME_SAMPLES; ++j) {
+                int64_t at = start + k0 + (int64_t)j - echo_delay;
+                int echo = at < 0 ? 0 : ref4.ring[(uint64_t)at &
+                    (LE_VOICE_REFERENCE_RING_SAMPLES - 1U)] / 2;
+
+                room = room * 1664525U + 1013904223U;
+                mic[j] = (int16_t)(echo + (int)((room >> 16) % 8001) - 4000);
+            }
+            t += 10000000ULL;
+            (void)le_voice_aec_guard_update(&guard4, &aec4, &ref4, 1, t);
+            le_voice_reference_read(&ref4, far_end,
+                                    LE_VOICE_AEC_FRAME_SAMPLES);
+            le_voice_aec_process(&aec4, mic, far_end, clean);
+            (void)le_voice_aec_guard_track(&guard4, &aec4, &ref4, mic,
+                                           far_end, clean,
+                                           LE_VOICE_AEC_FRAME_SAMPLES, t);
+            if (first_erle < 0.0f && guard4.delay_checks > 0)
+                first_erle = (float)(10.0 * log10(mic_energy /
+                                                  (clean_energy + 1.0)));
+            if (guard4.delay_moves != moves || guard4.delay_checks == 0) {
+                mic_energy = clean_energy = 0.0;
+            }
+            for (j = 0; j < LE_VOICE_AEC_FRAME_SAMPLES; ++j) {
+                mic_energy += (double)mic[j] * mic[j];
+                clean_energy += (double)clean[j] * clean[j];
+            }
+        }
+        printf("voice_aec_guard: echo at 184.5 ms under noise (ERLE %.1f dB "
+               "before the move): %u move(s), peak now %.1f ms (%.0f dB clear)\n",
+               first_erle, guard4.delay_moves,
+               guard4.last_peak_sample / 16.0,
+               10.0 * log10(guard4.last_peak_ratio + 1e-9));
+        CHECK(first_erle < 6.0f);
+        CHECK(guard4.delay_moves >= 1);
+        CHECK(guard4.last_peak_sample >=
+                  (int)(LE_VOICE_AEC_GUARD_TARGET_SAMPLES -
+                        LE_VOICE_AEC_GUARD_TOLERANCE_SAMPLES) &&
+              guard4.last_peak_sample <=
+                  (int)(LE_VOICE_AEC_GUARD_TARGET_SAMPLES +
+                        LE_VOICE_AEC_GUARD_TOLERANCE_SAMPLES));
+        le_voice_reference_close(&ref4);
+        le_voice_aec_destroy(&aec4);
+    }
+
+    /*
      * No echo at all (music the mics do not pick up, only room noise): a
      * filter fitted to noise has a biggest tap by chance, but it removes
      * nothing, so the cursor must stay where it is.

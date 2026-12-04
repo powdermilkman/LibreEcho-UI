@@ -91,6 +91,9 @@ struct le_backend_ops {
     Appended last for the positional-init reason above; null reports unsupported. */
  int (*dnd_get)(struct le_backend*,struct le_dnd*,int*);
  int (*dnd_put)(struct le_backend*,const struct le_dnd*);
+ /* Learned null toward steady noise on or off. Appended last for the
+    positional-init reason above; null reports unsupported. */
+ int (*microphone_null)(struct le_backend*,int);
 };
 struct le_backend { const struct le_backend_ops *ops; void *data; char mode[16]; };
 int le_mock_create(struct le_backend*,const char*,const char*,unsigned); int le_linux_create(struct le_backend*,const char*);
