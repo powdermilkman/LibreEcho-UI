@@ -28,7 +28,8 @@ else:
    source=pathlib.Path('/etc')/name
    if source.exists():command+=['--ro-bind',str(source),str(source)]
   command+=['--setenv','TMPDIR','/tmp','--setenv','PYTHONDONTWRITEBYTECODE','1','--setenv','ESPHOMED_PRIVATE_NAMESPACE','1','--chdir',str(ROOT),sys.executable,'-B',str(pathlib.Path(__file__).resolve()),*sys.argv[1:],'--fixture-namespace']
-  raise SystemExit(subprocess.run(command,cwd=ROOT,timeout=480).returncode)
+  # The whole esphomed suite runs inside this one namespace; on GitHub runners it already takes ~8 minutes.
+  raise SystemExit(subprocess.run(command,cwd=ROOT,timeout=900).returncode)
 flags=[os.environ.get('CC','cc'),'-std=c99','-D_POSIX_C_SOURCE=200809L','-O1','-g','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-I'+str(M/'include')]
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
 libs=[str(M/'lib'/('lib'+name+'.a')) for name in ['mbedtls','mbedx509','mbedcrypto']]+['-lm']

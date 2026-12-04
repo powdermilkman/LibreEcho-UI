@@ -545,11 +545,12 @@ static const char *media_transport(unsigned command){if(!S.sendspin_connected)re
  if(command==0)return S.radio_state==3?NULL:"play";
  return S.radio_state==2?NULL:S.sendspin_playing?"toggle":S.radio_state==3?NULL:"toggle";}
 /* MediaPlayerState for Home Assistant: 1 idle, 2 playing, 3 paused. The satellite's own reply or announcement
- * and the radio it controls come first. Otherwise the audio engine's media bus decides, so music from
- * Sendspin (Music Assistant), Bluetooth or any other sender shows as playing. This is the one "is media
- * playing" answer; the Sendspin status poll (sendspin_playing) only decides where pause, play and stop go
- * (media_transport). Bluetooth is controlled from the phone. */
-static unsigned media_state(void){return S.playing?2U:S.radio_state!=1?(unsigned)S.radio_state:S.media_active?2U:1U;}
+ * and the radio it controls come first. Otherwise music shows as playing when the audio engine's media bus
+ * carries audio (Bluetooth or any other FIFO sender) or when Music Assistant's Sendspin queue is playing.
+ * Sendspin audio reaches the engine through its framed sink, not a media bus, so the engine's status.json
+ * never marks it as media; the Sendspin status poll (sendspin_playing) is the answer for it. The same poll
+ * also decides where pause, play and stop go (media_transport). Bluetooth is controlled from the phone. */
+static unsigned media_state(void){return S.playing?2U:S.radio_state!=1?(unsigned)S.radio_state:S.media_active||S.sendspin_playing?2U:1U;}
 /* The audio engine's runtime status: top-level "media" is true while its media bus carries audio.
  * A missing, oversized or malformed file reads as idle. */
 /* The audio engine publishes which buses carry audio in status.json
@@ -884,8 +885,11 @@ static void stop_heard(void){fprintf(stderr,"esphomed: stop word heard\n");if(S.
 static void action_ring_tick(void){if(!S.action_ring_end||S.now<S.action_ring_end||led_job_pending())return;S.action_ring_end=0;(void)job(S.led_path,"pattern","{\"name\":\"stop\",\"owner\":\"" SERVICE_RING_OWNER "\"}",0,0);}
 static void wifi_read_now(void);
 static void entities(struct client *c){unsigned char b[768],nested[80];struct ep_writer w={b,sizeof b,0,0};ep_string(&w,1,"media_player");ep_fixed32(&w,2,MEDIA_KEY);ep_string(&w,3,"Media player");ep_uint(&w,8,1);
- /* aioesphomeapi 46.2.0: PAUSE, VOLUME_SET/MUTE, PLAY_MEDIA, STOP, PLAY, MEDIA_ANNOUNCE. */
- ep_uint(&w,11,(1U<<0)|(1U<<2)|(1U<<3)|(1U<<9)|(1U<<12)|(1U<<14)|(1U<<20));
+ /* aioesphomeapi 46.2.0: PAUSE, VOLUME_SET/MUTE, PLAY_MEDIA, STOP, PLAY, BROWSE_MEDIA, MEDIA_ANNOUNCE.
+  * Home Assistant takes these flags as they are, so without BROWSE_MEDIA its media player dialog has no
+  * "Browse media" button. Browsing is Home Assistant's own (media sources filtered to the formats below);
+  * the pick arrives as an ordinary play_media URL. */
+ ep_uint(&w,11,(1U<<0)|(1U<<2)|(1U<<3)|(1U<<9)|(1U<<12)|(1U<<14)|(1U<<17)|(1U<<20));
  for(unsigned i=0;i<3;i++){struct ep_writer n={nested,sizeof nested,0,0};ep_string(&n,1,i==1?"wav":"mp3");ep_uint(&n,2,48000);ep_uint(&n,3,i==1?1:2);ep_uint(&n,4,i?1:0);if(i==1)ep_uint(&n,5,2);ep_bytes(&w,9,n.data,n.length);}(void)send_writer(c,63,&w);
  w.length=0;ep_string(&w,1,"microphone_mute");ep_fixed32(&w,2,MUTE_KEY);ep_string(&w,3,"Microphone mute");ep_string(&w,5,"mdi:microphone-off");(void)send_writer(c,17,&w);
  w.length=0;ep_string(&w,1,"cancel_request");ep_fixed32(&w,2,CANCEL_KEY);ep_string(&w,3,"Cancel request");ep_string(&w,5,"mdi:close-circle-outline");(void)send_writer(c,61,&w);
