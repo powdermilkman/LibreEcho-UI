@@ -1,5 +1,6 @@
 #include "adapter/voice_aec.h"
 
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
@@ -53,6 +54,21 @@ int main(void)
                 ++measured;
             }
         }
+    }
+    {
+        unsigned int peak = 0;
+        float ratio = 0.0f;
+
+        if (le_voice_aec_impulse_peak(&aec, &peak, &ratio) < 0 ||
+            peak < ECHO_DELAY_SAMPLES - 2U || peak > ECHO_DELAY_SAMPLES + 2U ||
+            ratio < 100.0f) {
+            fprintf(stderr, "AEC impulse peak at %u (ratio %.1f), want %u\n",
+                    peak, (double)ratio, ECHO_DELAY_SAMPLES);
+            le_voice_aec_destroy(&aec);
+            return 1;
+        }
+        printf("voice_aec: filter peak found at the 20 ms echo delay "
+               "(%.0f dB above the mean tap)\n", 10.0 * log10((double)ratio));
     }
     le_voice_aec_destroy(&aec);
     if (measured == 0 || output_energy == 0 ||

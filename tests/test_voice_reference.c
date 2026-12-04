@@ -26,7 +26,16 @@ struct test_packet {
     int16_t samples[LE_VOICE_REFERENCE_MAX_PACKET_FRAMES];
 };
 
+static int send_packet_at(int fd, const char *path, uint32_t sequence,
+                          uint64_t monotonic_ns);
+
 static int send_packet(int fd, const char *path, uint32_t sequence)
+{
+    return send_packet_at(fd, path, sequence, 1000000000ULL);
+}
+
+static int send_packet_at(int fd, const char *path, uint32_t sequence,
+                          uint64_t monotonic_ns)
 {
     struct sockaddr_un address;
     struct test_packet packet;
@@ -42,7 +51,7 @@ static int send_packet(int fd, const char *path, uint32_t sequence)
     packet.header.channels = 1;
     packet.header.frames = LE_VOICE_REFERENCE_MAX_PACKET_FRAMES;
     packet.header.activity_mask = 1;
-    packet.header.monotonic_ns = 1000000000ULL;
+    packet.header.monotonic_ns = monotonic_ns;
     for (i = 0; i < packet.header.frames; ++i)
         packet.samples[i] = (int16_t)((i % 200U) - 100);
     memset(&address, 0, sizeof(address));
@@ -95,6 +104,67 @@ int main(void)
     le_voice_reference_read(&reference, output, 160);
     CHECK(reference.underflows == 1);
     puts("voice_reference: 48-to-16 kHz ring and discontinuity handling ok");
+
+    /*
+     * Anchoring: a frame captured 30 ms after the newest packet was sent
+     * reads the sample published 30 ms - holdback (60 ms) = 30 ms before the
+     * packet's last sample.
+     */
+    CHECK(reference.holdback_samples == 960);
+    CHECK(send_packet_at(sender, path, 3, 2000000000ULL) == 0);
+    CHECK(send_packet_at(sender, path, 4, 2042666666ULL) == 0);
+    CHECK(le_voice_reference_drain(&reference) == 2);
+    CHECK(reference.anchor_sample == reference.written);
+    CHECK(reference.anchor_ns == 2042666666ULL);
+    le_voice_reference_anchor(&reference, 2042666666ULL + 30000000ULL);
+    CHECK(reference.anchors == 1);
+    CHECK(reference.cursor == (int64_t)reference.written + 480 - 960);
+    CHECK(reference.count == 480);
+    /* A bad clock never puts the cursor past the newest sample. */
+    le_voice_reference_anchor(&reference, 9000000000ULL);
+    CHECK(reference.cursor == (int64_t)reference.written);
+    le_voice_reference_anchor(&reference, 2042666666ULL + 30000000ULL);
+
+    /*
+     * A late packet: reading past the newest sample gives zeros but moves
+     * the cursor on by the full frame, so the samples after the gap keep
+     * their alignment.
+     */
+    {
+        int64_t cursor = reference.cursor;
+        uint64_t end = reference.written;
+        unsigned int underflows = reference.underflows;
+
+        le_voice_reference_read(&reference, output, 480);
+        CHECK(reference.cursor == cursor + 480);
+        CHECK(reference.underflows == underflows);
+        le_voice_reference_read(&reference, output, 160);
+        CHECK(reference.underflows == underflows + 1);
+        CHECK(output[0] == 0 && output[159] == 0);
+        CHECK(reference.cursor == (int64_t)end + 160);
+        CHECK(send_packet_at(sender, path, 5, 2085333333ULL) == 0);
+        CHECK(le_voice_reference_drain(&reference) == 1);
+        CHECK(reference.count == (size_t)(reference.written - end - 160));
+        le_voice_reference_read(&reference, output, 160);
+        CHECK(memcmp(output,
+                     &reference.ring[(end + 160) &
+                                     (LE_VOICE_REFERENCE_RING_SAMPLES - 1U)],
+                     160 * sizeof(output[0])) == 0);
+    }
+
+    /* Shifting moves the cursor and the holdback in opposite directions. */
+    {
+        int64_t cursor = reference.cursor;
+
+        le_voice_reference_shift(&reference, -320);
+        CHECK(reference.cursor == cursor - 320);
+        CHECK(reference.holdback_samples == 960 + 320);
+        CHECK(reference.shifts == 1);
+        le_voice_reference_shift(&reference, 5000);
+        CHECK(reference.holdback_samples == 0);
+    }
+    puts("voice_reference: clock anchoring, late packets and shifts keep "
+         "alignment");
 
 out:
     if (sender >= 0)

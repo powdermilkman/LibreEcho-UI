@@ -64,9 +64,21 @@ struct beam_view {
     volatile unsigned int mix_mode;
     /* Array lane used by the "single" mode; -1 is automatic (lowest selected lane). */
     volatile int mix_lane;
+    /*
+     * "set_playback" from waked: while the speaker plays, the selection is
+     * held (le_beamformer_hold) until this monotonic time.  waked refreshes
+     * it every few seconds, so a waked that dies mid-song cannot leave the
+     * beam held for good.
+     */
+    volatile long long playback_hold_until_ms;
+    int hold;
+    unsigned long held_switches;
 };
 
 static struct beam_view *beam_view;
+
+/* How long one "set_playback" true holds the beam without a refresh. */
+#define MICD_PLAYBACK_HOLD_MS 15000LL
 
 static unsigned int current_mix_mode(void)
 {
@@ -109,6 +121,31 @@ static int mix_mode_from_json(const char *text, const char *key)
         return -1;
     name[length] = '\0';
     return le_mic_mix_parse(name);
+}
+
+/* true/false named by "key" in a JSON object; -1 when absent or not a bool. */
+static int bool_from_json(const char *text, const char *key, int *value)
+{
+    const char *p;
+
+    if (!text || !key || !value || !(p = strstr(text, key)))
+        return -1;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t')
+        ++p;
+    if (*p++ != ':')
+        return -1;
+    while (*p == ' ' || *p == '\t')
+        ++p;
+    if (!strncmp(p, "true", 4)) {
+        *value = 1;
+        return 0;
+    }
+    if (!strncmp(p, "false", 5)) {
+        *value = 0;
+        return 0;
+    }
+    return -1;
 }
 
 /* The owner's saved mix settings from LE_MIC_CONFIG are read once at start-up. */
@@ -192,6 +229,8 @@ static void beam_view_publish(const struct le_beamformer *bf)
     beam_view->locked = bf->locked >= 0;
     beam_view->hops++;
     beam_view->switches = bf->switches;
+    beam_view->hold = bf->hold;
+    beam_view->held_switches = bf->held_switches;
     beam_view->updated_ms = monotonic_ms();
     __sync_synchronize();
     beam_view->seq++;
@@ -272,10 +311,12 @@ static int format_beams(char *buffer, size_t size)
                  "\"hop_ms\":8,\"switches\":%lu,"
                  "\"reference\":\"0 deg front (volume down), clockwise viewed "
                  "from above\",\"selected_deg\":%d,\"locked\":%s,"
+                 "\"playback_hold\":%s,\"held_switches\":%lu,"
                  "\"doa_deg\":%.1f,\"peak_db\":%.1f,\"contrast_db\":%.1f,"
                  "\"beams\":[",
                  monotonic_ms() - v.updated_ms, v.hops, v.switches,
                  v.selected_deg, v.locked ? "true" : "false",
+                 v.hold ? "true" : "false", v.held_switches,
                  doa, db[peak], db[peak] - mean);
     if (n < 0 || (size_t)n >= size)
         return -1;
@@ -1017,8 +1058,13 @@ static int relay_capture_mono(int client_fd, unsigned long id,
                         mixed = le_mic_mix_single(logical, mix_mask,
                                                   current_mix_lane());
                     output[frame] = le_voice_highpass_sample(&highpass, mixed);
-                    if (beamformer.fill == 0)
+                    if (beamformer.fill == 0) {
+                        le_beamformer_hold(
+                            &beamformer,
+                            beam_view && beam_view->playback_hold_until_ms >
+                                             monotonic_ms());
                         beam_view_publish(&beamformer);
+                    }
                 }
                 apply_digital_gain(output, frames, digital_gain);
                 if (write_all(client_fd, output,
@@ -1243,6 +1289,24 @@ int main(int argc, char **argv)
                 (void)snprintf(status, sizeof(status),
                                "{\"microphone_mix\":\"%s\"}",
                                le_mic_mix_name(mode));
+                (void)respond(client_fd, id, 1, status);
+            }
+            close(client_fd);
+        } else if (!strcmp(command, "set_playback")) {
+            /* {"active":true|false}; see beam_view.playback_hold_until_ms. */
+            int active = 0;
+
+            if (bool_from_json(args, "\"active\"", &active) < 0) {
+                (void)respond(client_fd, id, 0, "invalid playback state");
+            } else if (!beam_view) {
+                (void)respond(client_fd, id, 0,
+                              "beam selection is unavailable");
+            } else {
+                beam_view->playback_hold_until_ms =
+                    active ? monotonic_ms() + MICD_PLAYBACK_HOLD_MS : 0;
+                (void)snprintf(status, sizeof(status),
+                               "{\"playback_hold\":%s}",
+                               active ? "true" : "false");
                 (void)respond(client_fd, id, 1, status);
             }
             close(client_fd);

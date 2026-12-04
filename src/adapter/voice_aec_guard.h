@@ -12,7 +12,32 @@
 #define LE_VOICE_AEC_GUARD_STATUS_PATH "/run/libreecho-audio/waked-aec.status"
 #define LE_VOICE_AEC_GUARD_STATUS_INTERVAL_NS 10000000000ULL
 #define LE_VOICE_AEC_GUARD_LOG_INTERVAL_NS 1000000000ULL
-#define LE_VOICE_AEC_GUARD_STATUS_BYTES 512U
+#define LE_VOICE_AEC_GUARD_STATUS_BYTES 1024U
+/*
+ * Delay tracking.  The echo should sit LE_VOICE_AEC_GUARD_TARGET_SAMPLES into
+ * the filter: late enough that the speaker's own pre-ringing still fits, early
+ * enough that the rest of the 200 ms tail models the room instead of plain
+ * delay.  Once a second of playback (after two seconds to converge) the
+ * filter's peak is read; a clear peak more than the tolerance away moves the
+ * reference cursor so the peak lands on the target.  A move larger than
+ * LE_VOICE_AEC_GUARD_RESET_SAMPLES leaves the learned weights pointing at the
+ * wrong taps, so the filter is reset then.
+ */
+#define LE_VOICE_AEC_GUARD_TARGET_SAMPLES 160U
+#define LE_VOICE_AEC_GUARD_TOLERANCE_SAMPLES 48U
+#define LE_VOICE_AEC_GUARD_RESET_SAMPLES 160U
+#define LE_VOICE_AEC_GUARD_SETTLE_FRAMES 200U
+#define LE_VOICE_AEC_GUARD_CHECK_FRAMES 100U
+/*
+ * A move needs both a clear peak and a filter that is actually removing
+ * echo, so music the microphones barely pick up (or a filter fitted to noise,
+ * whose biggest tap stands ~9-14 dB over the mean by chance) never walks
+ * the cursor away.  Peak: tap energy over the mean tap energy (18 dB; a
+ * converged filter on real echo shows 30+ dB).  ERLE: mic over output energy
+ * across the last check window (6 dB, a 4x energy ratio).
+ */
+#define LE_VOICE_AEC_GUARD_MIN_PEAK_RATIO 63.0f
+#define LE_VOICE_AEC_GUARD_MIN_ERLE 4.0
 
 /* Keeps the echo canceller from using a filter that belongs to a previous
  * playback session or to a reference stream that lost packets. Detection
@@ -27,6 +52,27 @@ struct le_voice_aec_guard {
     unsigned int suppressed_logs;
     uint64_t last_log_ns;
     uint64_t last_status_ns;
+    /* Delay tracking (see LE_VOICE_AEC_GUARD_TARGET_SAMPLES). */
+    unsigned int frames_since_move;
+    unsigned int delay_checks;
+    unsigned int delay_moves;
+    unsigned int delay_resets;
+    int last_peak_sample;
+    float last_peak_ratio;
+    /* Mic and output energy since the last delay check. */
+    double window_mic;
+    double window_clean;
+    /* Echo removal over playback frames since the last status line:
+     * energy before (mic) and after (clean) the canceller, and of the
+     * reference.  ERLE = mic / clean; the near-end talker counts as echo
+     * that was not removed, so it reads low while someone speaks. */
+    double meter_mic;
+    double meter_clean;
+    double meter_ref;
+    uint64_t meter_samples;
+    float erle_db;
+    float mic_dbfs;
+    float ref_dbfs;
 };
 
 void le_voice_aec_guard_init(struct le_voice_aec_guard *guard,
@@ -38,6 +84,19 @@ int le_voice_aec_guard_update(struct le_voice_aec_guard *guard,
                               struct le_voice_reference *reference,
                               int reference_active,
                               uint64_t now_ns);
+/*
+ * Call once per playback frame after the canceller ran: feeds the ERLE meter
+ * and, once a second, re-centres the echo in the filter (may shift the
+ * reference cursor and reset the canceller; returns 1 when it moved).
+ */
+int le_voice_aec_guard_track(struct le_voice_aec_guard *guard,
+                             struct le_voice_aec *aec,
+                             struct le_voice_reference *reference,
+                             const int16_t *microphone,
+                             const int16_t *far_end,
+                             const int16_t *clean,
+                             unsigned int samples,
+                             uint64_t now_ns);
 /* Rewrites the status file when due (or when force is set). */
 void le_voice_aec_guard_status(struct le_voice_aec_guard *guard,
                                const struct le_voice_reference *reference,

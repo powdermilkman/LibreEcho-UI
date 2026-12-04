@@ -24,6 +24,9 @@
 /* A rival beam must score 1.5 dB higher for 12 hops (96 ms) to take over. */
 #define BEAM_SWITCH_RATIO 1.4125f
 #define BEAM_SWITCH_HOPS 12U
+/* While the speaker plays (le_beamformer_hold): 2 dB for 31 hops (248 ms). */
+#define BEAM_HOLD_SWITCH_RATIO 1.5849f
+#define BEAM_HOLD_SWITCH_HOPS 31U
 /*
  * Only a beam that is clearly carrying something above its floor (3 dB) may
  * take over.  Between utterances every beam sits at its floor, and without
@@ -345,12 +348,17 @@ static void process_hop(struct le_beamformer *bf)
         bf->selected = (unsigned int)bf->locked;
         bf->candidate_frames = 0;
     } else if (best != bf->selected && bf->score[best] > BEAM_ACTIVE_SCORE &&
-        bf->score[best] > bf->score[bf->selected] * BEAM_SWITCH_RATIO) {
+        bf->score[best] > bf->score[bf->selected] *
+                              (bf->hold ? BEAM_HOLD_SWITCH_RATIO
+                                        : BEAM_SWITCH_RATIO)) {
         if (best == bf->candidate) {
-            if (++bf->candidate_frames >= BEAM_SWITCH_HOPS) {
+            if (++bf->candidate_frames >=
+                (bf->hold ? BEAM_HOLD_SWITCH_HOPS : BEAM_SWITCH_HOPS)) {
                 bf->selected = best;
                 bf->candidate_frames = 0;
                 ++bf->switches;
+                if (bf->hold)
+                    ++bf->held_switches;
             }
         } else {
             bf->candidate = best;
@@ -437,6 +445,12 @@ void le_beamformer_lock(struct le_beamformer *bf, int azimuth_deg)
 float le_beamformer_beam_power(const struct le_beamformer *bf, unsigned int b)
 {
     return b < bf->beam_count ? bf->power[b] : 0.0f;
+}
+
+void le_beamformer_hold(struct le_beamformer *bf, int hold)
+{
+    if (bf)
+        bf->hold = hold ? 1 : 0;
 }
 
 int le_beamformer_selected_azimuth(const struct le_beamformer *bf)

@@ -3,6 +3,7 @@
 #include "adapter/voice_aec_guard.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -46,6 +47,43 @@ static int send_packet(int fd, const char *path, uint32_t sequence)
     packet.header.monotonic_ns = 1000000000ULL;
     for (i = 0; i < packet.header.frames; ++i)
         packet.samples[i] = (int16_t)(((i % 200U) - 100U) * 20);
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    strcpy(address.sun_path, path);
+    bytes = sizeof(packet.header) +
+            packet.header.frames * sizeof(packet.samples[0]);
+    return sendto(fd, &packet, bytes, 0, (struct sockaddr *)&address,
+                  (socklen_t)(offsetof(struct sockaddr_un, sun_path) +
+                              strlen(path) + 1U)) == (ssize_t)bytes
+        ? 0 : -1;
+}
+
+/* Like send_packet, but white noise, so the canceller has something to
+ * learn the echo path from. */
+static uint32_t noise_state = 0x4c455245U;
+
+static int send_noise_packet(int fd, const char *path, uint32_t sequence,
+                             uint64_t monotonic_ns)
+{
+    struct sockaddr_un address;
+    struct test_packet packet;
+    size_t bytes;
+    size_t i;
+
+    memset(&packet, 0, sizeof(packet));
+    packet.header.magic = LE_VOICE_REFERENCE_MAGIC;
+    packet.header.version = LE_VOICE_REFERENCE_VERSION;
+    packet.header.header_bytes = sizeof(packet.header);
+    packet.header.sequence = sequence;
+    packet.header.sample_rate = LE_VOICE_REFERENCE_INPUT_RATE;
+    packet.header.channels = 1;
+    packet.header.frames = LE_VOICE_REFERENCE_MAX_PACKET_FRAMES;
+    packet.header.activity_mask = 1;
+    packet.header.monotonic_ns = monotonic_ns;
+    for (i = 0; i < packet.header.frames; ++i) {
+        noise_state = noise_state * 1664525U + 1013904223U;
+        packet.samples[i] = (int16_t)(((noise_state >> 16) & 0x3fffU) - 8192);
+    }
     memset(&address, 0, sizeof(address));
     address.sun_family = AF_UNIX;
     strcpy(address.sun_path, path);
@@ -209,8 +247,169 @@ int main(void)
                               0);
     CHECK(status_value(status, "aec_frames") ==
           (unsigned int)aec_frames + 9U);
-    puts("voice_aec_guard: ring clear on rising edge, AEC reset on sequence gap, "
-         "status file ok");
+    puts("voice_aec_guard: reference placed on rising edge, AEC reset on "
+         "sequence gap, status file ok");
+
+    /*
+     * Delay tracking.  The echo reaches the mic 100 ms after the sample the
+     * cursor starts on, half the filter.  The guard must find the peak there
+     * and move the cursor so the echo sits 10 ms into the filter, then
+     * leave it alone, and the canceller must still remove the echo.
+     */
+    {
+        struct le_voice_reference ref2;
+        struct le_voice_aec_guard guard2;
+        struct le_voice_aec aec2;
+        char sock2[108];
+        char status2[108];
+        const int64_t echo_delay = 1600;
+        int64_t start;
+        uint64_t t = 20000000000ULL;
+        uint64_t packet_ns = t;
+        uint32_t sequence = 0;
+        unsigned int frames;
+        unsigned int moves_after_settle = 0;
+        double mic_energy = 0.0, clean_energy = 0.0;
+
+        memset(&ref2, 0, sizeof(ref2));
+        ref2.fd = -1;
+        memset(&aec2, 0, sizeof(aec2));
+        CHECK(snprintf(sock2, sizeof(sock2), "%s/ref2.sock", root) > 0);
+        CHECK(snprintf(status2, sizeof(status2), "%s/aec2.status", root) > 0);
+        CHECK(le_voice_reference_open(&ref2, sock2) == 0);
+        CHECK(le_voice_aec_init(&aec2, LE_VOICE_AEC_FRAME_SAMPLES,
+                                LE_VOICE_AEC_DEFAULT_FILTER_SAMPLES) == 0);
+        le_voice_aec_guard_init(&guard2, status2);
+        /* Prime: enough reference for the echo history, then the edge. */
+        for (i = 0; i < 4; ++i) {
+            CHECK(send_noise_packet(sender, sock2, sequence++, packet_ns) == 0);
+            packet_ns += 42666666ULL;
+        }
+        CHECK(le_voice_reference_drain(&ref2) == 4);
+        (void)le_voice_aec_guard_update(&guard2, &aec2, &ref2, 1, t);
+        ref2.cursor = (int64_t)ref2.written - 400;
+        start = ref2.cursor;
+        for (frames = 0; frames < 1200; ++frames) {
+            int16_t mic[LE_VOICE_AEC_FRAME_SAMPLES];
+            int16_t far_end[LE_VOICE_AEC_FRAME_SAMPLES];
+            int16_t clean[LE_VOICE_AEC_FRAME_SAMPLES];
+            int64_t k0 = (int64_t)frames * LE_VOICE_AEC_FRAME_SAMPLES;
+            unsigned int moves = guard2.delay_moves;
+            size_t j;
+
+            /* Keep the reference a little ahead of the cursor. */
+            while ((int64_t)ref2.written <
+                   start + k0 + 2 * (int64_t)LE_VOICE_AEC_FRAME_SAMPLES) {
+                CHECK(send_noise_packet(sender, sock2, sequence++,
+                                        packet_ns) == 0);
+                packet_ns += 42666666ULL;
+                CHECK(le_voice_reference_drain(&ref2) == 1);
+            }
+            /* The room: what the speaker played echo_delay samples ago. */
+            for (j = 0; j < LE_VOICE_AEC_FRAME_SAMPLES; ++j) {
+                int64_t at = start + k0 + (int64_t)j - echo_delay;
+
+                mic[j] = at < 0 ? 0 : (int16_t)(ref2.ring[(uint64_t)at &
+                    (LE_VOICE_REFERENCE_RING_SAMPLES - 1U)] / 2);
+            }
+            t += 10000000ULL;
+            (void)le_voice_aec_guard_update(&guard2, &aec2, &ref2, 1, t);
+            le_voice_reference_read(&ref2, far_end,
+                                    LE_VOICE_AEC_FRAME_SAMPLES);
+            le_voice_aec_process(&aec2, mic, far_end, clean);
+            (void)le_voice_aec_guard_track(&guard2, &aec2, &ref2, mic,
+                                           far_end, clean,
+                                           LE_VOICE_AEC_FRAME_SAMPLES, t);
+            if (frames >= 800) {
+                if (guard2.delay_moves != moves)
+                    ++moves_after_settle;
+                for (j = 0; j < LE_VOICE_AEC_FRAME_SAMPLES; ++j) {
+                    mic_energy += (double)mic[j] * mic[j];
+                    clean_energy += (double)clean[j] * clean[j];
+                }
+            }
+        }
+        printf("voice_aec_guard: echo at 100 ms found, peak now %.1f ms, "
+               "%u move(s), %.1f dB removed after\n",
+               guard2.last_peak_sample / 16.0, guard2.delay_moves,
+               10.0 * log10(mic_energy / (clean_energy + 1.0)));
+        CHECK(guard2.delay_moves >= 1);
+        CHECK(guard2.delay_resets >= 1);
+        CHECK(moves_after_settle == 0);
+        CHECK(guard2.last_peak_sample >=
+                  (int)(LE_VOICE_AEC_GUARD_TARGET_SAMPLES -
+                        LE_VOICE_AEC_GUARD_TOLERANCE_SAMPLES) &&
+              guard2.last_peak_sample <=
+                  (int)(LE_VOICE_AEC_GUARD_TARGET_SAMPLES +
+                        LE_VOICE_AEC_GUARD_TOLERANCE_SAMPLES));
+        CHECK(mic_energy > clean_energy * 100.0);
+        /* The learned delay is kept for the next playback session. */
+        CHECK(ref2.holdback_samples > 400);
+        le_voice_aec_guard_status(&guard2, &ref2, 1, frames, t, 1);
+        CHECK(status_value(status2, "delay_moves") == guard2.delay_moves);
+        CHECK(status_value(status2, "ref_anchors") == 1);
+        le_voice_reference_close(&ref2);
+        le_voice_aec_destroy(&aec2);
+        unlink(status2);
+    }
+
+    /*
+     * No echo at all (music the mics do not pick up, only room noise): a
+     * filter fitted to noise has a biggest tap by chance, but it removes
+     * nothing, so the cursor must stay where it is.
+     */
+    {
+        struct le_voice_reference ref3;
+        struct le_voice_aec_guard guard3;
+        struct le_voice_aec aec3;
+        char sock3[108];
+        uint64_t t = 40000000000ULL;
+        uint64_t packet_ns = t;
+        uint32_t sequence = 0;
+        uint32_t room = 0x524f4f4dU;
+        unsigned int frames;
+
+        memset(&ref3, 0, sizeof(ref3));
+        ref3.fd = -1;
+        memset(&aec3, 0, sizeof(aec3));
+        CHECK(snprintf(sock3, sizeof(sock3), "%s/ref3.sock", root) > 0);
+        CHECK(le_voice_reference_open(&ref3, sock3) == 0);
+        CHECK(le_voice_aec_init(&aec3, LE_VOICE_AEC_FRAME_SAMPLES,
+                                LE_VOICE_AEC_DEFAULT_FILTER_SAMPLES) == 0);
+        le_voice_aec_guard_init(&guard3, "");
+        for (frames = 0; frames < 800; ++frames) {
+            int16_t mic[LE_VOICE_AEC_FRAME_SAMPLES];
+            int16_t far_end[LE_VOICE_AEC_FRAME_SAMPLES];
+            int16_t clean[LE_VOICE_AEC_FRAME_SAMPLES];
+            size_t j;
+
+            while (ref3.written < (uint64_t)(frames + 4) *
+                                      LE_VOICE_AEC_FRAME_SAMPLES) {
+                CHECK(send_noise_packet(sender, sock3, sequence++,
+                                        packet_ns) == 0);
+                packet_ns += 42666666ULL;
+                CHECK(le_voice_reference_drain(&ref3) == 1);
+            }
+            for (j = 0; j < LE_VOICE_AEC_FRAME_SAMPLES; ++j) {
+                room = room * 1664525U + 1013904223U;
+                mic[j] = (int16_t)(((room >> 16) & 0x1ffU) - 256);
+            }
+            t += 10000000ULL;
+            (void)le_voice_aec_guard_update(&guard3, &aec3, &ref3, 1, t);
+            le_voice_reference_read(&ref3, far_end,
+                                    LE_VOICE_AEC_FRAME_SAMPLES);
+            le_voice_aec_process(&aec3, mic, far_end, clean);
+            (void)le_voice_aec_guard_track(&guard3, &aec3, &ref3, mic,
+                                           far_end, clean,
+                                           LE_VOICE_AEC_FRAME_SAMPLES, t);
+        }
+        CHECK(guard3.delay_checks >= 5);
+        CHECK(guard3.delay_moves == 0);
+        CHECK(ref3.shifts == 0);
+        puts("voice_aec_guard: no echo, no delay moves");
+        le_voice_reference_close(&ref3);
+        le_voice_aec_destroy(&aec3);
+    }
 
 out:
     if (sender >= 0)

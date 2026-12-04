@@ -44,6 +44,25 @@
 #define MIC_BUFFER_BYTES (LE_VOICE_AEC_FRAME_SAMPLES * 2U * 8U)
 #define PREROLL_SAMPLES (LE_VOICE_AEC_RATE * 3U)
 #define REFERENCE_TIMEOUT_NS 250000000ULL
+/*
+ * Echo-canceller test capture, for measuring wake detection under music:
+ * write a number of seconds (1-60, empty means 20) to the request file and
+ * waked records that long, then renames the part file to the raw file.
+ * Layout: 16 kHz, 4 interleaved S16LE channels per frame: microphone as
+ * micd sends it, the reference the canceller used, the canceller's output
+ * (what the wake engine hears), and flags (1 = playback, 2 = voice).  It lives
+ * in tmpfs: 60 s is 7.7 MB of RAM until the file is deleted or the Echo
+ * reboots.  tools/dev/aec_analyze.py reads it.
+ */
+#define AEC_CAPTURE_REQUEST "/run/libreecho-audio/aec-capture.request"
+#define AEC_CAPTURE_PART "/run/libreecho-audio/aec-capture.part"
+#define AEC_CAPTURE_DONE "/run/libreecho-audio/aec-capture.raw"
+#define AEC_CAPTURE_DEFAULT_SECONDS 20U
+#define AEC_CAPTURE_MAX_SECONDS 60U
+#define AEC_CAPTURE_CHANNELS 4U
+/* micd holds its beam while the speaker plays; refresh before its 15 s
+ * timeout runs out. */
+#define MIC_PLAYBACK_REFRESH_MS 5000ULL
 /* esphomed, buttond (knocks) and spares for later listeners. */
 #define MAX_WAKE_SUBSCRIBERS 6U
 /* esphomed, the control centre's live audio and soundd (sound events). */
@@ -166,6 +185,108 @@ static int write_all(int fd, const void *buffer, size_t size) {
     size -= (size_t)count;
   }
   return 0;
+}
+
+struct aec_capture {
+  int fd;
+  uint64_t remaining;
+};
+
+static struct aec_capture aec_capture = {-1, 0};
+
+static void aec_capture_poll(void) {
+  char text[16];
+  ssize_t count;
+  unsigned long seconds = AEC_CAPTURE_DEFAULT_SECONDS;
+  int fd;
+
+  if (aec_capture.fd >= 0)
+    return;
+  fd = open(AEC_CAPTURE_REQUEST, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (fd < 0)
+    return;
+  count = read(fd, text, sizeof(text) - 1);
+  close(fd);
+  unlink(AEC_CAPTURE_REQUEST);
+  if (count > 0) {
+    text[count] = '\0';
+    if (text[0] >= '0' && text[0] <= '9')
+      seconds = strtoul(text, NULL, 10);
+  }
+  if (seconds < 1)
+    seconds = 1;
+  if (seconds > AEC_CAPTURE_MAX_SECONDS)
+    seconds = AEC_CAPTURE_MAX_SECONDS;
+  unlink(AEC_CAPTURE_DONE);
+  aec_capture.fd = open(AEC_CAPTURE_PART,
+                        O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  if (aec_capture.fd < 0) {
+    perror("waked: AEC capture");
+    return;
+  }
+  aec_capture.remaining = (uint64_t)seconds * LE_VOICE_AEC_RATE;
+  fprintf(stderr, "waked: AEC capture started (%lu s, 4 channels)\n",
+          seconds);
+}
+
+static void aec_capture_stop(int complete) {
+  if (aec_capture.fd < 0)
+    return;
+  close(aec_capture.fd);
+  aec_capture.fd = -1;
+  aec_capture.remaining = 0;
+  if (complete && rename(AEC_CAPTURE_PART, AEC_CAPTURE_DONE) == 0) {
+    fprintf(stderr, "waked: AEC capture written to %s\n", AEC_CAPTURE_DONE);
+    return;
+  }
+  unlink(AEC_CAPTURE_PART);
+  fprintf(stderr, "waked: AEC capture abandoned\n");
+}
+
+static void aec_capture_frame(const int16_t *microphone, const int16_t *far_end,
+                              const int16_t *clean, unsigned int samples,
+                              int playback, int voice) {
+  int16_t frames[LE_VOICE_AEC_FRAME_SAMPLES * AEC_CAPTURE_CHANNELS];
+  unsigned int i;
+
+  if (aec_capture.fd < 0 || samples > LE_VOICE_AEC_FRAME_SAMPLES)
+    return;
+  if (samples > aec_capture.remaining)
+    samples = (unsigned int)aec_capture.remaining;
+  for (i = 0; i < samples; ++i) {
+    frames[i * AEC_CAPTURE_CHANNELS] = microphone[i];
+    frames[i * AEC_CAPTURE_CHANNELS + 1] = far_end[i];
+    frames[i * AEC_CAPTURE_CHANNELS + 2] = clean[i];
+    frames[i * AEC_CAPTURE_CHANNELS + 3] =
+        (int16_t)((playback ? 1 : 0) | (voice ? 2 : 0));
+  }
+  if (write_all(aec_capture.fd, frames,
+                samples * AEC_CAPTURE_CHANNELS * sizeof(frames[0])) < 0) {
+    aec_capture_stop(0);
+    return;
+  }
+  aec_capture.remaining -= samples;
+  if (aec_capture.remaining == 0)
+    aec_capture_stop(1);
+}
+
+/*
+ * Tell micd whether the speaker plays, so it holds its beam (the canceller
+ * runs on the selected beam; see le_beamformer_hold).  Best effort, with
+ * short timeouts: an old micd that does not know the command, or a busy one,
+ * only costs the hold.
+ */
+static void mic_playback_notify(const char *socket_path, int active) {
+  struct le_adapter *adapter = le_adapter_connect(socket_path, 50);
+  char response[128];
+
+  if (!adapter)
+    return;
+  le_adapter_set_io_timeout(adapter, 100);
+  (void)le_adapter_call(adapter, "set_playback",
+                        active ? "{\"active\":true}" : "{\"active\":false}",
+                        response, sizeof(response));
+  le_adapter_close(adapter);
 }
 
 static int read_request_line(int fd, char *buffer, size_t size) {
@@ -994,7 +1115,7 @@ static int
 process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
               struct le_voice_reference *reference, struct le_voice_vad *vad,
               struct le_wake_worker *wake_worker, struct waked_ipc *ipc,
-              const int16_t *microphone, int16_t *preroll,
+              const int16_t *microphone, uint64_t frame_ns, int16_t *preroll,
               size_t *preroll_position, int dump_fd, uint64_t dump_limit,
               struct waked_metrics *metrics) {
   int16_t far_end[LE_VOICE_AEC_FRAME_SAMPLES];
@@ -1007,11 +1128,15 @@ process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
   size_t dump_count = LE_VOICE_AEC_FRAME_SAMPLES;
 
   metrics->playback_active = playback_active;
+  /* The guard places the reference by when this frame was captured, which
+   * the main loop estimates from when its read burst arrived. */
   (void)le_voice_aec_guard_update(guard, aec, reference, playback_active,
-                                  now_ns);
+                                  frame_ns);
   if (playback_active) {
     le_voice_reference_read(reference, far_end, LE_VOICE_AEC_FRAME_SAMPLES);
     le_voice_aec_process(aec, microphone, far_end, clean);
+    (void)le_voice_aec_guard_track(guard, aec, reference, microphone, far_end,
+                                   clean, LE_VOICE_AEC_FRAME_SAMPLES, now_ns);
     ++metrics->aec_frames;
   } else {
     memset(far_end, 0, sizeof(far_end));
@@ -1024,6 +1149,8 @@ process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
                   : 0.0f;
   if (vad_score > 1.0f)
     vad_score = 1.0f;
+  aec_capture_frame(microphone, far_end, clean, LE_VOICE_AEC_FRAME_SAMPLES,
+                    playback_active, vad_result.active);
   metrics->vad_active = vad_result.active;
   metrics->vad_noise_energy = vad_result.noise_energy;
   if (vad_result.active)
@@ -1224,6 +1351,9 @@ static int run_waked(const struct waked_config *config) {
 #ifdef LE_WAKE_ENGINE_MWW
   uint64_t next_upload_retry_ms = 0;
 #endif
+  uint64_t next_capture_poll_ms = 0;
+  uint64_t last_mic_notify_ms = 0;
+  int mic_notified_playback = 0;
 
   while (running) {
     struct pollfd descriptors[5];
@@ -1268,6 +1398,18 @@ static int run_waked(const struct waked_config *config) {
         fprintf(stderr, "waked: queued clip upload could not be started\n");
     }
 #endif
+    if (monotonic_milliseconds() >= next_capture_poll_ms) {
+      next_capture_poll_ms = monotonic_milliseconds() + 1000U;
+      aec_capture_poll();
+    }
+    if (metrics.playback_active != mic_notified_playback ||
+        (metrics.playback_active &&
+         monotonic_milliseconds() - last_mic_notify_ms >=
+             MIC_PLAYBACK_REFRESH_MS)) {
+      mic_notified_playback = metrics.playback_active;
+      last_mic_notify_ms = monotonic_milliseconds();
+      mic_playback_notify(config->mic_socket, mic_notified_playback);
+    }
     if (descriptors[1].revents & POLLIN)
       (void)le_voice_reference_drain(&reference);
     le_voice_aec_guard_status(&aec_guard, &reference,
@@ -1306,18 +1448,26 @@ static int run_waked(const struct waked_config *config) {
       if (count <= 0)
         break;
       microphone_used += (size_t)count;
+      /* micd delivers its capture periods in bursts; the last whole frame
+       * of a burst is the one just captured, earlier ones are 10 ms older
+       * each. */
+      uint64_t burst_ns = monotonic_nanoseconds();
       while (microphone_used >= LE_VOICE_AEC_FRAME_SAMPLES * sizeof(int16_t)) {
         int16_t microphone[LE_VOICE_AEC_FRAME_SAMPLES];
         const size_t frame_bytes = LE_VOICE_AEC_FRAME_SAMPLES * sizeof(int16_t);
+        uint64_t frame_ns;
         int frame_result;
 
         memcpy(microphone, microphone_bytes, frame_bytes);
         memmove(microphone_bytes, microphone_bytes + frame_bytes,
                 microphone_used - frame_bytes);
         microphone_used -= frame_bytes;
+        frame_ns = burst_ns -
+                   (uint64_t)(microphone_used / frame_bytes) * 10000000ULL;
         frame_result = process_frame(
             &aec, &aec_guard, &reference, &vad, &wake_worker, &ipc, microphone,
-            preroll, &preroll_position, dump_fd, dump_limit, &metrics);
+            frame_ns, preroll, &preroll_position, dump_fd, dump_limit,
+            &metrics);
         if (frame_result < 0)
           goto out;
         if (frame_result > 0) {
@@ -1377,6 +1527,7 @@ out:
   if (ipc.listen_fd >= 0)
     close(ipc.listen_fd);
   unlink(config->socket_path);
+  aec_capture_stop(0);
   le_voice_aec_destroy(&aec);
   le_voice_reference_close(&reference);
   free(preroll);

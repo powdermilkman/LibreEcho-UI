@@ -56,6 +56,9 @@ struct le_beamformer {
     unsigned long switches;
     int locked;              /* -1 = automatic selection, else beam index */
     int primed;
+    /* Non-zero while the device's own speaker plays: see le_beamformer_hold. */
+    int hold;
+    unsigned long held_switches;
 };
 
 /* Returns 0, or -1 when mic_mask or beam_count is unusable. */
@@ -72,6 +75,18 @@ int16_t le_beamformer_sample(struct le_beamformer *beamformer,
  * a caller (room measurement, direction finding) can still read them.
  */
 void le_beamformer_lock(struct le_beamformer *beamformer, int azimuth_deg);
+
+/*
+ * Make automatic selection stickier while the device plays audio.  The echo
+ * canceller downstream (waked) runs on the selected beam's output, so every
+ * beam switch changes the echo path it has learned and costs it seconds of
+ * re-convergence.  While held, a rival beam must beat the selected one by
+ * 2 dB for 248 ms (instead of 1.5 dB for 96 ms) to take over.  Beams of
+ * this small array differ by only 2-3 dB for a talker on the far side, so
+ * that talker still takes over (in about 0.9 s instead of 0.6 s in the
+ * test), while short swings in the music no longer move the beam.
+ */
+void le_beamformer_hold(struct le_beamformer *beamformer, int hold);
 
 /* Smoothed speech-band power of beam index b (0 when out of range). */
 float le_beamformer_beam_power(const struct le_beamformer *beamformer,

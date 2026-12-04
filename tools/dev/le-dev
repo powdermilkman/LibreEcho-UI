@@ -15,6 +15,8 @@
 #   le-dev revert [NAME...|all]   put the installed build back (default all)
 #   le-dev logs ledd              follow a daemon's log
 #   le-dev ssh [CMD...]           root shell on the Echo
+#   le-dev aec-capture [SECONDS]  record waked's echo canceller (start music
+#                                 first), copy it here and analyse it
 #   le-dev config [KEY VALUE]     show or save settings (echo, key, engine)
 #
 # Settings (environment, or saved in .le-dev/config by `le-dev config KEY VAL`):
@@ -343,6 +345,35 @@ cmd_logs() {
     echo_ssh "tail -n 80 -f /var/log/libreecho-$name.log"
 }
 
+# Echo-canceller test capture (see AEC_CAPTURE_* in src/adapter/waked.c and
+# tools/dev/aec_analyze.py). Needs a waked with the capture, i.e. a build
+# that has it; the request file is ignored by older ones.
+cmd_aec_capture() {
+    seconds=${1:-20}
+    case "$seconds" in ''|*[!0-9]*) die "usage: le-dev aec-capture [SECONDS 1-60]" ;; esac
+    [ "$seconds" -ge 1 ] && [ "$seconds" -le 60 ] || die "SECONDS must be 1-60"
+    ssh_setup
+    dir="$STATE_DIR/aec/$(date +%Y%m%d-%H%M%S)"
+    mkdir -p "$dir"
+    echo_ssh "rm -f /run/libreecho-audio/aec-capture.raw; echo $seconds > /run/libreecho-audio/aec-capture.request"
+    note "recording ${seconds} s on the Echo (keep the music playing)..."
+    waited=0
+    until echo_ssh "test -f /run/libreecho-audio/aec-capture.raw"; do
+        sleep 2
+        waited=$((waited + 2))
+        if [ "$waited" -gt $((seconds + 15)) ]; then
+            echo_ssh "cat /run/libreecho-audio/waked-aec.status" >&2 || true
+            die "no capture after ${waited} s: is waked running a build with the AEC capture?"
+        fi
+    done
+    echo_ssh "cat /run/libreecho-audio/aec-capture.raw" > "$dir/capture.raw"
+    echo_ssh "cat /run/libreecho-audio/waked-aec.status" > "$dir/waked-aec.status" || true
+    echo_ssh "rm -f /run/libreecho-audio/aec-capture.raw"
+    note "saved in $dir"
+    cat "$dir/waked-aec.status" 2>/dev/null || true
+    python3 "$SCRIPT_DIR/aec_analyze.py" "$dir/capture.raw"
+}
+
 main() {
     load_config
     cmd=${1:-help}
@@ -354,6 +385,7 @@ main() {
         revert) ssh_setup; names=$( [ $# -gt 0 ] && [ "$1" != all ] && resolve_names "$@" || printf 'all'); remote revert $names ;;
         logs) cmd_logs "$@" ;;
         ssh) ssh_setup; echo_ssh "$@" ;;
+        aec-capture) cmd_aec_capture "$@" ;;
         config)
             if [ $# -eq 2 ]; then save_config "$1" "$2"
             else
