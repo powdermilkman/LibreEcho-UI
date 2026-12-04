@@ -141,6 +141,69 @@ static int run_bursts(unsigned int mask, double azimuth)
     return le_beamformer_selected_azimuth(&bf);
 }
 
+/*
+ * Speech-like bursts from 0 deg, then from 180 deg.  Returns how many samples
+ * after the second talker starts the selection reaches 180 deg, or -1.
+ */
+static long run_talker_change(int hold)
+{
+    enum { HALF = FRAMES };
+    static float src[2 * HALF];
+    static int16_t frames[2 * HALF][LE_VOICE_LOGICAL_CHANNELS];
+    static int16_t second[2 * HALF][LE_VOICE_LOGICAL_CHANNELS];
+    unsigned int seed = 4242;
+    long switched = -1;
+    size_t i;
+
+    for (i = 0; i < 2 * HALF; ++i) {
+        int on = (i % 9600) < 4000 && i > 4800;
+        seed = seed * 1103515245U + 12345U;
+        src[i] = on ? (float)((int)((seed >> 16) % 8001) - 4000) : 0.0f;
+    }
+    noise_source_frames(0.0, src, 2 * HALF, frames);
+    noise_source_frames(180.0, src, 2 * HALF, second);
+    CHECK(le_beamformer_init(&bf, LE_BEAM_DEFAULT_MIC_MASK,
+                             LE_BEAM_DEFAULT_BEAMS) == 0);
+    le_beamformer_hold(&bf, hold);
+    for (i = 0; i < 2 * HALF; ++i) {
+        int16_t *frame = i < HALF ? frames[i] : second[i];
+        unsigned int m;
+
+        for (m = 0; m < LE_VOICE_LOGICAL_CHANNELS; ++m) {
+            seed = seed * 1103515245U + 12345U;
+            frame[m] = (int16_t)(frame[m] + (int)((seed >> 16) % 61) - 30);
+        }
+        (void)le_beamformer_sample(&bf, frame);
+        if (i == HALF - 1)
+            CHECK(le_beamformer_selected_azimuth(&bf) == 0);
+        if (i >= HALF && switched < 0 &&
+            le_beamformer_selected_azimuth(&bf) == 180)
+            switched = (long)(i - HALF);
+    }
+    return switched;
+}
+
+/*
+ * While the speaker plays, selection is stickier (the echo canceller runs on
+ * the selected beam) but a talker on the far side still takes it over.
+ */
+static void test_playback_hold(void)
+{
+    long normal = run_talker_change(0);
+    long held = run_talker_change(1);
+
+    printf("mic-beamformer: new talker taken over after %.0f ms, "
+           "%.0f ms while playback holds the beam\n",
+           normal * 1000.0 / LE_VOICE_RATE, held * 1000.0 / LE_VOICE_RATE);
+    CHECK(normal >= 0);
+    CHECK(held >= 0);
+    CHECK(held > normal);
+    CHECK(held < LE_VOICE_RATE);
+    CHECK(bf.held_switches >= 1);
+    le_beamformer_hold(&bf, 0);
+    CHECK(bf.hold == 0);
+}
+
 static void test_parse(void)
 {
     CHECK(le_beamformer_parse_mics("0,1,3,4") == LE_BEAM_DEFAULT_MIC_MASK);
@@ -315,6 +378,7 @@ int main(void)
     test_mix_modes();
     test_on_axis_unity_and_selection();
     test_steady_source_ignored();
+    test_playback_hold();
     test_between_beams();
     test_sensor_noise();
     return 0;

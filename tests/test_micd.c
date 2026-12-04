@@ -266,6 +266,26 @@ int main(void)
     le_adapter_close(adapter);
     adapter = le_adapter_connect(socket_path, 250);
     CHECK(adapter != NULL);
+    CHECK(le_adapter_call(adapter, "set_playback", "{\"active\": true}",
+                          response, sizeof(response)) == LE_ADAPTER_OK);
+    CHECK(strstr(response, "\"playback_hold\":true") != NULL);
+    le_adapter_close(adapter);
+    adapter = le_adapter_connect(socket_path, 250);
+    CHECK(adapter != NULL);
+    CHECK(le_adapter_call(adapter, "set_playback", "{\"active\":false}",
+                          response, sizeof(response)) == LE_ADAPTER_OK);
+    CHECK(strstr(response, "\"playback_hold\":false") != NULL);
+    le_adapter_close(adapter);
+    adapter = le_adapter_connect(socket_path, 250);
+    CHECK(adapter != NULL);
+    CHECK(le_adapter_call(adapter, "set_playback", "{\"active\":1}",
+                          response, sizeof(response)) ==
+          LE_ADAPTER_ERR_REJECTED);
+    CHECK(strstr(response, "invalid playback state") != NULL);
+    puts("micd: playback hold is set and cleared by set_playback");
+    le_adapter_close(adapter);
+    adapter = le_adapter_connect(socket_path, 250);
+    CHECK(adapter != NULL);
     CHECK(le_adapter_call(adapter, "stream_logical", "{}",
                           response, sizeof(response)) ==
           LE_ADAPTER_ERR_REJECTED);

@@ -20,10 +20,31 @@ struct reference_packet {
 typedef char le_voice_reference_header_size_must_be_40[
     sizeof(struct le_voice_reference_header) == 40 ? 1 : -1];
 
+#define RING_MASK ((uint64_t)LE_VOICE_REFERENCE_RING_SAMPLES - 1U)
+#define OUTPUT_RATE ((uint64_t)LE_VOICE_REFERENCE_OUTPUT_RATE)
+
+typedef char le_voice_reference_ring_must_be_power_of_two[
+    (LE_VOICE_REFERENCE_RING_SAMPLES &
+     (LE_VOICE_REFERENCE_RING_SAMPLES - 1U)) == 0 ? 1 : -1];
+
+/* Keeps head/count in step with the cursor for in-order readers. */
+static void ring_sync(struct le_voice_reference *reference)
+{
+    int64_t unread = (int64_t)reference->written - reference->cursor;
+
+    if (unread < 0)
+        unread = 0;
+    if (unread > (int64_t)LE_VOICE_REFERENCE_RING_SAMPLES)
+        unread = LE_VOICE_REFERENCE_RING_SAMPLES;
+    reference->count = (size_t)unread;
+    reference->head = (size_t)(((uint64_t)reference->written -
+                                (uint64_t)unread) & RING_MASK);
+}
+
 static void ring_clear(struct le_voice_reference *reference)
 {
-    reference->head = 0;
-    reference->count = 0;
+    reference->cursor = (int64_t)reference->written;
+    ring_sync(reference);
 }
 
 static void ring_append(struct le_voice_reference *reference,
@@ -32,20 +53,10 @@ static void ring_append(struct le_voice_reference *reference,
 {
     size_t i;
 
-    for (i = 0; i < count; ++i) {
-        size_t tail;
-
-        if (reference->count == LE_VOICE_REFERENCE_RING_SAMPLES) {
-            reference->head =
-                (reference->head + 1) % LE_VOICE_REFERENCE_RING_SAMPLES;
-            --reference->count;
-            ++reference->overruns;
-        }
-        tail = (reference->head + reference->count) %
-               LE_VOICE_REFERENCE_RING_SAMPLES;
-        reference->ring[tail] = samples[i];
-        ++reference->count;
-    }
+    for (i = 0; i < count; ++i)
+        reference->ring[(reference->written + i) & RING_MASK] = samples[i];
+    reference->written += count;
+    ring_sync(reference);
 }
 
 static int process_packet(struct le_voice_reference *reference,
@@ -98,6 +109,8 @@ static int process_packet(struct le_voice_reference *reference,
         return -1;
     }
     ring_append(reference, downsampled, output_frames);
+    reference->anchor_sample = reference->written;
+    reference->anchor_ns = packet->header.monotonic_ns;
     ++reference->packets;
     return 0;
 }
@@ -122,6 +135,8 @@ int le_voice_reference_open(struct le_voice_reference *reference,
     }
     memset(reference, 0, sizeof(*reference));
     reference->fd = -1;
+    reference->holdback_samples = (int64_t)LE_VOICE_REFERENCE_DEFAULT_HOLDBACK_MS *
+                                  (int64_t)OUTPUT_RATE / 1000;
     strcpy(reference->socket_path, socket_path);
     resampler = speex_resampler_init(
         1, LE_VOICE_REFERENCE_INPUT_RATE,
@@ -190,21 +205,78 @@ void le_voice_reference_read(struct le_voice_reference *reference,
                              int16_t *output,
                              size_t samples)
 {
-    size_t copied = 0;
+    int64_t oldest;
+    size_t i;
+    int missing = 0;
 
     if (!reference || !output)
         return;
-    while (copied < samples && reference->count > 0) {
-        output[copied++] = reference->ring[reference->head];
-        reference->head =
-            (reference->head + 1) % LE_VOICE_REFERENCE_RING_SAMPLES;
-        --reference->count;
+    oldest = (int64_t)reference->written -
+             (int64_t)LE_VOICE_REFERENCE_RING_SAMPLES;
+    if (reference->cursor < oldest) {
+        /* Nobody read for longer than the ring holds: the oldest audio
+         * kept is the best there is. */
+        reference->cursor = oldest;
+        ++reference->overruns;
     }
-    if (copied < samples) {
-        memset(output + copied, 0,
-               (samples - copied) * sizeof(output[0]));
+    for (i = 0; i < samples; ++i) {
+        int64_t at = reference->cursor + (int64_t)i;
+
+        if (at < 0 || at >= (int64_t)reference->written) {
+            output[i] = 0;
+            missing = 1;
+        } else {
+            output[i] = reference->ring[(uint64_t)at & RING_MASK];
+        }
+    }
+    /* The cursor moves on by the full frame either way, so a late packet
+     * costs these samples but not the alignment of the ones after it. */
+    reference->cursor += (int64_t)samples;
+    if (missing)
         ++reference->underflows;
+    ring_sync(reference);
+}
+
+void le_voice_reference_anchor(struct le_voice_reference *reference,
+                               uint64_t frame_ns)
+{
+    int64_t published;
+    int64_t elapsed_ns;
+    int64_t cursor;
+    int64_t oldest;
+
+    if (!reference)
+        return;
+    ++reference->anchors;
+    if (reference->anchor_ns == 0) {
+        ring_clear(reference);
+        return;
     }
+    elapsed_ns = (int64_t)frame_ns - (int64_t)reference->anchor_ns;
+    published = (int64_t)reference->anchor_sample +
+                elapsed_ns * (int64_t)OUTPUT_RATE / 1000000000LL;
+    cursor = published - reference->holdback_samples;
+    if (cursor > (int64_t)reference->written)
+        cursor = (int64_t)reference->written;
+    oldest = (int64_t)reference->written -
+             (int64_t)LE_VOICE_REFERENCE_RING_SAMPLES;
+    if (cursor < oldest)
+        cursor = oldest;
+    reference->cursor = cursor;
+    ring_sync(reference);
+}
+
+void le_voice_reference_shift(struct le_voice_reference *reference,
+                              int64_t delta)
+{
+    if (!reference || delta == 0)
+        return;
+    reference->cursor += delta;
+    reference->holdback_samples -= delta;
+    if (reference->holdback_samples < 0)
+        reference->holdback_samples = 0;
+    ++reference->shifts;
+    ring_sync(reference);
 }
 
 void le_voice_reference_clear(struct le_voice_reference *reference)

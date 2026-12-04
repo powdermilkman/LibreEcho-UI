@@ -76,3 +76,21 @@ update `state` other than `installed`). `--force` skips the update check only.
   build.
 * The web UI's build identity shows your commit, marked dirty.
 * Dev and debug Echos only. Never use this on an Echo you rely on.
+
+## Echo-canceller test capture
+
+`le-dev aec-capture [SECONDS]` (default 20, at most 60) asks waked to record
+what its echo canceller sees: the microphone beam, the playback reference it
+used and its output (what the wake engine hears). Start music on the Echo
+first. The capture is copied to `.le-dev/aec/<time>/` with waked's live AEC
+status and analysed by `tools/dev/aec_analyze.py` (needs `pip3 install numpy`):
+echo removed in dB, where the echo sits against the reference (about 10 ms when
+the alignment works) and how much echo is left. It also writes `mic.wav`,
+`reference.wav` and `output.wav` to listen to.
+
+This needs a waked that has the capture (LibreEcho-UI after the
+wake-during-music change). waked ships in the signed wakeword feature payload,
+so `le-dev push` cannot replace it yet; it arrives with a dev build.
+
+Live numbers without a capture: `le-dev ssh cat /run/libreecho-audio/waked-aec.status`
+(`erle_db`, `echo_peak_ms`, `holdback_ms`, `delay_moves`; refreshed every 10 s).
