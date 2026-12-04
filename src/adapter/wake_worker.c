@@ -26,6 +26,14 @@
 /* Sensitivity 50 is the manifest cutoff; each point moves it 0.004. */
 #define WAKE_SENSITIVITY_MID 50
 #define WAKE_SENSITIVITY_STEP 0.004f
+/*
+ * The stop word is armed only while this Echo is sounding, so it always
+ * listens through the Echo's own reply and music. The public stop model's 0.5
+ * cutoff was tuned for quiet rooms: on a dev Echo it fired at 0.61 on a
+ * reply over music and cancelled it. Its default cutoff is held at or above
+ * this floor; the owner's stop sensitivity still moves it from there.
+ */
+#define WAKE_STOP_CUTOFF_FLOOR 0.80f
 
 #define WAKE_BLOCK_SAMPLES 1280U
 #define WAKE_QUEUE_BLOCKS 8U
@@ -728,6 +736,8 @@ int le_wake_worker_start_words(struct le_wake_worker *worker,
     snprintf(stop_directory, sizeof(stop_directory), "%.*s/stop", parent,
              slash ? model_directory : ".");
     impl->stop_manifest_cutoff = manifest_cutoff(stop_directory);
+    if (impl->stop_manifest_cutoff < WAKE_STOP_CUTOFF_FLOOR)
+      impl->stop_manifest_cutoff = WAKE_STOP_CUTOFF_FLOOR;
   }
   impl->stop_sensitivity = LE_WAKE_DEFAULT_SENSITIVITY;
   apply_sensitivity(impl);
