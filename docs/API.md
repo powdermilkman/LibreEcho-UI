@@ -3017,19 +3017,41 @@ can be labelled again to change its label.
 
 Reports the upload server settings and the last result:
 `{enabled, url, device, delete_after, token_set, last_success, last_attempt,
-last_error, sent, failed}`. Uploads are off until a `url` is saved. The token
+last_error, sent, failed, pending}`. Uploads are off until a `url` is saved. The token
 is never returned, only `token_set`. `last_success` and `last_attempt` are
 unix seconds (0 = never); `sent` and `failed` count the last batch, and
 `last_error` is the curl exit code of its last failure (0 = none; 7 = could not
 connect, 22 = the server refused the clip, 28 = timed out, 60 = untrusted
 certificate).
 
-When uploads are on, every new clip and every relabelled clip is sent once, in
-the background, by the device's curl as `multipart/form-data` to `url`: field
-`clip` (the WAV), `id`, `kind` and `device`, with `Authorization: Bearer
-<token>` when a token is set and an `X-LibreEcho-Device` header. Any 2xx
-response counts as delivered. `tools/wake_clips_receiver.py` is a matching
-receiver.
+When uploads are on, every new clip and every relabelled clip is sent in the
+background by the device's curl as a raw `audio/wav` body (the device's curl
+has no multipart support), with these headers:
+
+| Header | Value |
+| --- | --- |
+| `X-LibreEcho-Clip` | the clip id, such as `near-1796355295-0001` |
+| `X-LibreEcho-Kind` | `near`, `wake`, `pos` or `neg` |
+| `X-LibreEcho-Device`, `X-Source-Device` | the device name |
+| `X-Original-Name` | `<id>.wav` |
+| `X-Event-Type` | `close_miss` (near), `false_trigger` (neg) or `wake` (wake, pos) |
+| `X-Audio-Format` | `wav` |
+| `Authorization` | `Bearer <token>`, when a token is set |
+
+The `X-Original-Name`, `X-Source-Device`, `X-Event-Type` and `X-Audio-Format`
+headers are the ones a microWakeWord trainer such as Tater's reads. A `url`
+with no path (`http://192.168.1.20:8789`) is taken to be such a trainer, and
+clips go to `/api/upload_captured_audio_raw` on it. Any other `url` is used as
+given; `tools/wake_clips_receiver.py` is a matching receiver. Any 2xx response
+counts as delivered.
+
+A clip the server does not take stays queued on the device, and `pending`
+counts the queue. The queue is sent with the next clip, by "send all", and by
+the wake daemon every 5 minutes, so a trainer on a laptop that leaves the house
+gets the clips when it is back. Once the server is unreachable (curl exit 6, 7
+or 28) the rest of a batch waits instead of timing out clip by clip. A queued
+clip that is deleted, relabelled or evicted is dropped from the queue, and
+setting `url` to `""` forgets the queue.
 
 #### PUT /api/v1/voice/clips/upload
 

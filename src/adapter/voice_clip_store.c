@@ -9,6 +9,7 @@
 #include <string.h>
 #include <signal.h>
 #include <sys/stat.h>
+#include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -490,6 +491,9 @@ void le_voice_clip_wav_header(unsigned char header[44], size_t count)
 #define UPLOAD_NAME "upload"
 #define UPLOAD_TOKEN_NAME "upload-token"
 #define UPLOAD_STATUS_NAME "upload-status"
+#define UPLOAD_PENDING_NAME "upload-pending"
+#define UPLOAD_LOCK_NAME "upload-lock"
+#define UPLOAD_PENDING_BYTES (LE_VOICE_CLIP_LIST_MAX * LE_VOICE_CLIP_ID_MAX)
 #define UPLOAD_CURL_DEFAULT "/usr/bin/curl"
 #define UPLOAD_CA_TRUST "/data/libreecho/config/trust-bundle.pem"
 #define UPLOAD_CA_SYSTEM "/etc/ssl/certs/ca-certificates.crt"
@@ -654,6 +658,13 @@ int le_voice_clip_upload_save(const char *directory, const struct le_voice_clip_
                       upload->url, upload->device, upload->delete_after ? 1 : 0);
     if (length < 0 || (size_t)length >= sizeof(text))
         return -1;
+    if (!upload->url[0]) {
+        char path[CLIP_DIRECTORY_MAX + 24];
+
+        /* Uploads off: forget the queue too, so nothing is sent later. */
+        if (path_join(path, sizeof(path), directory, UPLOAD_PENDING_NAME) == 0)
+            (void)unlink(path);
+    }
     return write_small_file(directory, UPLOAD_NAME, text, (size_t)length);
 }
 
@@ -678,6 +689,82 @@ int le_voice_clip_upload_token_save(const char *directory, const char *token)
     return write_small_file(directory, UPLOAD_TOKEN_NAME, text, (size_t)length);
 }
 
+/*
+ * The queue: ids of clips the server has not taken yet, one per line, so a
+ * trainer that is away (a laptop taken to work) gets them when it is back.
+ */
+typedef char upload_id[LE_VOICE_CLIP_ID_MAX];
+
+static int pending_has(upload_id *ids, unsigned count, const char *id)
+{
+    unsigned i;
+
+    for (i = 0; i < count; ++i)
+        if (!strcmp(ids[i], id))
+            return 1;
+    return 0;
+}
+
+/* Adds id unless it is already there or the list is full. */
+static void pending_add(upload_id *ids, unsigned *count, const char *id)
+{
+    if (*count < LE_VOICE_CLIP_LIST_MAX && le_voice_clip_id_valid(id) && !pending_has(ids, *count, id))
+        snprintf(ids[(*count)++], LE_VOICE_CLIP_ID_MAX, "%s", id);
+}
+
+/* Appends the saved queue to ids. */
+static void pending_load(const char *directory, upload_id *ids, unsigned *count)
+{
+    char *text = malloc(UPLOAD_PENDING_BYTES + 1U), *line, *save = NULL;
+
+    if (!text)
+        return;
+    if (read_small_file(directory, UPLOAD_PENDING_NAME, text, UPLOAD_PENDING_BYTES + 1U) == 0)
+        for (line = strtok_r(text, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
+            pending_add(ids, count, line);
+    free(text);
+}
+
+static void pending_save(const char *directory, upload_id *ids, unsigned count)
+{
+    char *text, path[CLIP_DIRECTORY_MAX + 24];
+    size_t used = 0;
+    unsigned i;
+
+    if (!count) {
+        if (path_join(path, sizeof(path), directory, UPLOAD_PENDING_NAME) == 0)
+            (void)unlink(path);
+        return;
+    }
+    text = malloc(UPLOAD_PENDING_BYTES + 1U);
+    if (!text)
+        return;
+    for (i = 0; i < count; ++i) {
+        size_t length = strlen(ids[i]);
+
+        memcpy(text + used, ids[i], length);
+        used += length;
+        text[used++] = '\n';
+    }
+    (void)write_small_file(directory, UPLOAD_PENDING_NAME, text, used);
+    free(text);
+}
+
+unsigned le_voice_clip_upload_pending(const char *directory)
+{
+    upload_id *ids = calloc(LE_VOICE_CLIP_LIST_MAX, sizeof(*ids));
+    unsigned count = 0, i, present = 0;
+    char path[CLIP_DIRECTORY_MAX + LE_VOICE_CLIP_ID_MAX + 8U];
+
+    if (!ids)
+        return 0;
+    pending_load(directory, ids, &count);
+    for (i = 0; i < count; ++i)
+        present += le_voice_clip_path(directory, ids[i], path, sizeof(path)) == 0;
+    free(ids);
+    return present;
+}
+
 int le_voice_clip_upload_status_load(const char *directory,
                                      struct le_voice_clip_upload_status *status)
 {
@@ -698,16 +785,57 @@ int le_voice_clip_upload_status_load(const char *directory,
         status->sent = (unsigned)strtoul(value, NULL, 10);
     if (line_value(text, "failed", value, sizeof(value)) == 0)
         status->failed = (unsigned)strtoul(value, NULL, 10);
+    status->pending = le_voice_clip_upload_pending(directory);
     return 0;
 }
 
 /* One prepared curl run; every string is built before the fork. */
 struct upload_job {
+    char id[LE_VOICE_CLIP_ID_MAX];
+    int result; /* 0 not tried, 1 sent, 2 failed, 3 gone */
     char path[CLIP_DIRECTORY_MAX + LE_VOICE_CLIP_ID_MAX + 8U];
-    char form_clip[CLIP_DIRECTORY_MAX + 2 * LE_VOICE_CLIP_ID_MAX + 48U];
-    char form_id[LE_VOICE_CLIP_ID_MAX + 8U];
-    char form_kind[LE_VOICE_CLIP_KIND_MAX + 8U];
+    char body[CLIP_DIRECTORY_MAX + LE_VOICE_CLIP_ID_MAX + 16U];
+    char name[LE_VOICE_CLIP_ID_MAX + 40U];
+    char clip[LE_VOICE_CLIP_ID_MAX + 24U];
+    char kind[LE_VOICE_CLIP_KIND_MAX + 24U];
+    char event[48];
 };
+
+/*
+ * The event a trainer files the clip under (Tater's X-Event-Type): a near miss
+ * is a close miss, a "not the wake word" label a false trigger, and an
+ * accepted or confirmed wake a wake.
+ */
+static const char *upload_event(const char *kind)
+{
+    if (!strcmp(kind, LE_VOICE_CLIP_KIND_NEAR))
+        return "close_miss";
+    if (!strcmp(kind, LE_VOICE_CLIP_KIND_NEGATIVE))
+        return "false_trigger";
+    return "wake";
+}
+
+/*
+ * A bare server address (no path, or "/") is a microWakeWord trainer such as
+ * Tater's, which takes device clips at /api/upload_captured_audio_raw.
+ */
+#define UPLOAD_TRAINER_PATH "/api/upload_captured_audio_raw"
+static int upload_target(const char *url, char *out, size_t size)
+{
+    const char *host = strstr(url, "://");
+    const char *path = host ? strchr(host + 3, '/') : NULL;
+    int length;
+
+    if (!host)
+        return -1;
+    if (!path)
+        length = snprintf(out, size, "%s%s", url, UPLOAD_TRAINER_PATH);
+    else if (!strcmp(path, "/"))
+        length = snprintf(out, size, "%.*s%s", (int)(path - url), url, UPLOAD_TRAINER_PATH);
+    else
+        length = snprintf(out, size, "%s", url);
+    return length < 0 || (size_t)length >= size ? -1 : 0;
+}
 
 static const char *upload_ca(void)
 {
@@ -742,17 +870,39 @@ static void upload_device_name(const struct le_voice_clip_upload *upload, char *
         snprintf(out, size, "echo");
 }
 
-/* Runs in the detached grandchild: one curl per clip, then the status file. */
-static void upload_run(const char *directory, const struct upload_job *jobs, unsigned count,
-                       char *const *base_argv, int clip_slot, int id_slot, int kind_slot,
-                       int delete_after, long long previous_success)
+/* curl exit codes that mean the server is not there at all. */
+static int upload_unreachable(int code)
 {
-    char *argv[32];
-    char text[160];
-    unsigned i, sent = 0, failed = 0;
-    int last_error = 0, length;
-    long long last_success = previous_success;
+    return code == 6 || code == 7 || code == 28;
+}
 
+/*
+ * Runs in the detached grandchild, one batch at a time: one curl per clip,
+ * then the queue and the status file. Once the server is unreachable the rest
+ * of the batch waits in the queue instead of each timing out.
+ */
+static void upload_run(const char *directory, struct upload_job *jobs, unsigned count,
+                       char *const *base_argv, const int *slots, int delete_after,
+                       long long previous_success)
+{
+    char *argv[48];
+    char text[160], lock_path[CLIP_DIRECTORY_MAX + 24];
+    unsigned i, sent = 0, failed = 0, queued = 0;
+    int last_error = 0, length, lock_fd = -1, away = 0;
+    long long last_success = previous_success;
+    upload_id *queue;
+
+    if (path_join(lock_path, sizeof(lock_path), directory, UPLOAD_LOCK_NAME) == 0)
+        lock_fd = open(lock_path, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (lock_fd >= 0) {
+        struct flock lock;
+
+        memset(&lock, 0, sizeof(lock));
+        lock.l_type = F_WRLCK;
+        lock.l_whence = SEEK_SET;
+        while (fcntl(lock_fd, F_SETLKW, &lock) != 0 && errno == EINTR)
+            ;
+    }
     for (i = 0; base_argv[i]; ++i)
         argv[i] = base_argv[i];
     argv[i] = NULL;
@@ -760,11 +910,20 @@ static void upload_run(const char *directory, const struct upload_job *jobs, uns
         pid_t pid;
         int status = 0;
 
-        if (access(jobs[i].path, R_OK) != 0)
-            continue; /* evicted or deleted since it was queued */
-        argv[clip_slot] = (char *)jobs[i].form_clip;
-        argv[id_slot] = (char *)jobs[i].form_id;
-        argv[kind_slot] = (char *)jobs[i].form_kind;
+        if (access(jobs[i].path, R_OK) != 0) {
+            jobs[i].result = 3; /* evicted, deleted or relabelled since it was queued */
+            continue;
+        }
+        if (away) {
+            jobs[i].result = 2;
+            ++failed;
+            continue;
+        }
+        argv[slots[0]] = (char *)jobs[i].body;
+        argv[slots[1]] = (char *)jobs[i].name;
+        argv[slots[2]] = (char *)jobs[i].clip;
+        argv[slots[3]] = (char *)jobs[i].kind;
+        argv[slots[4]] = (char *)jobs[i].event;
         pid = fork();
         if (pid == 0) {
             int null_fd = open("/dev/null", O_RDWR);
@@ -777,25 +936,58 @@ static void upload_run(const char *directory, const struct upload_job *jobs, uns
             _exit(127);
         }
         if (pid < 0 || waitpid(pid, &status, 0) < 0) {
+            jobs[i].result = 2;
             ++failed;
             last_error = 127;
             continue;
         }
         if (WIFEXITED(status) && WEXITSTATUS(status) == 0) {
+            jobs[i].result = 1;
             ++sent;
             last_success = (long long)time(NULL);
             if (delete_after)
                 (void)unlink(jobs[i].path);
         } else {
+            jobs[i].result = 2;
             ++failed;
             last_error = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+            away = upload_unreachable(last_error);
         }
+    }
+    /* The queue may have grown since this batch was built: merge into it. */
+    queue = calloc(LE_VOICE_CLIP_LIST_MAX, sizeof(*queue));
+    if (queue) {
+        upload_id *kept = calloc(LE_VOICE_CLIP_LIST_MAX, sizeof(*kept));
+        unsigned loaded = 0;
+
+        pending_load(directory, queue, &loaded);
+        if (kept) {
+            for (i = 0; i < count; ++i)
+                if (jobs[i].result == 2)
+                    pending_add(kept, &queued, jobs[i].id);
+            for (i = 0; i < loaded; ++i) {
+                char path[CLIP_DIRECTORY_MAX + LE_VOICE_CLIP_ID_MAX + 8U];
+                unsigned j;
+                int done = 0;
+
+                for (j = 0; j < count; ++j)
+                    if (!strcmp(jobs[j].id, queue[i]) && jobs[j].result != 0)
+                        done = 1;
+                if (!done && le_voice_clip_path(directory, queue[i], path, sizeof(path)) == 0)
+                    pending_add(kept, &queued, queue[i]);
+            }
+            pending_save(directory, kept, queued);
+            free(kept);
+        }
+        free(queue);
     }
     length = snprintf(text, sizeof(text),
                       "last_success=%lld\nlast_attempt=%lld\nlast_error=%d\nsent=%u\nfailed=%u\n",
                       last_success, (long long)time(NULL), failed ? last_error : 0, sent, failed);
     if (length > 0 && (size_t)length < sizeof(text))
         (void)write_small_file(directory, UPLOAD_STATUS_NAME, text, (size_t)length);
+    if (lock_fd >= 0)
+        close(lock_fd);
 }
 
 int le_voice_clip_upload_send(const char *directory, const char *const *ids, unsigned count)
@@ -804,57 +996,82 @@ int le_voice_clip_upload_send(const char *directory, const char *const *ids, uns
     struct le_voice_clip_upload_status previous;
     struct upload_job *jobs;
     char curl[256], device[LE_VOICE_CLIP_DEVICE_MAX], device_header[LE_VOICE_CLIP_DEVICE_MAX + 24];
-    char device_field[LE_VOICE_CLIP_DEVICE_MAX + 8], token_path[CLIP_DIRECTORY_MAX + 24];
-    char ca[256];
-    char *argv[32];
+    char source_header[LE_VOICE_CLIP_DEVICE_MAX + 24], token_path[CLIP_DIRECTORY_MAX + 24];
+    char ca[256], target[LE_VOICE_CLIP_UPLOAD_URL_MAX + sizeof(UPLOAD_TRAINER_PATH)];
+    char *argv[48];
     const char *env;
-    unsigned i, queued = 0;
-    int n = 0, clip_slot, id_slot, kind_slot;
+    unsigned i, queued = 0, wanted = 0;
+    int n = 0, slots[5];
+    upload_id *all;
     pid_t child;
 
-    if (!ids || le_voice_clip_upload_load(directory, &upload) != 0)
+    if ((!ids && count) || le_voice_clip_upload_load(directory, &upload) != 0)
         return -1;
-    if (!upload.url[0] || count == 0)
+    if (!upload.url[0])
         return 0;
-    if (count > LE_VOICE_CLIP_LIST_MAX)
-        count = LE_VOICE_CLIP_LIST_MAX;
+    if (upload_target(upload.url, target, sizeof(target)) != 0)
+        return -1;
+    /* These clips first, then whatever is still queued from before. */
+    all = calloc(LE_VOICE_CLIP_LIST_MAX, sizeof(*all));
+    if (!all)
+        return -1;
+    for (i = 0; i < count; ++i)
+        if (ids[i])
+            pending_add(all, &wanted, ids[i]);
+    pending_load(directory, all, &wanted);
+    if (!wanted) {
+        free(all);
+        return 0;
+    }
+    count = wanted;
     env = getenv("LIBREECHO_VOICE_CLIP_CURL");
     snprintf(curl, sizeof(curl), "%s", env && env[0] ? env : UPLOAD_CURL_DEFAULT);
     snprintf(ca, sizeof(ca), "%s", upload_ca());
-    if (access(curl, X_OK) != 0)
+    if (access(curl, X_OK) != 0 || !(jobs = calloc(count, sizeof(*jobs)))) {
+        free(all);
         return -1;
-    jobs = calloc(count, sizeof(*jobs));
-    if (!jobs)
-        return -1;
+    }
     for (i = 0; i < count; ++i) {
         char kind[LE_VOICE_CLIP_KIND_MAX];
         long long created;
         unsigned long sequence;
         struct upload_job *job = &jobs[queued];
 
-        if (!ids[i] || !parse_id(ids[i], kind, &created, &sequence) ||
-            le_voice_clip_path(directory, ids[i], job->path, sizeof(job->path)) != 0)
+        const char *id = all[i];
+
+        if (!parse_id(id, kind, &created, &sequence) ||
+            le_voice_clip_path(directory, id, job->path, sizeof(job->path)) != 0)
             continue;
-        if (snprintf(job->form_clip, sizeof(job->form_clip), "clip=@%s;type=audio/wav;filename=%s.wav",
-                     job->path, ids[i]) >= (int)sizeof(job->form_clip) ||
-            snprintf(job->form_id, sizeof(job->form_id), "id=%s", ids[i]) >= (int)sizeof(job->form_id) ||
-            snprintf(job->form_kind, sizeof(job->form_kind), "kind=%s", kind) >= (int)sizeof(job->form_kind))
+        snprintf(job->id, sizeof(job->id), "%s", id);
+        if (snprintf(job->body, sizeof(job->body), "@%s", job->path) >= (int)sizeof(job->body) ||
+            snprintf(job->name, sizeof(job->name), "X-Original-Name: %s.wav", id) >= (int)sizeof(job->name) ||
+            snprintf(job->clip, sizeof(job->clip), "X-LibreEcho-Clip: %s", id) >= (int)sizeof(job->clip) ||
+            snprintf(job->kind, sizeof(job->kind), "X-LibreEcho-Kind: %s", kind) >= (int)sizeof(job->kind) ||
+            snprintf(job->event, sizeof(job->event), "X-Event-Type: %s", upload_event(kind)) >= (int)sizeof(job->event))
             continue;
         ++queued;
     }
+    free(all);
     if (!queued) {
+        /* Everything queued is gone (deleted, relabelled, evicted). */
+        pending_save(directory, NULL, 0);
         free(jobs);
         return 0;
     }
     upload_device_name(&upload, device, sizeof(device));
     snprintf(device_header, sizeof(device_header), "X-LibreEcho-Device: %s", device);
-    snprintf(device_field, sizeof(device_field), "device=%s", device);
+    snprintf(source_header, sizeof(source_header), "X-Source-Device: %s", device);
     (void)le_voice_clip_upload_status_load(directory, &previous);
 
+    /* A raw WAV body with the clip's details in headers: the device's curl is
+     * built without MIME support, so -F (multipart) fails with exit 27. The
+     * header names match Tater's trainer (/api/upload_captured_audio_raw). */
     argv[n++] = curl;
     argv[n++] = "--silent";
     argv[n++] = "--show-error";
     argv[n++] = "--fail";
+    argv[n++] = "--connect-timeout";
+    argv[n++] = "10";
     argv[n++] = "--max-time";
     argv[n++] = "30";
     argv[n++] = "--proto";
@@ -866,24 +1083,30 @@ int le_voice_clip_upload_send(const char *directory, const char *const *ids, uns
         argv[n++] = token_path;
     }
     argv[n++] = "-H";
+    argv[n++] = "Content-Type: audio/wav";
+    argv[n++] = "-H";
+    argv[n++] = "X-Audio-Format: wav";
+    argv[n++] = "-H";
     argv[n++] = device_header;
-    argv[n++] = "-F";
-    clip_slot = n;
-    argv[n++] = NULL;
-    argv[n++] = "-F";
-    id_slot = n;
-    argv[n++] = NULL;
-    argv[n++] = "-F";
-    kind_slot = n;
-    argv[n++] = NULL;
-    argv[n++] = "-F";
-    argv[n++] = device_field;
-    argv[n++] = upload.url;
+    argv[n++] = "-H";
+    argv[n++] = source_header;
+    argv[n++] = "-H";
+    slots[1] = n;
+    argv[n++] = jobs[0].name;
+    argv[n++] = "-H";
+    slots[2] = n;
+    argv[n++] = jobs[0].clip;
+    argv[n++] = "-H";
+    slots[3] = n;
+    argv[n++] = jobs[0].kind;
+    argv[n++] = "-H";
+    slots[4] = n;
+    argv[n++] = jobs[0].event;
+    argv[n++] = "--data-binary";
+    slots[0] = n;
+    argv[n++] = jobs[0].body;
+    argv[n++] = target;
     argv[n] = NULL;
-    /* Placeholders keep the array terminated past the per-clip slots. */
-    argv[clip_slot] = jobs[0].form_clip;
-    argv[id_slot] = jobs[0].form_id;
-    argv[kind_slot] = jobs[0].form_kind;
 
     /* Double fork: the uploader is reparented to init, so neither waked nor
      * the web daemon has a child to reap or a network wait to sit through. */
@@ -905,8 +1128,8 @@ int le_voice_clip_upload_send(const char *directory, const char *const *ids, uns
             for (fd = 3; fd < 1024; ++fd)
                 (void)close(fd);
             (void)setsid();
-            upload_run(directory, jobs, queued, argv, clip_slot, id_slot, kind_slot,
-                       upload.delete_after, previous.last_success);
+            upload_run(directory, jobs, queued, argv, slots, upload.delete_after,
+                       previous.last_success);
             _exit(0);
         }
         _exit(grandchild < 0 ? 1 : 0);

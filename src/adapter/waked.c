@@ -1221,6 +1221,10 @@ static int run_waked(const struct waked_config *config) {
 #endif
   );
 
+#ifdef LE_WAKE_ENGINE_MWW
+  uint64_t next_upload_retry_ms = 0;
+#endif
+
   while (running) {
     struct pollfd descriptors[5];
     int poll_result;
@@ -1251,6 +1255,19 @@ static int run_waked(const struct waked_config *config) {
       break;
     if (le_wake_led_expire(&ipc.led, monotonic_nanoseconds()) != LE_ADAPTER_OK)
       fprintf(stderr, "waked: warning: unable to stop wake LED indicator\n");
+#ifdef LE_WAKE_ENGINE_MWW
+    /* Clips a server did not take wait in a queue (a trainer on a laptop that
+     * left the house); retry it now and then, starting at boot. */
+    if (monotonic_milliseconds() >= next_upload_retry_ms) {
+      const char *clips = le_voice_clip_directory();
+
+      next_upload_retry_ms =
+          monotonic_milliseconds() + LE_VOICE_CLIP_UPLOAD_RETRY_MS;
+      if (le_voice_clip_upload_pending(clips) &&
+          le_voice_clip_upload_send(clips, NULL, 0) < 0)
+        fprintf(stderr, "waked: queued clip upload could not be started\n");
+    }
+#endif
     if (descriptors[1].revents & POLLIN)
       (void)le_voice_reference_drain(&reference);
     le_voice_aec_guard_status(&aec_guard, &reference,

@@ -2659,11 +2659,11 @@ static int voice_clip_upload_json(char *out, size_t size, const char *directory)
     return snprintf(out, size,
         "{\"enabled\":%s,\"url\":\"%s\",\"device\":\"%s\",\"delete_after\":%s,"
         "\"token_set\":%s,\"last_success\":%lld,\"last_attempt\":%lld,"
-        "\"last_error\":%d,\"sent\":%u,\"failed\":%u}",
+        "\"last_error\":%d,\"sent\":%u,\"failed\":%u,\"pending\":%u}",
         upload.url[0] ? "true" : "false", upload.url, upload.device,
         upload.delete_after ? "true" : "false", upload.token_set ? "true" : "false",
         status.last_success, status.last_attempt, status.last_error,
-        status.sent, status.failed);
+        status.sent, status.failed, status.pending);
 }
 
 static void voice_clips_list(struct api_response*r){

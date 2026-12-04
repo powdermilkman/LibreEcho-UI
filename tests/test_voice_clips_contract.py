@@ -79,7 +79,7 @@ checks = {
     and '"/api/v1/voice/clips/upload/send"' in api
     and "clip-upload-url" in ui
     and read("tools/wake_clips_receiver.py").count("compare_digest") == 1,
-    "privacy-ui cache revision moved with the change": 'privacy-ui.js?rev=45' in read("web/index.html"),
+    "privacy-ui cache revision moved with the change": 'privacy-ui.js?rev=46' in read("web/index.html"),
 }
 
 failed = [name for name, ok in checks.items() if not ok]
