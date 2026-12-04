@@ -463,8 +463,10 @@ int main(void) {
     finish(&scenario, &metrics);
   }
 
-  /* The stop word: heard only while armed, at its own manifest cutoff
-   * (owner sensitivity is for wakes), never as a wake or a clip. */
+  /* The stop word: heard only while armed, at its own cutoff (owner
+   * sensitivity is for wakes), never as a wake or a clip. Its manifest says
+   * 0.6, but the stop cutoff is held at the 0.8 floor because it always
+   * listens through the Echo's own playback. */
   {
     unsigned int i, changes;
 
@@ -481,11 +483,18 @@ int main(void) {
 
     changes = fake_stop_changes;
     assert(le_wake_worker_set_stop_active(&scenario.worker, 1) == 0);
-    /* Under its cutoff of 0.6, even at sensitivity 100. */
+    /* Under its cutoff of 0.8, even at wake sensitivity 100. */
     feed_stop = 0.55f;
     feed(&scenario, 0.0f, 0.9f);
     assert(fake_stop_active);
     assert(fake_stop_changes == changes + 1);
+    assert(scenario.capture.count == 0);
+    /* The dev Echo misfire: 0.61 on its own reply over music, over the
+     * manifest's cutoff but under the floor, is not a stop. */
+    feed_stop = 0.61f;
+    feed(&scenario, 0.0f, 0.9f);
+    feed_stop = 0.75f;
+    feed(&scenario, 0.0f, 0.9f);
     assert(scenario.capture.count == 0);
     /* Unvoiced: the vad model vetoes it as it does a wake. */
     feed_stop = 0.9f;
@@ -495,7 +504,7 @@ int main(void) {
     assert(scenario.capture.count == 1);
     assert(scenario.capture.events[0].stop == 1);
     assert(!strcmp(scenario.capture.events[0].model_name, "stop"));
-    assert(close_to(scenario.capture.events[0].cutoff, 0.6f));
+    assert(close_to(scenario.capture.events[0].cutoff, 0.8f));
     /* No wake clip and no near miss for a stop. */
     assert(scenario.capture.accepted == 0 && scenario.capture.near == 0);
     /* One utterance is one stop: it re-arms after a second below cutoff. */
@@ -536,17 +545,17 @@ int main(void) {
   }
 
   /* The stop word's own sensitivity moves its cutoff like a wake word's:
-   * 100 lowers 0.6 by 0.2, so 0.55 now stops. */
+   * 100 lowers the 0.8 floor by 0.2, so 0.65 now stops. */
   {
     begin(&scenario, model_wake, 50);
     assert(le_wake_worker_set_stop_sensitivity(&scenario.worker, 101) < 0);
     assert(le_wake_worker_set_stop_sensitivity(&scenario.worker, 100) == 0);
     assert(le_wake_worker_set_stop_active(&scenario.worker, 1) == 0);
     prime(&scenario, 0.10f);
-    feed_stop = 0.55f;
+    feed_stop = 0.65f;
     feed(&scenario, 0.0f, 0.9f);
     assert(scenario.capture.count == 1 && scenario.capture.events[0].stop);
-    assert(close_to(scenario.capture.events[0].cutoff, 0.4f));
+    assert(close_to(scenario.capture.events[0].cutoff, 0.6f));
     finish(&scenario, &metrics);
     assert(le_wake_worker_set_stop_sensitivity(NULL, 50) < 0);
   }
