@@ -44,6 +44,21 @@ def post(url, fields, token=TOKEN):
         return error.code
 
 
+def post_raw(url, clip_id, device, data, token=TOKEN):
+    """How Echos send a clip: a raw WAV body, details in headers."""
+    request = urllib.request.Request(url, data=data, method="POST")
+    request.add_header("Content-Type", "audio/wav")
+    request.add_header("X-LibreEcho-Clip", clip_id)
+    request.add_header("X-LibreEcho-Device", device)
+    if token:
+        request.add_header("Authorization", f"Bearer {token}")
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return response.status
+    except urllib.error.HTTPError as error:
+        return error.code
+
+
 def main():
     with tempfile.TemporaryDirectory() as out:
         with socket.socket() as probe:
@@ -80,6 +95,14 @@ def main():
             assert post(url, dict(base, id="near-1700000000-0002", device="bedroom")) == 200
             assert pathlib.Path(out, "unlabelled", "near", "bedroom-near-1700000000-0002.wav").exists()
             assert positive.exists(), "another device's clip leaves this one alone"
+            assert post_raw(url, "near-1700000000-0003", "den", clip, token=None) == 401, "raw needs the token"
+            assert post_raw(url, "../x-1700000000-0003", "den", clip) == 400, "raw bad id refused"
+            assert post_raw(url, "near-1700000000-0003", "den", b"not a wav") == 400, "raw non-WAV refused"
+            assert post_raw(url, "near-1700000000-0003", "den", clip) == 200, "raw clip accepted"
+            raw = pathlib.Path(out, "unlabelled", "near", "den-near-1700000000-0003.wav")
+            assert raw.read_bytes() == clip, "raw clip filed under unlabelled/near"
+            assert post_raw(url, "pos-1700000000-0003", "den", clip) == 200, "raw relabel"
+            assert pathlib.Path(out, "positive", "den-pos-1700000000-0003.wav").exists() and not raw.exists()
         finally:
             server.terminate()
             server.wait(timeout=10)

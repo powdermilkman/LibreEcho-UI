@@ -123,9 +123,12 @@ int le_voice_clip_clear(const char *directory);
 /*
  * Upload to an owner-chosen server. Off until the owner saves a URL. Each new
  * clip, each relabelled clip and an explicit "send all" are POSTed one at a
- * time as multipart/form-data (field "clip" = the WAV, plus "id", "kind" and
- * "device") by the device's curl, in a detached process, so the caller never
- * waits on the network. The token is kept in a separate mode 0600 file in curl
+ * time as a raw audio/wav body, with X-LibreEcho-Clip (the id),
+ * X-LibreEcho-Kind, X-LibreEcho-Device, and the X-Original-Name,
+ * X-Source-Device, X-Event-Type and X-Audio-Format headers a microWakeWord
+ * trainer such as Tater's reads. A URL with no path is a trainer: the clip
+ * goes to /api/upload_captured_audio_raw on it. curl runs in a detached
+ * process, so the caller never waits on the network. The token is kept in a separate mode 0600 file in curl
  * config syntax and passed with --config, so it never appears in argv and is
  * never reported back by the API. Results land in an "upload-status" file.
  *
@@ -149,6 +152,7 @@ struct le_voice_clip_upload_status {
     int last_error;         /* curl exit code of the last failure in that batch, 0 = none */
     unsigned sent;          /* clips accepted in the last batch */
     unsigned failed;        /* clips refused or unreachable in the last batch */
+    unsigned pending;       /* clips queued until the server takes them */
 };
 
 /* http:// or https:// with a host, printable ASCII without spaces or quotes. */
@@ -167,10 +171,17 @@ int le_voice_clip_upload_token_save(const char *directory, const char *token);
 int le_voice_clip_upload_status_load(const char *directory,
                                      struct le_voice_clip_upload_status *status);
 
-/* Send the named clips in a detached process. Returns 1 when started, 0 when
- * uploads are off or there is nothing to send, -1 on error. */
+/* Send the named clips, and every clip still queued, in a detached process.
+ * A clip the server does not take (unreachable or refused) stays queued and is
+ * sent with the next batch; switching uploads off forgets the queue. Returns 1
+ * when started, 0 when uploads are off or there is nothing to send, -1 on
+ * error. count 0 (ids may be NULL) retries only the queue. */
 int le_voice_clip_upload_send(const char *directory, const char *const *ids,
                               unsigned count);
+/* How many clips are queued for the server. */
+unsigned le_voice_clip_upload_pending(const char *directory);
+/* How often waked retries a non-empty queue. */
+#define LE_VOICE_CLIP_UPLOAD_RETRY_MS 300000U
 
 /* Serialize a 44-byte RIFF/WAVE header for `count` mono S16 samples. */
 void le_voice_clip_wav_header(unsigned char header[44], size_t count);

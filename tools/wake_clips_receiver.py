@@ -13,6 +13,10 @@ tools/wake_clips_export.py files them:
   <out>/unlabelled/near/    near misses nobody has labelled yet
   <out>/unlabelled/wake/    accepted wakes nobody has labelled yet
 
+Echos send each clip as a raw audio/wav body with its id in X-LibreEcho-Clip
+and the Echo's name in X-LibreEcho-Device (multipart/form-data with clip, id
+and device fields from older builds is accepted too).
+
 Each file is named <device>-<clip id>.wav. When a clip is relabelled on an
 Echo, it is uploaded again under its new id and the older copy is removed, so
 every clip lives in exactly one folder.
@@ -115,17 +119,23 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.reply(413, "clip too large")
             return
         content_type = self.headers.get("Content-Type", "")
-        if not content_type.startswith("multipart/form-data"):
-            self.reply(415, "expected multipart/form-data")
+        body = self.rfile.read(length)
+        if content_type.startswith("multipart/form-data"):
+            fields = parse_form(content_type, body)
+            if not fields or "clip" not in fields or "id" not in fields:
+                self.reply(400, "expected clip and id fields")
+                return
+            clip_id = fields["id"][1].decode("ascii", "replace").strip()
+            device = (fields.get("device", (None, b""))[1].decode("ascii", "replace").strip()
+                      or self.headers.get("X-LibreEcho-Device", "echo"))
+            data = fields["clip"][1]
+        elif content_type.split(";")[0].strip() in ("audio/wav", "audio/x-wav", "application/octet-stream"):
+            clip_id = self.headers.get("X-LibreEcho-Clip", "").strip()
+            device = self.headers.get("X-LibreEcho-Device", "").strip() or "echo"
+            data = body
+        else:
+            self.reply(415, "expected audio/wav or multipart/form-data")
             return
-        fields = parse_form(content_type, self.rfile.read(length))
-        if not fields or "clip" not in fields or "id" not in fields:
-            self.reply(400, "expected clip and id fields")
-            return
-        clip_id = fields["id"][1].decode("ascii", "replace").strip()
-        device = (fields.get("device", (None, b""))[1].decode("ascii", "replace").strip()
-                  or self.headers.get("X-LibreEcho-Device", "echo"))
-        data = fields["clip"][1]
         match = CLIP_ID.match(clip_id)
         if not match or match.group("kind") not in FOLDERS or not DEVICE.match(device):
             self.reply(400, "bad clip id or device name")

@@ -659,7 +659,7 @@ curl -fsS -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: a
 curl -fsS -X POST "$URL/api/v1/voice/clips/upload/send" -H "$CSRF" | jq -e '.data.queued == 1' >/dev/null
 # Nothing listens on port 9: the attempt is recorded as a failure, the clip stays.
 i=0
-until curl -fsS "$URL/api/v1/voice/clips/upload" | jq -e '.data.failed == 1 and .data.last_error != 0 and .data.last_attempt > 0' >/dev/null; do
+until curl -fsS "$URL/api/v1/voice/clips/upload" | jq -e '.data.failed == 1 and .data.last_error != 0 and .data.last_attempt > 0 and .data.pending == 1' >/dev/null; do
     i=$((i+1)); [ "$i" -lt 100 ] || { echo "clip upload failure was not recorded" >&2; exit 1; }; sleep 0.1
 done
 curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.count == 1' >/dev/null
@@ -675,7 +675,7 @@ curl -fsS -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: a
 curl -fsS -X POST "$URL/api/v1/voice/clips/upload/send" -H "$CSRF" | jq -e '.data.queued == 1' >/dev/null
 i=0
 until [ -f "$receiver_dir/out/positive/suite-echo-pos-1700000001-0002.wav" ]; do i=$((i+1)); [ "$i" -lt 100 ] || { echo "clip did not reach the receiver" >&2; kill "$receiver_pid"; exit 1; }; sleep 0.1; done
-curl -fsS "$URL/api/v1/voice/clips/upload" | jq -e '.data.sent == 1 and .data.failed == 0 and .data.last_error == 0 and .data.last_success > 0' >/dev/null
+curl -fsS "$URL/api/v1/voice/clips/upload" | jq -e '.data.sent == 1 and .data.failed == 0 and .data.last_error == 0 and .data.last_success > 0 and .data.pending == 0' >/dev/null
 curl -fsS -X POST "$URL/api/v1/voice/clips/pos-1700000001-0002/label" -H "$CSRF" -H 'Content-Type: application/json' --data '{"label":"negative"}' >/dev/null
 i=0
 until [ -f "$receiver_dir/out/negative/suite-echo-neg-1700000001-0002.wav" ] && [ ! -e "$receiver_dir/out/positive/suite-echo-pos-1700000001-0002.wav" ]; do i=$((i+1)); [ "$i" -lt 100 ] || { echo "relabel did not move the receiver's copy" >&2; kill "$receiver_pid"; exit 1; }; sleep 0.1; done

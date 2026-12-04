@@ -344,6 +344,15 @@ static int wait_status(const char *directory, struct le_voice_clip_upload_status
     return -1;
 }
 
+/* Forget the last batch, so wait_status sees only the next one. */
+static void reset_status(const char *directory)
+{
+    char path[320];
+
+    snprintf(path, sizeof(path), "%s/upload-status", directory);
+    (void)unlink(path);
+}
+
 static void fake_curl(const char *script, const char *log, int code)
 {
     FILE *file = fopen(script, "w");
@@ -410,15 +419,18 @@ static void test_upload(const char *directory)
           status.last_error == 0 && status.last_success > 0, "upload status records success");
     CHECK(read_text(log, text, sizeof(text)) == 0, "curl ran");
     {
-        char want_id[64], want_file[96];
+        char want_id[80], want_name[96], want_body[400];
 
-        snprintf(want_id, sizeof(want_id), "id=%s\n", id);
-        snprintf(want_file, sizeof(want_file), ";type=audio/wav;filename=%s.wav", id);
-    CHECK(strstr(text, want_id) && strstr(text, "kind=wake\n") &&
-          strstr(text, "device=kitchen\n") && strstr(text, "X-LibreEcho-Device: kitchen\n") &&
-          strstr(text, "--config\n") && strstr(text, "http://127.0.0.1:9/clips\n") &&
-          strstr(text, want_file),
-          "curl gets the clip, its id, kind and device");
+        snprintf(want_id, sizeof(want_id), "X-LibreEcho-Clip: %s\n", id);
+        snprintf(want_name, sizeof(want_name), "X-Original-Name: %s.wav\n", id);
+        CHECK(le_voice_clip_path(directory, id, path, sizeof(path)) == 0, "clip path");
+        snprintf(want_body, sizeof(want_body), "--data-binary\n@%s\n", path);
+    CHECK(strstr(text, want_id) && strstr(text, want_name) && strstr(text, want_body) &&
+          strstr(text, "X-LibreEcho-Kind: wake\n") && strstr(text, "X-Event-Type: wake\n") &&
+          strstr(text, "Content-Type: audio/wav\n") && strstr(text, "X-Source-Device: kitchen\n") &&
+          strstr(text, "X-LibreEcho-Device: kitchen\n") && strstr(text, "--config\n") &&
+          strstr(text, "http://127.0.0.1:9/clips\n") && !strstr(text, "-F\n"),
+          "curl sends the raw clip with its id, kind and device in headers");
     }
     CHECK(!strstr(text, "s3cret-token"), "the token never appears in argv");
     CHECK(le_voice_clip_path(directory, id, path, sizeof(path)) == 0, "clip kept without delete_after");
@@ -440,6 +452,55 @@ static void test_upload(const char *directory)
     }
     CHECK(status.failed == 1 && status.sent == 0 && status.last_error == 22 &&
           status.last_success > 0, "a refusal is recorded and keeps the last success");
+    CHECK(status.pending == 1 && le_voice_clip_upload_pending(directory) == 1,
+          "a refused clip stays queued");
+
+    /* An unreachable server stops the batch: the rest wait in the queue. */
+    {
+        char second[LE_VOICE_CLIP_ID_MAX], third[LE_VOICE_CLIP_ID_MAX];
+        const char *batch[2];
+        unsigned runs = 0;
+        char *cursor;
+
+        CHECK(le_voice_clip_write_id(directory, LE_VOICE_CLIP_KIND_NEAR, samples, 160, 1700001001LL,
+                                     second, sizeof(second)) == 1, "second clip");
+        CHECK(le_voice_clip_write_id(directory, LE_VOICE_CLIP_KIND_NEAR, samples, 160, 1700001002LL,
+                                     third, sizeof(third)) == 1, "third clip");
+        batch[0] = second;
+        batch[1] = third;
+        (void)unlink(log);
+        fake_curl(script, log, 7);
+        reset_status(directory);
+        CHECK(le_voice_clip_upload_send(directory, batch, 2) == 1, "send while the server is away");
+        CHECK(wait_status(directory, &status, 3) == 0 && status.failed == 3 && status.last_error == 7 &&
+              status.pending == 3, "every clip waits while the server is away");
+        CHECK(read_text(log, text, sizeof(text)) == 0, "curl ran once");
+        for (cursor = text; (cursor = strstr(cursor, "--data-binary\n")) != NULL; ++cursor)
+            ++runs;
+        CHECK(runs == 1, "an unreachable server is tried once per batch");
+        CHECK(strstr(text, "X-Event-Type: close_miss\n") != NULL, "a near miss is a close miss");
+
+        /* The server is back: a retry with no new clips empties the queue. */
+        (void)unlink(log);
+        fake_curl(script, log, 0);
+        reset_status(directory);
+        CHECK(le_voice_clip_upload_send(directory, NULL, 0) == 1, "retry the queue");
+        CHECK(wait_status(directory, &status, 3) == 0 && status.sent == 3 && status.failed == 0 &&
+              status.pending == 0, "the queue drains when the server is back");
+        CHECK(le_voice_clip_upload_send(directory, NULL, 0) == 0, "nothing left to retry");
+
+        /* A queued clip that is deleted leaves the queue. */
+        fake_curl(script, log, 7);
+        reset_status(directory);
+        batch[0] = third;
+        CHECK(le_voice_clip_upload_send(directory, batch, 1) == 1, "queue the third clip");
+        CHECK(wait_status(directory, &status, 1) == 0 && status.pending == 1, "third clip queued");
+        CHECK(le_voice_clip_delete(directory, third) == 1 && le_voice_clip_delete(directory, second) == 1,
+              "delete the extra clips");
+        CHECK(le_voice_clip_upload_pending(directory) == 0, "a deleted clip is not counted");
+        CHECK(le_voice_clip_upload_send(directory, NULL, 0) == 0, "nothing to retry after the delete");
+        CHECK(le_voice_clip_upload_pending(directory) == 0, "a deleted clip leaves the queue");
+    }
 
     (void)unlink(log);
     fake_curl(script, log, 0);
@@ -456,6 +517,33 @@ static void test_upload(const char *directory)
         }
     }
     CHECK(le_voice_clip_path(directory, id, path, sizeof(path)) != 0, "sent clip deleted");
+
+    /* A bare address is a trainer: the clip goes to its raw upload path. */
+    (void)unlink(log);
+    fake_curl(script, log, 22);
+    snprintf(upload.url, sizeof(upload.url), "http://192.168.1.20:8789");
+    upload.delete_after = 0;
+    CHECK(le_voice_clip_upload_save(directory, &upload) == 0, "trainer address");
+    CHECK(le_voice_clip_write_id(directory, LE_VOICE_CLIP_KIND_NEGATIVE, samples, 160, 1700001003LL,
+                                 id, sizeof(id)) == 1, "a labelled clip");
+    ids[0] = id;
+    reset_status(directory);
+    CHECK(le_voice_clip_upload_send(directory, ids, 1) == 1, "send to the trainer");
+    CHECK(wait_status(directory, &status, 1) == 0 && status.pending == 1, "trainer refusal queued");
+    CHECK(read_text(log, text, sizeof(text)) == 0 &&
+          strstr(text, "http://192.168.1.20:8789/api/upload_captured_audio_raw\n") &&
+          strstr(text, "X-Event-Type: false_trigger\n"), "trainer path and a negative's event");
+    snprintf(upload.url, sizeof(upload.url), "http://192.168.1.20:8789/");
+    CHECK(le_voice_clip_upload_save(directory, &upload) == 0, "trainer address with a slash");
+    (void)unlink(log);
+    reset_status(directory);
+    CHECK(le_voice_clip_upload_send(directory, NULL, 0) == 1 && wait_status(directory, &status, 1) == 0 &&
+          read_text(log, text, sizeof(text)) == 0 &&
+          strstr(text, "http://192.168.1.20:8789/api/upload_captured_audio_raw\n"), "one slash only");
+    upload.url[0] = '\0';
+    CHECK(le_voice_clip_upload_save(directory, &upload) == 0 && le_voice_clip_upload_pending(directory) == 0,
+          "switching uploads off forgets the queue");
+    CHECK(le_voice_clip_delete(directory, id) == 1, "remove the labelled clip");
 
     CHECK(le_voice_clip_upload_token_save(directory, "") == 0, "forget token");
     CHECK(le_voice_clip_upload_load(directory, &upload) == 0 && !upload.token_set, "token gone");

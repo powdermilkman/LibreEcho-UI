@@ -3432,7 +3432,7 @@
    "get": {
     "tags": ["Privacy"],
     "summary": "Wake clip upload server settings and last result",
-    "description": "Reports enabled, url, device, delete_after, token_set (never the token), last_success, last_attempt, last_error (curl exit code), sent and failed. When enabled, new and relabelled clips are POSTed as multipart/form-data (clip, id, kind, device) with a Bearer token.",
+    "description": "Reports enabled, url, device, delete_after, token_set (never the token), last_success, last_attempt, last_error (curl exit code), sent, failed and pending (clips queued until the server takes them). When enabled, new and relabelled clips are POSTed as a raw audio/wav body with X-LibreEcho-Clip, X-LibreEcho-Kind, X-LibreEcho-Device, X-Source-Device, X-Original-Name, X-Event-Type and X-Audio-Format headers and a Bearer token. A url with no path is a microWakeWord trainer (Tater): clips go to /api/upload_captured_audio_raw on it. Clips the server does not take stay queued and are retried.",
     "responses": {
      "200": {"$ref": "#/components/responses/Success"},
      "405": {"$ref": "#/components/responses/Error"}
