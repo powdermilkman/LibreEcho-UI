@@ -210,7 +210,7 @@ class PinnedBluetoothProxy(PinnedFixture):
     states=[];client.subscribe_bluetooth_scanner_state(states.append);client.subscribe_bluetooth_le_raw_advertisements(lambda advs:None)
     await self.wait_for(lambda:[s.state for s in states][:2]==[BluetoothScannerState.STARTING,BluetoothScannerState.FAILED],'scanner state after subscribe')
     self.assertTrue(all(s.mode==BluetoothScannerMode.PASSIVE for s in states))
-    # An ACTIVE request is answered with the passive state, and the connection stays up.
+    # Without btd an ACTIVE request cannot be honoured: the answer stays FAILED/PASSIVE and the connection stays up.
     n=len(states);client.bluetooth_scanner_set_mode(BluetoothScannerMode.ACTIVE)
     await self.wait_for(lambda:len(states)>n,'scanner state after a mode request')
     self.assertEqual((states[-1].state,states[-1].mode),(BluetoothScannerState.FAILED,BluetoothScannerMode.PASSIVE))

@@ -292,7 +292,7 @@ static int test_proxy_runs_passive_mesh_scan(void)
                    feature, 20);
     queue_complete(pair[1], MGMT_OP_SET_MESH_RECEIVER, MGMT_STATUS_SUCCESS,
                    NULL, 0);
-    CHECK(start_proxy_passive(&context) == 0);
+    CHECK(start_proxy_passive(&context, 0) == 0);
     context.proxy_started = 1;
     CHECK(context.proxy_passive == 1 && context.le_host_temporary == 1);
     CHECK(context.scanning == 0);
@@ -346,6 +346,78 @@ static int test_proxy_runs_passive_mesh_scan(void)
     return 0;
 }
 
+/*
+ * Home Assistant can ask for an active scan (scan responses carry names and
+ * service data).  The receiver then runs with enable 0x02, switches back to
+ * passive on request, and stays passive on a kernel that rejects 0x02.
+ */
+static int test_proxy_active_scan(void)
+{
+    struct bt_context context;
+    int pair[2];
+    uint8_t feature[20] = { 0 }, buf[32];
+    size_t length;
+
+    fill_table(&context, 0);
+    context.device_count = 0;
+    context.supported_settings = MGMT_SETTING_POWERED | MGMT_SETTING_BREDR |
+                                 MGMT_SETTING_LE;
+    context.current_settings = MGMT_SETTING_POWERED | MGMT_SETTING_BREDR |
+                               MGMT_SETTING_LE;
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0);
+    context.mgmt_fd = pair[0];
+
+    queue_complete(pair[1], MGMT_OP_SET_EXP_FEATURE, MGMT_STATUS_SUCCESS,
+                   feature, 20);
+    queue_complete(pair[1], MGMT_OP_SET_MESH_RECEIVER, MGMT_STATUS_SUCCESS,
+                   NULL, 0);
+    CHECK(start_proxy_passive(&context, 1) == 0);
+    CHECK(context.proxy_passive == 1 && context.proxy_active == 1);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_EXP_FEATURE);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_MESH_RECEIVER && length == 6 && buf[0] == 2);
+
+    /* Back to passive (HA's auto mode ends an active window). */
+    queue_complete(pair[1], MGMT_OP_SET_MESH_RECEIVER, MGMT_STATUS_SUCCESS,
+                   NULL, 0);
+    proxy_set_active(&context, 0);
+    CHECK(context.proxy_active == 0);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_MESH_RECEIVER && buf[0] == 1);
+    proxy_set_active(&context, 0);  /* no change, nothing sent */
+
+    /* A kernel without active receiver support keeps the passive scan. */
+    queue_complete(pair[1], MGMT_OP_SET_MESH_RECEIVER,
+                   MGMT_STATUS_INVALID_PARAMS, NULL, 0);
+    proxy_set_active(&context, 1);
+    CHECK(context.proxy_active == 0 && context.proxy_passive == 1);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_MESH_RECEIVER && buf[0] == 2);
+
+    /* Starting active on such a kernel falls back to passive at once. */
+    context.proxy_passive = 0;
+    queue_complete(pair[1], MGMT_OP_SET_EXP_FEATURE, MGMT_STATUS_SUCCESS,
+                   feature, 20);
+    queue_complete(pair[1], MGMT_OP_SET_MESH_RECEIVER,
+                   MGMT_STATUS_INVALID_PARAMS, NULL, 0);
+    queue_complete(pair[1], MGMT_OP_SET_MESH_RECEIVER, MGMT_STATUS_SUCCESS,
+                   NULL, 0);
+    CHECK(start_proxy_passive(&context, 1) == 0);
+    CHECK(context.proxy_passive == 1 && context.proxy_active == 0);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_EXP_FEATURE);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_MESH_RECEIVER && buf[0] == 2);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_MESH_RECEIVER && buf[0] == 1);
+
+    close(pair[0]);
+    close(pair[1]);
+    context.mgmt_fd = -1;
+    return 0;
+}
+
 /* A kernel without the mesh receiver leaves the relay on discovery. */
 static int test_proxy_falls_back_without_mesh(void)
 {
@@ -367,7 +439,7 @@ static int test_proxy_falls_back_without_mesh(void)
                    MGMT_STATUS_NOT_SUPPORTED, NULL, 0);
     queue_complete(pair[1], MGMT_OP_START_DISCOVERY, MGMT_STATUS_SUCCESS,
                    &le, 1);
-    CHECK(start_proxy_passive(&context) == -1);
+    CHECK(start_proxy_passive(&context, 0) == -1);
     CHECK(context.proxy_passive == 0);
     CHECK(start_proxy_discovery(&context) == 0);
     CHECK(context.scanning == 1 && context.discovery_type == MGMT_DISCOVERY_LE);
@@ -489,6 +561,7 @@ int main(void)
         test_scan_without_le_falls_back_to_classic() ||
         test_proxy_runs_passive_mesh_scan() ||
         test_proxy_falls_back_without_mesh() ||
+        test_proxy_active_scan() ||
         test_power_on_again_after_power_off() ||
         test_bond_name_clip_preserves_utf8())
         return 1;

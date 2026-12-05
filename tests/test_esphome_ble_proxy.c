@@ -62,7 +62,7 @@ int main(void)
     /* First lease first, then the cursor-init poll with no "after". */
     kind = le_ble_proxy_due(&proxy, 0, args, sizeof(args));
     check(kind == LE_BLE_JOB_LEASE, "lease due immediately on subscribe");
-    check(strcmp(args, "{\"enabled\":true,\"ttl_ms\":5000}") == 0,
+    check(strcmp(args, "{\"enabled\":true,\"ttl_ms\":5000,\"active\":false}") == 0,
           "lease asks for a 5 s window");
     kind = le_ble_proxy_due(&proxy, 0, args, sizeof(args));
     check(kind == LE_BLE_JOB_POLL, "poll due on subscribe");
@@ -217,31 +217,59 @@ int main(void)
           "subscribe reports STARTING (mode PASSIVE by default)");
     check(le_ble_proxy_state_message(&proxy, out, sizeof(out)) == 0,
           "an unchanged state is sent once");
-    le_ble_proxy_lease_result(&proxy, 1);
+    le_ble_proxy_lease_result(&proxy, 1, 0);
     n = le_ble_proxy_state_message(&proxy, out, sizeof(out));
     check(n == 2 && out[1] == LE_BLE_SCANNER_RUNNING, "accepted lease reports RUNNING");
-    le_ble_proxy_lease_result(&proxy, 1);
+    le_ble_proxy_lease_result(&proxy, 1, 0);
     check(le_ble_proxy_state_message(&proxy, out, sizeof(out)) == 0,
           "lease renewals do not repeat RUNNING");
-    le_ble_proxy_lease_result(&proxy, 0);
+    le_ble_proxy_lease_result(&proxy, 0, 1);
     n = le_ble_proxy_state_message(&proxy, out, sizeof(out));
     check(n == 2 && out[1] == LE_BLE_SCANNER_FAILED,
-          "refused lease (Bluetooth off) reports FAILED");
-    le_ble_proxy_set_mode(&proxy, 1);
+          "refused lease (Bluetooth off) reports FAILED, never active");
+    le_ble_proxy_set_mode(&proxy, 1, 1);
     check(le_ble_proxy_state_message(&proxy, out, sizeof(out)) == 0,
           "a non-owner's mode request is ignored");
-    le_ble_proxy_set_mode(&proxy, 0);
+
+    /* Active mode: the request goes into the next lease at once. */
+    (void)le_ble_proxy_due(&proxy, 5000, args, sizeof(args));
+    le_ble_proxy_set_mode(&proxy, 0, 1);
     n = le_ble_proxy_state_message(&proxy, out, sizeof(out));
     check(n == 2 && out[1] == LE_BLE_SCANNER_FAILED,
-          "a mode request is answered with the current passive state");
+          "a mode request is answered with the current state");
+    kind = le_ble_proxy_due(&proxy, 5001, args, sizeof(args));
+    check(kind == LE_BLE_JOB_LEASE &&
+          strcmp(args, "{\"enabled\":true,\"ttl_ms\":5000,\"active\":true}") == 0,
+          "an ACTIVE request renews the lease at once with active:true");
+    le_ble_proxy_lease_result(&proxy, 1, 1);
+    n = le_ble_proxy_state_message(&proxy, out, sizeof(out));
+    check(n == 4 && out[1] == LE_BLE_SCANNER_RUNNING && out[2] == 0x10 && out[3] == 1,
+          "btd running an active scan reports RUNNING, mode ACTIVE");
+    le_ble_proxy_set_mode(&proxy, 0, 0);
+    check(le_ble_proxy_state_message(&proxy, out, sizeof(out)) == 4,
+          "returning to PASSIVE answers with the mode still running");
+    kind = le_ble_proxy_due(&proxy, 5002, args, sizeof(args));
+    check(kind == LE_BLE_JOB_LEASE && strstr(args, "\"active\":false") != NULL,
+          "a PASSIVE request renews the lease with active:false");
+    le_ble_proxy_lease_result(&proxy, 1, 0);
+    n = le_ble_proxy_state_message(&proxy, out, sizeof(out));
+    check(n == 2 && out[1] == LE_BLE_SCANNER_RUNNING, "back to RUNNING, mode PASSIVE");
+    /* A kernel without active support: btd keeps passive, HA is told so. */
+    le_ble_proxy_set_mode(&proxy, 0, 1);
+    (void)le_ble_proxy_state_message(&proxy, out, sizeof(out));
+    le_ble_proxy_lease_result(&proxy, 1, 0);
+    check(le_ble_proxy_state_message(&proxy, out, sizeof(out)) == 0,
+          "an active request btd could not honour stays PASSIVE");
     n = subscribe_body(LE_BLE_PROXY_SUB_RAW, body);
     check(le_ble_proxy_subscribe(&proxy, 0, body, n) == 0, "state: resubscribe");
     check(le_ble_proxy_state_message(&proxy, out, sizeof(out)) == 2,
           "a repeated subscribe is answered again");
+    n = subscribe_body(LE_BLE_PROXY_SUB_RAW, body);
+    check(le_ble_proxy_subscribe(&proxy, 1, body, n) == -1, "other client still refused");
     check(le_ble_proxy_state_message(&proxy, out, 1) == 0,
           "undersized state buffer sends nothing");
     le_ble_proxy_close(&proxy, 0);
-    le_ble_proxy_lease_result(&proxy, 1);
+    le_ble_proxy_lease_result(&proxy, 1, 0);
     check(le_ble_proxy_state_message(&proxy, out, sizeof(out)) == 0,
           "no state after the owner leaves");
 

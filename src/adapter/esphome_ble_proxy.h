@@ -27,7 +27,7 @@
 #define LE_BLE_PROXY_MSG_STATE     126  /* BluetoothScannerStateResponse */
 #define LE_BLE_PROXY_MSG_SET_MODE  127  /* BluetoothScannerSetModeRequest */
 
-/* BluetoothScannerState values.  The mode is always PASSIVE (0). */
+/* BluetoothScannerState values.  BluetoothScannerMode: 0 PASSIVE, 1 ACTIVE. */
 #define LE_BLE_SCANNER_STARTING 1
 #define LE_BLE_SCANNER_RUNNING  2
 #define LE_BLE_SCANNER_FAILED   3
@@ -50,6 +50,8 @@ struct le_ble_proxy {
     uint64_t poll_due_ms;
     int scanner_state;       /* LE_BLE_SCANNER_*, reported to the owner */
     int state_dirty;         /* the owner has not been told scanner_state */
+    int want_active;         /* the owner asked for an active scan */
+    int active;              /* btd reports the scan as active */
 };
 
 void le_ble_proxy_init(struct le_ble_proxy *proxy);
@@ -62,13 +64,15 @@ int le_ble_proxy_subscribe(struct le_ble_proxy *proxy, int client,
 void le_ble_proxy_close(struct le_ble_proxy *proxy, int client);
 
 /* Record the outcome of a "proxy_scan" lease request (ok nonzero when btd
- * accepted it).  A failure (Bluetooth off, pairing mode) reports FAILED to
- * Home Assistant until a later lease succeeds. */
-void le_ble_proxy_lease_result(struct le_ble_proxy *proxy, int ok);
+ * accepted it; active nonzero when btd reports an active scan).  A failure
+ * (Bluetooth off, pairing mode) reports FAILED to Home Assistant until a
+ * later lease succeeds. */
+void le_ble_proxy_lease_result(struct le_ble_proxy *proxy, int ok, int active);
 
-/* A BluetoothScannerSetModeRequest from client.  The Echo only scans
- * passively, so an ACTIVE request is answered with the PASSIVE state. */
-void le_ble_proxy_set_mode(struct le_ble_proxy *proxy, int client);
+/* A BluetoothScannerSetModeRequest from client (mode 1 = ACTIVE).  The next
+ * lease asks btd for that scan at once; the state answer carries the mode
+ * btd actually runs. */
+void le_ble_proxy_set_mode(struct le_ble_proxy *proxy, int client, int mode);
 
 /* When the owner has not yet been told the current scanner state, encode a
  * BluetoothScannerStateResponse body into out and return its length;
