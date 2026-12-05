@@ -306,6 +306,7 @@ struct bt_context {
     /* The relay runs on the kernel mesh receiver: a continuous passive scan
      * without duplicate filtering, reported as MESH_DEVICE_FOUND. */
     int proxy_passive;
+    int proxy_active;        /* the mesh receiver scan sends SCAN_REQ */
     /* LE host support enabled by btd for a scan; cleared when it ends. */
     int le_host_temporary;
 };
@@ -2004,11 +2005,13 @@ static const uint8_t mgmt_mesh_feature_uuid[16] = {
     0x8d, 0x4d, 0x03, 0x7a, 0xd7, 0x63, 0xe4, 0x2c,
 };
 
+/* enable: 0 off, 1 passive, 2 active (LibreEcho kernel extension; an older
+ * kernel rejects 2 with invalid parameters). */
 static int set_mesh_receiver(struct bt_context *context, int enable)
 {
     uint8_t cp[6];
 
-    cp[0] = enable ? 1 : 0;
+    cp[0] = (uint8_t)(enable < 0 ? 0 : enable > 2 ? 2 : enable);
     cp[1] = BT_PROXY_SCAN_WINDOW & 0xff;
     cp[2] = BT_PROXY_SCAN_WINDOW >> 8;
     cp[3] = BT_PROXY_SCAN_PERIOD & 0xff;
@@ -2036,7 +2039,7 @@ static int set_mesh_feature(struct bt_context *context, int enable)
  * reports every advertisement.  Returns -1 when the kernel lacks it; the
  * caller then falls back to discovery.
  */
-static int start_proxy_passive(struct bt_context *context)
+static int start_proxy_passive(struct bt_context *context, int active)
 {
     if (!context->enabled || !(context->supported_settings & MGMT_SETTING_LE))
         return -1;
@@ -2045,12 +2048,26 @@ static int start_proxy_passive(struct bt_context *context)
         return -1;
     if (set_mesh_feature(context, 1) != 0)
         return -1;
-    if (set_mesh_receiver(context, 1) != 0) {
+    context->proxy_active = 0;
+    if (active && set_mesh_receiver(context, 2) == 0) {
+        context->proxy_active = 1;
+    } else if (set_mesh_receiver(context, 1) != 0) {
         (void)set_mesh_feature(context, 0);
         return -1;
     }
     context->proxy_passive = 1;
     return 0;
+}
+
+/* Home Assistant asked for an active or passive relay scan.  Switches the
+ * running receiver; a kernel without active receiver support stays
+ * passive. */
+static void proxy_set_active(struct bt_context *context, int active)
+{
+    if (!context->proxy_passive || active == context->proxy_active)
+        return;
+    if (set_mesh_receiver(context, active ? 2 : 1) == 0)
+        context->proxy_active = active;
 }
 
 /* Stops whichever relay scan is running.  A UI discovery scan that took
@@ -2059,6 +2076,7 @@ static void stop_proxy_scan(struct bt_context *context)
 {
     if (context->proxy_passive) {
         context->proxy_passive = 0;
+        context->proxy_active = 0;
         (void)set_mesh_receiver(context, 0);
         (void)set_mesh_feature(context, 0);
     } else if (context->proxy_started && context->scanning) {
@@ -2423,7 +2441,8 @@ static int handle_request(struct bt_context *context, char *message,
     }
     if (!strcmp(command, "proxy_scan")) {
         const char *p = json_value(args, "enabled");
-        int ttl_ms = 0;
+        const char *a = json_value(args, "active");
+        int ttl_ms = 0, active = a && !strncmp(a, "true", 4);
 
         if (!p || (strncmp(p, "true", 4) && strncmp(p, "false", 5)))
             return le_adapter_respond_err(response, response_size, id,
@@ -2446,14 +2465,19 @@ static int handle_request(struct bt_context *context, char *message,
                                            "Bluetooth pairing mode is active");
         bt_adv_lease(&context->adv, bt_monotonic_ms(), (unsigned)ttl_ms);
         if (!context->proxy_passive && !context->scanning) {
-            if (start_proxy_passive(context) != 0 &&
+            if (start_proxy_passive(context, active) != 0 &&
                 start_proxy_discovery(context) != 0)
                 return le_adapter_respond_err(response, response_size, id,
                                                "Bluetooth proxy scan could not start");
             context->proxy_started = 1;
+        } else {
+            proxy_set_active(context, active);
         }
+        /* Discovery (the fallback, or a UI scan) is always active. */
         return le_adapter_respond_ok(response, response_size, id,
-                                     "{\"proxy_scan\":true}");
+                                     !context->proxy_passive || context->proxy_active ?
+                                     "{\"proxy_scan\":true,\"mode\":\"active\"}" :
+                                     "{\"proxy_scan\":true,\"mode\":\"passive\"}");
     }
     if (!strcmp(command, "adverts")) {
         char batch[2048];
