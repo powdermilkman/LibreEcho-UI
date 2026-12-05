@@ -68,6 +68,11 @@
           <thead><tr><th scope="col">Frequency</th><th scope="col">Cut</th><th scope="col">Width (Q)</th></tr></thead>
           <tbody id="room-filter-rows"></tbody>
         </table>
+        <label class="room-pick">Strength <select id="room-strength">
+          <option value="0.5" selected>Gentle (half)</option>
+          <option value="0.75">Normal</option>
+          <option value="1">Full</option>
+        </select></label>
         <label class="room-check"><input id="room-allow-boost" type="checkbox"> Also lift wide gaps a little (up to +3 dB)</label>
         <div class="button-row">
           <button id="room-apply" class="auth-submit room-primary" type="button">Apply to this Echo</button>
@@ -87,11 +92,11 @@
     <section class="room-card room-about">
       <h2>How it works</h2>
       <p>Below about 300 Hz every room has a few notes that pile up and boom, and they change a lot from one spot to the next. Measuring while you move averages them, the way Sonos Trueplay does, so the result suits the whole seating area rather than one chair.</p>
-      <p>LibreEcho only turns peaks down, between 35 and 500 Hz, with up to eight narrow filters. It never fills dips (they move as you move and boosting them wastes the speaker's power), and it leaves the treble alone, where phone microphones differ most.</p>
+      <p>LibreEcho only turns real peaks down, between 35 and 300 Hz, by at most 6 dB, with up to five filters, and it keeps the speaker's own designed bass. Start with Gentle and go stronger only if the boom is still there. It never fills dips (they move as you move and boosting them wastes the speaker's power), and it leaves the treble alone, where phone microphones differ most.</p>
       <p>The recording stays on your phone. Only the filter settings are sent to the Echo.</p>
     </section>
   </main>
-  <script src="/js/room-eq-dsp.js?rev=2"></script>
-  <script src="/js/room-eq.js?rev=2"></script>
+  <script src="/js/room-eq-dsp.js?rev=3"></script>
+  <script src="/js/room-eq.js?rev=3"></script>
 </body>
 </html>
