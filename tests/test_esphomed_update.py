@@ -5,7 +5,7 @@ stands in for the updater here (--update-helper, --update-root)."""
 import os,pathlib,socket,struct,tempfile,time,unittest
 from test_esphomed import Daemon,frame,receive
 from test_esphomed_light import fields
-LIST=[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,116,17,18,97,17,17,103,103,52,49,18,41,41,41,41,41,41,41,41,41,41,19]
+LIST=[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,116,17,18,97,17,17,103,103,52,49,18,16,107,41,41,41,41,41,41,41,41,41,41,41,41,19]
 RELEASES='https://github.com/powdermilkman/LibreEcho/releases'
 HELPER='''#!/bin/sh
 root=%s
