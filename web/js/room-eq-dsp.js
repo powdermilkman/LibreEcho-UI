@@ -205,6 +205,7 @@
     const A = Math.pow(10, gainDb / 40), w = 2 * Math.PI * fc / sr, cw = Math.cos(w), al = Math.sin(w) / (2 * q);
     let b0, b1, b2, a0, a1, a2;
     if (shape === 'peak') { b0 = 1 + al * A; b1 = -2 * cw; b2 = 1 - al * A; a0 = 1 + al / A; a1 = -2 * cw; a2 = 1 - al / A; }
+    else if (shape === 'hp') { b0 = (1 + cw) / 2; b1 = -(1 + cw); b2 = (1 + cw) / 2; a0 = 1 + al; a1 = -2 * cw; a2 = 1 - al; }
     else {
       const sq = 2 * Math.sqrt(A) * al, s = shape === 'low' ? 1 : -1;
       b0 = A * ((A + 1) - s * (A - 1) * cw + sq); b1 = s * 2 * A * ((A - 1) - s * (A + 1) * cw); b2 = A * ((A + 1) - s * (A - 1) * cw - sq);
@@ -225,6 +226,44 @@
     if (!eq) return grid.map(() => 0);
     const bands = [['low', 120, 0.707, eq.bass], ['peak', 400, 0.9, eq.low_mid], ['peak', 2500, 0.9, eq.high_mid], ['high', 6000, 0.707, eq.treble]];
     return grid.map(f => bands.reduce((s, b) => s + (b[3] ? biquadDb(b[0], b[1], b[2], b[3], f, ENGINE_RATE) : 0), 0));
+  }
+
+  /*
+   * The speaker's own voicing in the audio engine (LibreEcho-Platform
+   * speaker_dsp.h / biscuit_speaker_dsp.h): a deliberate bass lift that grows
+   * as the volume falls. It is part of what the phone hears but is not the
+   * room, so it is taken out before fitting, like the owner equaliser;
+   * otherwise the fit reads the designed bass as room boom and cuts it.
+   * `volume` is the level the sweep played at (the reply volume when one is
+   * set, since the sweep is a reply-class sound).
+   */
+  const VOICING = {
+    radar: {
+      steps: [50, 60, 70, 80, 100],
+      loudness: [['low', 140, 1.9], ['peak', 60, 0.6], ['peak', 1770, 3.6], ['high', 2550, 3.9], ['peak', 3000, 0.3]],
+      gains: [[7.4, 7.1, -0.9, 3.4, 1.1], [6.5, 5.5, -0.9, 3.4, 1.1], [5.6, 4.6, -1.9, 2.9, 1.3], [4.9, 3.4, -2.5, 2.3, 1.2], [3.2, 1.5, -2.5, 2.3, 1.2]],
+      fixed: [['low', 177, 0.72, 4.8], ['peak', 81, 0.85, 2.0]]
+    },
+    biscuit: {
+      fixed: [['hp', 34.6, 0.508, 0], ['low', 434.4, 1.459, 7.82], ['peak', 65.1, 8, -30], ['peak', 189.4, 2.236, 5.36], ['peak', 126.8, 0.531, 19.93],
+        ['peak', 369, 4.694, -2.12], ['peak', 1391.6, 0.569, 7.94], ['peak', 2757, 0.441, -24.68], ['peak', 4970.8, 2.154, 8.16], ['peak', 6490.3, 1.434, -29.7],
+        ['peak', 8002.2, 0.377, 30], ['peak', 12532.5, 3.177, -13.84], ['peak', 6985.8, 8, 5.89], ['peak', 65, 8, -2.77], ['peak', 17117.7, 3.845, -9.84], ['peak', 59.3, 1.115, -3.45]]
+    }
+  };
+
+  function voicingDb(profile, volume, grid) {
+    const v = VOICING[profile] || (profile === undefined || profile === null ? VOICING.radar : null);
+    if (!v) return grid.map(() => 0);
+    const sections = v.fixed.slice();
+    /* Unknown volume: assume the lowest step (volume 50 or below), where
+       people listen most and the lift is largest. */
+    const vol = typeof volume === 'number' && volume >= 0 ? volume : 50;
+    if (v.loudness && vol > 0) {
+      let i = 0;
+      while (i < v.steps.length - 1 && vol > v.steps[i]) i++;
+      v.loudness.forEach((s, k) => sections.push([s[0], s[1], s[2], v.gains[i][k]]));
+    }
+    return grid.map(f => sections.reduce((s, b) => s + (b[0] === 'hp' || b[3] ? biquadDb(b[0], b[1], b[2], b[3], f, ENGINE_RATE) : 0), 0));
   }
 
   /* Moving average in the log-frequency domain over +-halfOct octaves. */
@@ -268,14 +307,19 @@
    * filters rounded to the device's steps.
    */
   function fit(grid, measDb, opts) {
-    const o = Object.assign({ fLo: 35, fHi: 500, maxFilters: 8, threshold: 1.5, maxCut: 12, allowBoost: false, maxBoost: 3 }, opts || {});
+    /* Only real booms: a peak must stand 2 dB over the room's trend, no filter
+       cuts more than 6 dB, all of them together never more than 6 dB at any
+       frequency, nothing narrower than Q 6 (phone-recording wiggles), and
+       nothing above 300 Hz, where cuts take away warmth and presence. */
+    const o = Object.assign({ fLo: 35, fHi: 300, maxFilters: 5, threshold: 2, maxCut: 6, maxTotalCut: 6, qMax: 6, allowBoost: false, maxBoost: 3 }, opts || {});
     const target = trend(measDb, grid), err = measDb.map((v, i) => v - target[i]);
     const band = grid.map(f => f >= o.fLo && f <= o.fHi);
     const filters = [];
     const residual = () => { const h = filtersDb(filters, grid); return err.map((e, i) => e + h[i]); };
-    const cost = () => residual().reduce((s, r, i) => s + (band[i] ? (r < 0 ? 2 * r * r : r * r) : 0.25 * r * r * (Math.abs(r) > 0.5 ? 1 : 0)), 0);
+    const over = () => { const h = filtersDb(filters, grid); return h.reduce((s, v) => s + (v < -o.maxTotalCut ? 50 * (v + o.maxTotalCut) * (v + o.maxTotalCut) : 0), 0); };
+    const cost = () => over() + residual().reduce((s, r, i) => s + (band[i] ? (r < 0 ? 2 * r * r : r * r) : 0.25 * r * r * (Math.abs(r) > 0.5 ? 1 : 0)), 0);
     const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
-    const limits = x => ({ fLo: o.fLo, fHi: o.fHi, qLo: x.gain_db > 0 ? 0.5 : 0.7, qHi: x.gain_db > 0 ? 2 : 10, gLo: -o.maxCut, gHi: x.gain_db > 0 ? o.maxBoost : 0 });
+    const limits = x => ({ fLo: o.fLo, fHi: o.fHi, qLo: x.gain_db > 0 ? 0.5 : 0.7, qHi: x.gain_db > 0 ? 2 : o.qMax, gLo: -o.maxCut, gHi: x.gain_db > 0 ? o.maxBoost : 0 });
     function refine(rounds) {
       for (let r = 0; r < rounds; r++) {
         for (const x of filters) {
@@ -319,11 +363,25 @@
       refine(3);
     }
     refine(6);
+    /* The cost only discourages a summed cut past maxTotalCut; scale the cuts
+       down until it holds exactly. */
+    for (let k = 0; k < 8; k++) {
+      const deepest = Math.min(0, ...filtersDb(filters, grid));
+      if (deepest >= -o.maxTotalCut) break;
+      const f = (o.maxTotalCut - 0.05) / -deepest;
+      filters.forEach(x => { if (x.gain_db < 0) x.gain_db *= f; });
+    }
     const kept = filters.filter(x => Math.abs(x.gain_db) >= 0.5).map(x => ({
       frequency: Math.round(x.frequency * 10) / 10, q: Math.round(x.q * 100) / 100, gain_db: Math.round(x.gain_db * 10) / 10
     })).sort((a, b) => a.frequency - b.frequency);
     const h = filtersDb(kept, grid);
     return { filters: kept, target, corrected: measDb.map((v, i) => v + h[i]) };
+  }
+
+  /* Scale a fit's cuts (and any boosts) by strength 0..1 for the slider. */
+  function scaleFilters(filters, strength) {
+    const s = Math.max(0, Math.min(1, strength));
+    return filters.map(x => ({ frequency: x.frequency, q: x.q, gain_db: Math.round(x.gain_db * s * 10) / 10 })).filter(x => Math.abs(x.gain_db) >= 0.5);
   }
 
   /*
@@ -366,7 +424,7 @@
     return out.sort((x, y) => y.db - x.db);
   }
 
-  const api = { fft, nextPow2, sweepSignal, deconvolve, analyseRecording, combine, logGrid, smoothDb, biquadDb, filtersDb, ownerEqDb, trend, fit, identHz, identScores, IDENT, ENGINE_RATE };
+  const api = { fft, nextPow2, sweepSignal, deconvolve, analyseRecording, combine, logGrid, smoothDb, biquadDb, filtersDb, ownerEqDb, voicingDb, VOICING, scaleFilters, trend, fit, identHz, identScores, IDENT, ENGINE_RATE };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.RoomEqDsp = api;
 })(typeof self !== 'undefined' ? self : this);

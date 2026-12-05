@@ -58,13 +58,13 @@ for (const sr of [48000, 44100]) {
   console.log('    filters: ' + JSON.stringify(res.filters) + ' (' + (Date.now() - t) + ' ms)');
   const near = (f, lo, hi) => res.filters.find(x => x.frequency >= lo && x.frequency <= hi);
   const m52 = near(52, 45, 60), m110 = near(110, 95, 128);
-  check(m52 && m52.gain_db <= -5 && m52.gain_db >= -12, '52 Hz mode is cut' + (m52 ? ' (' + m52.gain_db + ' dB)' : ''));
-  check(m110 && m110.gain_db <= -3.5 && m110.gain_db >= -10, '110 Hz mode is cut' + (m110 ? ' (' + m110.gain_db + ' dB)' : ''));
+  check(m52 && m52.gain_db <= -5 && m52.gain_db >= -6, '52 Hz mode is cut' + (m52 ? ' (' + m52.gain_db + ' dB)' : ''));
+  check(m110 && m110.gain_db <= -3.5 && m110.gain_db >= -6, '110 Hz mode is cut' + (m110 ? ' (' + m110.gain_db + ' dB)' : ''));
   check(res.filters.every(x => x.gain_db < 0), 'no boosts by default (the 160 Hz dip is left alone)');
-  check(res.filters.every(x => x.frequency >= 35 && x.frequency <= 500), 'filters stay between 35 and 500 Hz');
+  check(res.filters.every(x => x.frequency >= 35 && x.frequency <= 300), 'filters stay between 35 and 300 Hz');
   const resid = grid.map((f, i) => f >= 40 && f <= 300 ? res.corrected[i] - res.target[i] : 0);
-  check(Math.max(...resid) < 2.5, 'peaks above the room trend are under 2.5 dB after tuning (' + Math.max(...resid).toFixed(2) + ')');
-  check(res.filters.length <= 8, 'at most eight filters');
+  check(Math.max(...resid) < 3, 'peaks above the room trend are under 3 dB after tuning (the 6 dB cap leaves a little of the 8-10 dB mode) (' + Math.max(...resid).toFixed(2) + ')');
+  check(res.filters.length <= 5, 'at most five filters');
   const boosted = D.fit(grid, meas, { allowBoost: true });
   check(boosted.filters.every(x => x.gain_db <= 3 && (x.gain_db < 0 || x.q <= 2)), 'with boosts allowed they stay wide and at most +3 dB');
 }
@@ -81,6 +81,40 @@ console.log('engine response matches the C stage');
 {
   /* speaker_room.h test: -8 dB at the centre of a 63 Hz Q5 cut. */
   check(Math.abs(D.filtersDb([{ frequency: 63, q: 5, gain_db: -8 }], [63])[0] + 8) < 0.05, 'peaking filter is -8 dB at its centre');
+}
+console.log('the speaker\'s own bass is not room boom (Echo at volume 20, one real 70 Hz mode)');
+{
+  /* What the phone hears on a Gen 2 Echo: its 4th-order roll-off, the
+     engine's voicing at volume 20 (a +12 dB designed bass lift), and one room
+     mode of +6 dB at 70 Hz. The page takes the voicing out before fitting. */
+  const grid = D.logGrid(20, 1000, 48), voice = D.voicingDb('radar', 20, grid);
+  const rolloff = f => { const w = f / 55, m2 = 1 / Math.sqrt(Math.pow(1 - w * w, 2) + Math.pow(w / 0.8, 2)); return 2 * 20 * Math.log10(m2 * w * w); };
+  const heard = grid.map((f, i) => rolloff(f) + voice[i] + D.biquadDb('peak', 70, 5, 6, f, 48000));
+  check(voice[grid.findIndex(f => f >= 80)] > 10 && Math.abs(voice[grid.findIndex(f => f >= 1000)]) < 4, 'voicing at volume 20 lifts the bass by over 10 dB (' + voice[grid.findIndex(f => f >= 80)].toFixed(1) + ' dB at 80 Hz)');
+  const loud = D.voicingDb('radar', 90, grid);
+  check(loud[grid.findIndex(f => f >= 80)] < voice[grid.findIndex(f => f >= 80)] - 3, 'the lift shrinks at high volume');
+  const old = D.fit(grid, heard, { fHi: 500, maxFilters: 8, threshold: 1.5, maxCut: 12, maxTotalCut: 99, qMax: 10 });
+  const fixed = D.fit(grid, heard.map((v, i) => v - voice[i]), {});
+  const depth = r => Math.min(...D.filtersDb(r.filters, grid).filter((_, i) => grid[i] >= 40 && grid[i] <= 300));
+  const cutAt = (r, f) => D.filtersDb(r.filters, [f])[0];
+  console.log('    before: ' + JSON.stringify(old.filters));
+  console.log('    after:  ' + JSON.stringify(fixed.filters));
+  check(cutAt(old, 107) <= -2.5, 'the old fit also cut the designed bass at 107 Hz, where the room has no mode (' + cutAt(old, 107).toFixed(1) + ' dB)');
+  check(Math.abs(cutAt(fixed, 107)) < 1.5, 'the fix leaves 107 Hz nearly alone (' + cutAt(fixed, 107).toFixed(1) + ' dB)');
+  check(cutAt(fixed, 70) <= -3.5 && cutAt(fixed, 70) >= -6.1, 'the fix cuts the real 70 Hz mode (' + cutAt(fixed, 70).toFixed(1) + ' dB)');
+  check(Math.abs(cutAt(fixed, 150)) < 1 && Math.abs(cutAt(fixed, 260)) < 0.5 && Math.abs(cutAt(fixed, 350)) < 0.5, 'and leaves 150-350 Hz alone');
+  check(depth(fixed) >= -6.05, 'no more than 6 dB cut anywhere');
+  const half = D.scaleFilters(fixed.filters, 0.5);
+  check(Math.abs(D.filtersDb(half, [70])[0] - cutAt(fixed, 70) / 2) < 0.6, 'Gentle is half the cut (' + D.filtersDb(half, [70])[0].toFixed(1) + ' dB)');
+}
+console.log('the cut caps hold on a boomy room');
+{
+  const grid = D.logGrid(20, 1000, 48);
+  const meas = grid.map(f => D.biquadDb('peak', 60, 4, 14, f, 48000) + D.biquadDb('peak', 64, 6, 10, f, 48000) + D.biquadDb('peak', 420, 6, 8, f, 48000));
+  const r = D.fit(grid, meas, {});
+  const h = D.filtersDb(r.filters, grid);
+  check(Math.min(...h) >= -6.05 && r.filters.every(x => x.gain_db >= -6 && x.q <= 6 && x.frequency <= 300) && r.filters.length <= 5,
+    'every filter and their sum stay within 6 dB, Q 6, 300 Hz and five filters (' + JSON.stringify(r.filters) + ')');
 }
 console.log('which Echo is nearest');
 {
