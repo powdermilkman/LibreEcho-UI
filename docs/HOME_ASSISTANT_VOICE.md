@@ -453,6 +453,47 @@ Assistant is not in the audio path.
 Security follows the wake arbiter's LAN trust: packets are accepted only from
 the other Echo's address with the call's random token.
 
+### Sleep timer
+
+"Stop the audiobook in 30 minutes" ends playback quietly. The
+[ha-libreecho](https://github.com/powdermilkman/ha-libreecho) integration
+turns the phrase into the ESPHome action `sleep_timer` (key 185: `minutes`
+1-720, `fade_seconds` 0-600); calling it again changes the timer, and
+`sleep_timer_cancel` (key 186) stops it. The timing lives in
+`src/adapter/sleep_timer.c`.
+
+- Nothing changes during the countdown. The last `fade_seconds` (the
+  integration sends 120) step the master volume down on a gentle curve
+  (start x (1 - x)^2), and the ring shows a dim warm glow (the `sleep`
+  ambient glance) that dims with it. The ring is not lit before the fade.
+- At the end the Echo pauses what plays: Music Assistant through Sendspin,
+  so it keeps the position in the book, or this Echo's own radio.
+  Bluetooth cannot be paused from the Echo. The volume stays at 0 until
+  playback has stopped (at most 20 s), then the volume from before the fade
+  comes back, so the next play starts at the old level.
+- A short Action press during the fade cancels the timer and puts the
+  volume back.
+- The **Sleep timer** sensor (`sensor.<device>_sleep_timer`, key 187) reads
+  the whole minutes left, 0 when off. The **Sleep timer ended** event
+  (`event.<device>_sleep_timer_ended`, key 188) fires `finished` or
+  `cancelled`.
+- The timer does not survive a restart of the ESPHome service; a restart
+  during the fade puts the volume back first.
+
+### Inbox (notifications on the Action button)
+
+ha-libreecho keeps an inbox of notifications for the household and glows the
+ring (the `inbox` ambient glance) while any wait. It tells the Echo how many
+wait with the ESPHome action `set_inbox` (key 189: `count` 0-99). While the
+count is above 0, a short Action press reads them instead of doing its usual
+job: buttond sees `"inbox"` in esphomed's `status.json`, sends one `inbox`
+datagram to esphomed's control socket, and the **Inbox** event
+(`event.<device>_inbox`, key 190) fires `read`; Home Assistant then speaks the
+notifications on this Echo. A long press keeps its own action (usually
+listen), a press during a voice request still cancels it, and a ringing alarm
+is still snoozed first. The count is forgotten when Home Assistant
+disconnects, so a stale inbox never takes over the button.
+
 ### Cancelling a request
 
 A request can be cancelled at any stage, and the light ring then goes straight

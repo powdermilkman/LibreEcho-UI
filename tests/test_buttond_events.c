@@ -323,6 +323,26 @@ int main(void)
         control_received(control, got, sizeof(got));
         assert(!got[0]);
 
+        /* Inbox: with notifications waiting a press asks esphomed to read them
+           instead of doing its usual job; with none it does its job again. */
+        strcpy(ctx.action, "sound");
+        {
+            FILE *file = fopen(status_path, "w");
+            assert(file != NULL);
+            fputs("{\"ready\":true,\"connected\":true,\"in_progress\":false,\"inbox\":2}\n", file);
+            assert(fclose(file) == 0);
+        }
+        index = ctx.action_index;
+        handle_key(&ctx, KEY_HELP, 1);
+        control_received(control, got, sizeof(got));
+        assert(!strcmp(got, "inbox"));
+        assert(ctx.action_index == index);    /* no action sound over the read */
+        write_voice_status(status_path, 0);   /* no "inbox": the usual action */
+        handle_key(&ctx, KEY_HELP, 1);
+        control_received(control, got, sizeof(got));
+        assert(!got[0]);
+        assert(ctx.action_index != index);
+
         /* A stale "in progress" from a stopped satellite must not eat the press. */
         strcpy(ctx.action, "sound");
         close(control);

@@ -6,7 +6,7 @@ import os,pathlib,socket,struct,tempfile,time,unittest
 from test_esphomed import Daemon,frame,receive
 from test_esphomed_light import fields
 WIRELESS='Inter-| sta-|   Quality        |   Discarded packets               | Missed | WE\n face | tus | link level noise |  nwid  crypt   frag  retry   misc | beacon | 22\n  wlan0: 0000   54.  %s.  -256        0      0      0      0      0        0\n'
-LIST=[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,16,17,18,97,17,17,103,103,52,49,18,41,41,41,41,41,41,41,41,41,41,19]
+LIST=[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,16,17,18,97,17,17,103,103,52,49,18,16,107,107,41,41,41,41,41,41,41,41,41,41,41,41,41,19]
 def key_of(b):return struct.unpack('<I',fields(b)[2])[0]
 def state_key(b):return struct.unpack('<I',fields(b)[1])[0]
 class Extras(Daemon):
@@ -57,5 +57,5 @@ class NoWireless(Daemon):
   # The shared fixture points --wireless at a missing file, as with Wi-Fi down.
   self.hello();self.s.sendall(frame(11));types=[]
   while not types or types[-1]!=19:types.append(receive(self.s)[0])
-  self.assertEqual(types,[t for t in LIST if t!=16])
+  self.assertEqual(types,[t for i,t in enumerate(LIST) if t!=16 or i==len(LIST)-17])  # Wi-Fi gone; the sleep timer sensor stays
 if __name__=='__main__':unittest.main()
