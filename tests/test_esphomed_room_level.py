@@ -7,6 +7,7 @@ from test_esphomed_buttons import varint,key_of
 
 LEVEL=73
 SENSOR_LIST,SENSOR_STATE=16,25
+SLEEP_TIMER_SENSOR=187  # always listed (sleep timer minutes left); not part of these checks
 BASE={'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':''}
 
 def fields(b):
@@ -29,7 +30,7 @@ class RoomLevel(Daemon):
   self.hello();self.s.sendall(frame(11));keys=[]
   while True:
    t,b=receive(self.s)
-   if t==SENSOR_LIST:keys.append(key_of(fields(b)[2][0]))
+   if t==SENSOR_LIST and key_of(fields(b)[2][0])!=SLEEP_TIMER_SENSOR:keys.append(key_of(fields(b)[2][0]))
    if t==19:return keys
 
  def states(self,count,seconds=5):
@@ -41,6 +42,7 @@ class RoomLevel(Daemon):
    except TimeoutError:continue
    if t==SENSOR_STATE:
     p=fields(b);key=key_of(p[1][0])
+    if key==SLEEP_TIMER_SENSOR:continue
     missing=bool(p.get(3,[0])[0])
     got.append((key,None if missing else struct.unpack('<f',p[2][0])[0]))
   self.s.settimeout(3);return got
@@ -62,7 +64,7 @@ class RoomLevelOff(Daemon):
   self.hello();self.s.sendall(frame(11));keys=[]
   while True:
    t,b=receive(self.s)
-   if t==SENSOR_LIST:keys.append(key_of(fields(b)[2][0]))
+   if t==SENSOR_LIST and key_of(fields(b)[2][0])!=SLEEP_TIMER_SENSOR:keys.append(key_of(fields(b)[2][0]))
    if t==19:break
   self.assertNotIn(LEVEL,keys)
 

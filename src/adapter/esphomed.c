@@ -13,6 +13,7 @@
 #include "intercom.h"
 #include "radio_resample.h"
 #include "sound_activity.h"
+#include "sleep_timer.h"
 #include "voice_stream.h"
 #include "adapter.h"
 #include "../config_store.h"
@@ -147,6 +148,21 @@
 #define INTERCOM_START_KEY 182U
 #define INTERCOM_END_KEY 183U
 #define INTERCOM_STATE_KEY 184U
+/* Sleep timer (keys 185-188): actions sleep_timer(minutes 1-720, fade_seconds 0-600) and sleep_timer_cancel,
+ * a "Sleep timer" sensor with the whole minutes left (0 when off) and a "Sleep timer ended" event
+ * (finished, cancelled). The fade steps the master volume and dims a "sleep" ambient glow on the ring. */
+#define SLEEP_TIMER_KEY 185U
+#define SLEEP_TIMER_CANCEL_KEY 186U
+#define SLEEP_TIMER_SENSOR_KEY 187U
+#define SLEEP_TIMER_EVENT_KEY 188U
+#define SLEEP_GLOW_ID "sleep"
+/* Inbox (keys 189-190): Home Assistant's set_inbox(count 0-99) says how many notifications wait; while any do,
+ * a short Action press reads them instead of its usual job (buttond asks through the control socket) and the
+ * "Inbox" event (key 190) fires "read" for Home Assistant to speak them. Forgotten when Home Assistant leaves. */
+#define INBOX_SET_KEY 189U
+#define INBOX_EVENT_KEY 190U
+#define INBOX_MAX 99
+#define SLEEP_GLOW_RGB "\"r\":255,\"g\":110,\"b\":40"
 #define WHISPER_PCM_MAX (LE_VOICE_WHISPER_MAX_ANALYSED_FRAMES*LE_VOICE_WHISPER_FRAME_SAMPLES)
 #define VOLUME_NUMBER_KEY 40U
 #define SENSITIVITY_NUMBER_KEY 41U
@@ -269,6 +285,8 @@ struct state {
  char ic_peer[INET_ADDRSTRLEN+1],ic_token[2*LE_INTERCOM_TOKEN_BYTES+2],ic_room[ROOM_TEXT_MAX+2];
  uint64_t ic_setup_at,ic_send,ic_last_send,ic_play_at,ic_ring_at,ic_ha_at;int ic_ring_off;struct le_radio_resampler ic_rs;
  int16_t ic_tone[LE_INTERCOM_TONE_MAX];size_t ic_tone_n,ic_tone_pos;
+ struct le_sleep sleep;int sleep_volume_sent,sleep_glow_sent,sleep_minutes_sent;uint64_t sleep_glow_at;
+ int inbox_count;
 };
 static void ble_state_flush(void);
 static struct state S;static struct le_ble_proxy B;static volatile sig_atomic_t running=1,reload_config;
@@ -325,8 +343,8 @@ static void ha_seen_load(void){char b[32];FILE *f=S.ha_seen_path[0]?fopen(S.ha_s
  * starts turns again, and the stream is retried with a growing delay. */
 #define SERVER_FALLBACK_FAILS 3
 static int server_fallback(void){return S.server_wake&&S.server_fails>=SERVER_FALLBACK_FAILS;}
-static void status_write(void){char b[512],tmp[512];int connected=0,fd,n;for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].hello)connected=1;
- n=snprintf(b,sizeof b,"{\"pid\":%ld,\"start_time\":\"%s\",\"boot_id\":\"%s\",\"listener_inode\":\"%s\",\"port\":%u,\"ready\":%s,\"connected\":%s,\"in_progress\":%s,\"server_wake\":%s,\"server_wake_streaming\":%s,\"server_wake_error\":\"%s\",\"server_wake_fallback\":%s,\"last_result\":\"%s\",\"last_result_time\":%lld}\n",(long)getpid(),S.process_start,S.boot_id,S.listener_inode,S.listener_port,S.ready?"true":"false",connected?"true":"false",(S.turn||S.ic_phase)?"true":"false",S.server_wake?"true":"false",S.server_turn&&S.turn==2?"true":"false",S.server_error,server_fallback()?"true":"false",S.result,(long long)S.result_time);
+static void status_write(void){char b[640],tmp[512];int connected=0,fd,n;for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].hello)connected=1;
+ n=snprintf(b,sizeof b,"{\"pid\":%ld,\"start_time\":\"%s\",\"boot_id\":\"%s\",\"listener_inode\":\"%s\",\"port\":%u,\"ready\":%s,\"connected\":%s,\"in_progress\":%s,\"server_wake\":%s,\"server_wake_streaming\":%s,\"server_wake_error\":\"%s\",\"server_wake_fallback\":%s,\"last_result\":\"%s\",\"last_result_time\":%lld,\"inbox\":%d}\n",(long)getpid(),S.process_start,S.boot_id,S.listener_inode,S.listener_port,S.ready?"true":"false",connected?"true":"false",(S.turn||S.ic_phase)?"true":"false",S.server_wake?"true":"false",S.server_turn&&S.turn==2?"true":"false",S.server_error,server_fallback()?"true":"false",S.result,(long long)S.result_time,connected?S.inbox_count:0);
  if(n<0||(size_t)n>=sizeof b||snprintf(tmp,sizeof tmp,"%s.tmp",S.status_path)>=(int)sizeof tmp)return;
  fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0600);if(fd<0)return;if(write(fd,b,(size_t)n)==n){close(fd);if(rename(tmp,S.status_path))unlink(tmp);}else{close(fd);unlink(tmp);}
 }
@@ -714,7 +732,7 @@ static void user_cancel(const char *source){if(!S.turn)return;fprintf(stderr,"es
 static void wake_detected(uint64_t sample){voice_heard_now();if(S.turn==3&&S.pipeline&&!S.announcement&&S.active_wake){user_cancel("wake word");return;}(void)voice_start(sample,0);}
 /* Server-wake streaming ends with a stop request, never the on-device end-of-speech path. */
 static void stop_capture(const char *reason){if(S.server_turn)cancel_turn(reason);else capture_end();}
-static void client_close(unsigned i){struct client *c=&S.clients[i];if(c->fd>=0)close(c->fd);c->fd=-1;le_ble_proxy_close(&B,(int)i);if(S.owner==(int)i){cancel_turn("disconnected");S.owner=-1;timer_owner_end();}en_free(&c->noise);memset(c,0,sizeof *c);c->fd=-1;status_write();}
+static void client_close(unsigned i){struct client *c=&S.clients[i];if(c->fd>=0)close(c->fd);c->fd=-1;le_ble_proxy_close(&B,(int)i);if(S.owner==(int)i){cancel_turn("disconnected");S.owner=-1;timer_owner_end();}en_free(&c->noise);memset(c,0,sizeof *c);c->fd=-1;{int any=0;for(unsigned k=0;k<CLIENTS;k++)if(S.clients[k].fd>=0&&S.clients[k].hello)any=1;if(!any)S.inbox_count=0;}status_write();}
 /* VoiceAssistantAudioSettings (field 4): volume_multiplier = 1.0f (field 3)
  * keeps Home Assistant 2026.12+ from inheriting proto3's 0.0 default and
  * silencing microphone audio. */
@@ -786,6 +804,8 @@ static const struct service_arg set_ring_args[]={{"colour",SERVICE_ARG_STRING},{
 static const struct service_arg set_ambient_args[]={{"name",SERVICE_ARG_STRING},{"colour",SERVICE_ARG_STRING},{"effect",SERVICE_ARG_STRING},{"brightness",SERVICE_ARG_INT},{"minutes",SERVICE_ARG_INT}};
 static const struct service_arg clear_ambient_args[]={{"name",SERVICE_ARG_STRING}};
 static const struct service_arg intercom_start_args[]={{"peer",SERVICE_ARG_STRING},{"token",SERVICE_ARG_STRING},{"caller",SERVICE_ARG_BOOL},{"peer_room",SERVICE_ARG_STRING}};
+static const struct service_arg set_inbox_args[]={{"count",SERVICE_ARG_INT}};
+static const struct service_arg sleep_timer_args[]={{"minutes",SERVICE_ARG_INT},{"fade_seconds",SERVICE_ARG_INT}};
 static const struct user_service user_services[]={
  {"announce",SERVICE_ANNOUNCE_KEY,announce_args,NELEM(announce_args)},
  {"play_sound",SERVICE_PLAY_SOUND_KEY,play_sound_args,NELEM(play_sound_args)},
@@ -797,7 +817,10 @@ static const struct user_service user_services[]={
  {"set_ambient",SERVICE_SET_AMBIENT_KEY,set_ambient_args,NELEM(set_ambient_args)},
  {"clear_ambient",SERVICE_CLEAR_AMBIENT_KEY,clear_ambient_args,NELEM(clear_ambient_args)},
  {"intercom_start",INTERCOM_START_KEY,intercom_start_args,NELEM(intercom_start_args)},
- {"intercom_end",INTERCOM_END_KEY,NULL,0}};
+ {"intercom_end",INTERCOM_END_KEY,NULL,0},
+ {"sleep_timer",SLEEP_TIMER_KEY,sleep_timer_args,NELEM(sleep_timer_args)},
+ {"sleep_timer_cancel",SLEEP_TIMER_CANCEL_KEY,NULL,0},
+ {"set_inbox",INBOX_SET_KEY,set_inbox_args,NELEM(set_inbox_args)}};
 /* ListEntitiesServicesResponse: name, key, then one ListEntitiesServicesArgument (name, type) per argument. */
 static void services_list(struct client *c){for(unsigned i=0;i<NELEM(user_services);i++){unsigned char b[256];struct ep_writer w={b,sizeof b,0,0};ep_string(&w,1,user_services[i].name);ep_fixed32(&w,2,user_services[i].key);
  for(unsigned a=0;a<user_services[i].count;a++){unsigned char x[64];struct ep_writer n={x,sizeof x,0,0};ep_string(&n,1,user_services[i].args[a].name);ep_uint(&n,2,user_services[i].args[a].type);ep_bytes(&w,3,n.data,n.length);}
@@ -813,6 +836,9 @@ static int svc_int(const struct svc_value *v,int *out){uint64_t raw=ep_get_uint(
 /* Booleans are ExecuteServiceArgument.bool_ (1). */
 static int svc_bool(const struct svc_value *v){return ep_get_uint(v->data,v->length,1,0)?1:0;}
 static int intercom_request(const char *peer,const char *token,int caller,const char *room);
+static void sleep_timer_set(int minutes,int fade_seconds);
+static void sleep_timer_stop(const char *why);
+static void sleep_state(struct client *c);
 static void intercom_hang_up(const char *why,int bye);
 static void intercom_state(struct client *c);
 static int svc_plain_text(const char *s){for(const unsigned char *q=(const unsigned char*)s;*q;q++)if(*q<0x20||*q==0x7f)return 0;return 1;}
@@ -874,6 +900,12 @@ static int service_execute(const void *p,size_t n){struct svc_value v[5];unsigne
   if(ep_get_text(v[3].data,v[3].length,4,room,sizeof room))room[0]=0;if(!room_text_ok(room))return -1;
   return intercom_request(peer,token,svc_bool(&v[2]),room);}
  if(key==INTERCOM_END_KEY){if(count)return -1;intercom_hang_up("Home Assistant",1);return 0;}
+ /* sleep_timer(minutes 1-720, fade_seconds 0-600): starts or changes the timer; sleep_timer_cancel stops it. */
+ if(key==SLEEP_TIMER_KEY){int minutes,fade;if(count!=2||svc_int(&v[0],&minutes)||svc_int(&v[1],&fade)||minutes<1||minutes>LE_SLEEP_MINUTES_MAX||fade<0||fade>LE_SLEEP_FADE_MAX_SECONDS)return -1;
+  sleep_timer_set(minutes,fade);return 0;}
+ if(key==SLEEP_TIMER_CANCEL_KEY){if(count)return -1;sleep_timer_stop("Home Assistant");return 0;}
+ /* set_inbox(count 0-99): notifications waiting in Home Assistant. */
+ if(key==INBOX_SET_KEY){int waiting;if(count!=1||svc_int(&v[0],&waiting)||waiting<0||waiting>INBOX_MAX)return -1;if(waiting!=S.inbox_count){S.inbox_count=waiting;status_write();}return 0;}
  return -1;}
 /* A set_ring overlay ends after its duration. Only its own owner is stopped, so ledd restores the layer beneath it. */
 /* Stop word (no wake word first): waked runs its stop model only while held. esphomed holds it while a reply
@@ -943,6 +975,11 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  w.length=0;ep_string(&w,1,"do_not_disturb_brightness");ep_fixed32(&w,2,DND_BRIGHTNESS_KEY);ep_string(&w,3,"Quiet brightness");ep_string(&w,5,"mdi:brightness-4");put_float(&w,6,0.0f);put_float(&w,7,100.0f);put_float(&w,8,1.0f);ep_uint(&w,10,1);ep_string(&w,11,"%");ep_uint(&w,12,2);(void)send_writer(c,49,&w);
  /* ListEntitiesTextSensorResponse: the intercom call state, idle, calling or connected. */
  w.length=0;ep_string(&w,1,"intercom");ep_fixed32(&w,2,INTERCOM_STATE_KEY);ep_string(&w,3,"Intercom");ep_string(&w,5,"mdi:phone-in-talk");(void)send_writer(c,TEXT_LIST_TYPE,&w);
+ /* Sleep timer: minutes left (sensor, min, no decimals) and the ended event. */
+ w.length=0;ep_string(&w,1,"sleep_timer");ep_fixed32(&w,2,SLEEP_TIMER_SENSOR_KEY);ep_string(&w,3,"Sleep timer");ep_string(&w,5,"mdi:sleep");ep_string(&w,6,"min");ep_uint(&w,7,0);(void)send_writer(c,16,&w);
+ w.length=0;ep_string(&w,1,"sleep_timer_ended");ep_fixed32(&w,2,SLEEP_TIMER_EVENT_KEY);ep_string(&w,3,"Sleep timer ended");ep_string(&w,5,"mdi:sleep");ep_string(&w,9,"finished");ep_string(&w,9,"cancelled");(void)send_writer(c,EVENT_LIST_TYPE,&w);
+ /* Inbox: a short Action press asked for the waiting notifications. */
+ w.length=0;ep_string(&w,1,"inbox");ep_fixed32(&w,2,INBOX_EVENT_KEY);ep_string(&w,3,"Inbox");ep_string(&w,5,"mdi:inbox-arrow-down");ep_string(&w,9,"read");(void)send_writer(c,EVENT_LIST_TYPE,&w);
  /* ListEntitiesServicesResponse (#397): the user-defined actions, before ListEntitiesDone. */
  services_list(c);
  (void)send_msg(c,19,NULL,0);
@@ -1147,7 +1184,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  switch(type){case 7:return send_msg(c,8,NULL,0);case 8:return 0;case 5:if(send_msg(c,6,NULL,0))return -1;c->closing=1;return 0;case 9:device_info(c);return 0;case 11:entities(c);return 0;
  /* The lux state goes once on subscribe, then only from light_poll: all_states() runs on every adapter status change.
   * Only clients whose entity list carried the sensor get it (a late-found sensor waits for the next list). */
- case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<6;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->update)update_state(c);if(c->activity){activity_state(c);restless_state(c);}if(c->voice)voice_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);intercom_state(c);room_eq_states(c);le_dnd_follow_invalidate();dnd_states(c,le_dnd_follow(NULL,NULL),dnd_on());time_request(c);return 0;
+ case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<6;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->update)update_state(c);if(c->activity){activity_state(c);restless_state(c);}if(c->voice)voice_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);intercom_state(c);sleep_state(c);room_eq_states(c);le_dnd_follow_invalidate();dnd_states(c,le_dnd_follow(NULL,NULL),dnd_on());time_request(c);return 0;
  case 37:time_response(p,n);return 0;
  /* LightCommandRequest (#395): HA sets the LED ring light; device indicators keep priority. */
  case 32:return led_command(p,n);
@@ -1351,12 +1388,39 @@ static void jobs_tick(void){for(unsigned i=0;i<JOBS;i++){struct io *j=&S.jobs[i]
  if(j->kind==3){S.muted=j->target;S.local_mute_gate=j->target;}if(j->kind==4)S.volume=j->target;if(j->kind==JOB_REPLY)S.reply_volume=j->target;if(j->kind==6){S.output_muted=j->target;S.output_mute_at=S.now;S.volume=j->target?0:S.restore_volume;}
  if(j->kind==JOB_SENDSPIN){int connected=0;char playback[16];S.sendspin_misses=0;S.sendspin_connected=json_get_bool(j->rx,"connected",&connected)>0&&connected;S.sendspin_playing=S.sendspin_connected&&json_get_string(j->rx,"playback",playback,sizeof playback)>0&&!strcmp(playback,"playing");}
  }else if(j->kind==JOB_SENDSPIN){S.sendspin_connected=S.sendspin_playing=0;}else if(j->kind>=3&&j->kind<=6&&S.turn)cancel_turn("adapter_error");io_close(j);all_states();settings_sync();}timer_cleanup_tick();}
+/* ---- Sleep timer ----
+ * Timing is sleep_timer.c. Here: the master volume during the fade (sent only when the whole percent
+ * changes), the dim "sleep" glow (at most every 2 s), the pause at the end (Music Assistant through
+ * Sendspin, so it keeps the position, or this speaker's radio; Bluetooth cannot be paused from here),
+ * the minutes-left sensor and the ended event. The ambient glance carries its own expiry, so a crash
+ * cannot leave the ring lit. */
+static void sleep_state(struct client *c){unsigned char b[16];struct ep_writer w={b,sizeof b,0,0};ep_fixed32(&w,1,SLEEP_TIMER_SENSOR_KEY);put_float(&w,2,(float)le_sleep_minutes_left(&S.sleep,S.now));(void)send_writer(c,25,&w);}
+static void sleep_sync(void){int m=le_sleep_minutes_left(&S.sleep,S.now);if(m==S.sleep_minutes_sent)return;S.sleep_minutes_sent=m;for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].states)sleep_state(&S.clients[i]);}
+static void sleep_glow_clear(void){if(!S.sleep_glow_sent)return;S.sleep_glow_sent=0;(void)job(S.led_path,"ambient","{\"action\":\"clear\",\"id\":\"" SLEEP_GLOW_ID "\"}",0,0);}
+static void sleep_restore(int volume){S.sleep_volume_sent=-1;sleep_glow_clear();if(volume>=0)media_volume(volume);}
+static void sleep_timer_set(int minutes,int fade_seconds){int back=-1;if(le_sleep_start(&S.sleep,S.now,minutes,fade_seconds,&back))return;sleep_restore(back);
+ fprintf(stderr,"esphomed: sleep timer %d min, fade %d s\n",minutes,fade_seconds);sleep_sync();}
+static void sleep_timer_stop(const char *why){int was=S.sleep.state;if(was==LE_SLEEP_IDLE)return;sleep_restore(le_sleep_cancel(&S.sleep));fprintf(stderr,"esphomed: sleep timer cancelled (%s)\n",why);event_send(SLEEP_TIMER_EVENT_KEY,"cancelled");sleep_sync();}
+static void sleep_pause(void){const char *transport=media_transport(1);char args[48];
+ if(transport){snprintf(args,sizeof args,"{\"action\":\"%s\"}",transport);(void)job(S.sendspin_path,"transport",args,0,0);}
+ else if(S.radio_state==2)(void)job(S.radio_path,"pause","{}",0,0);}
+static void sleep_tick(void){int back=-1;enum le_sleep_step step;if(S.sleep.state==LE_SLEEP_IDLE)return;
+ step=le_sleep_tick(&S.sleep,S.now,S.volume,S.media_active||S.sendspin_playing||S.radio_state==2,&back);
+ if(step==LE_SLEEP_FADE_BEGIN){S.sleep_volume_sent=-1;S.sleep_glow_sent=0;S.sleep_glow_at=0;fprintf(stderr,"esphomed: sleep timer fading from volume %d\n",S.sleep.start_volume);}
+ if(step==LE_SLEEP_FINISH){media_volume(0);S.sleep_volume_sent=0;sleep_glow_clear();sleep_pause();fprintf(stderr,"esphomed: sleep timer finished\n");event_send(SLEEP_TIMER_EVENT_KEY,"finished");}
+ if(step==LE_SLEEP_RELEASE){sleep_restore(back);sleep_sync();return;}
+ if(S.sleep.state==LE_SLEEP_FADING){int want=le_sleep_volume(&S.sleep,S.now),glow=le_sleep_glow(&S.sleep,S.now);
+  if(want>=0&&want!=S.sleep_volume_sent){media_volume_send(want);if(S.volume_want<0)S.sleep_volume_sent=want;}
+  if(glow!=S.sleep_glow_sent&&S.now>=S.sleep_glow_at){char args[160];uint64_t left=S.sleep.end_ms>S.now?(S.sleep.end_ms-S.now)/1000U:0;
+   snprintf(args,sizeof args,"{\"action\":\"set\",\"id\":\"" SLEEP_GLOW_ID "\"," SLEEP_GLOW_RGB ",\"brightness\":%d,\"effect\":\"solid\",\"seconds\":%llu}",glow,(unsigned long long)(left+30U));
+   if(!job(S.led_path,"ambient",args,0,0)){S.sleep_glow_sent=glow;S.sleep_glow_at=S.now+2000;}}}
+ sleep_sync();}
 /* Local cancel (#404): buttond sends one "cancel" datagram on an Action press
  * while a request is in progress. Root-only 0600 socket; nothing else is read. */
 static void control_open(void){struct sockaddr_un a;struct stat st;size_t len=S.control_path?strlen(S.control_path):0;if(S.control_fd>=0||S.now<S.control_retry)return;S.control_retry=S.now+1000;if(!len||len>=sizeof a.sun_path)return;
  if(!lstat(S.control_path,&st)){if(!S_ISSOCK(st.st_mode))return;(void)unlink(S.control_path);}
  int fd=socket(AF_UNIX,SOCK_DGRAM|SOCK_NONBLOCK|SOCK_CLOEXEC,0);if(fd<0)return;memset(&a,0,sizeof a);a.sun_family=AF_UNIX;memcpy(a.sun_path,S.control_path,len+1);mode_t old=umask(077);int rc=bind(fd,(struct sockaddr*)&a,sizeof a);umask(old);if(rc){close(fd);return;}S.control_fd=fd;}
-static void control_tick(void){control_open();if(S.control_fd<0)return;for(unsigned i=0;i<4;i++){char m[16];ssize_t n=recv(S.control_fd,m,sizeof m,MSG_DONTWAIT);if(n<0)return;if(n==6&&!memcmp(m,"cancel",6)){if(S.ic_phase)intercom_hang_up("action button",1);else user_cancel("action button");}}}
+static void control_tick(void){control_open();if(S.control_fd<0)return;for(unsigned i=0;i<4;i++){char m[16];ssize_t n=recv(S.control_fd,m,sizeof m,MSG_DONTWAIT);if(n<0)return;if(n==5&&!memcmp(m,"inbox",5)){if(S.inbox_count>0){fprintf(stderr,"esphomed: action button reads the inbox\n");event_send(INBOX_EVENT_KEY,"read");}continue;}if(n==6&&!memcmp(m,"cancel",6)){if(S.sleep.state==LE_SLEEP_FADING||S.sleep.state==LE_SLEEP_HOLDING)sleep_timer_stop("action button");else if(S.ic_phase)intercom_hang_up("action button",1);else user_cancel("action button");}}}
 static int light_read(const char *path){char b[32],*end;long v;if(config_read(path,b,sizeof b)<1)return -1;v=strtol(b,&end,10);if(end==b||v<0||v>1000000)return -1;return (int)v;}
 static void light_poll(void){static const char *const probe[]={"/sys/bus/i2c/devices/0-0039/als_lux","/sys/bus/i2c/devices/1-0039/als_lux"};int lux,big;
  if(S.now<S.light_poll)return;S.light_poll=S.now+LIGHT_POLL_MS;
@@ -1460,7 +1524,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
   char *end;unsigned long p;if(!le_eh_decimal(argv[4]))return 2;p=strtoul(argv[4],&end,10);if(*end||p<1||p>65535)return 2;
   return le_esphome_health(argv[2],argv[3],argv[5],(unsigned)p,argv[6],!strcmp(argv[1],"--process-check"))?0:1;
  }
- memset(&S,0,sizeof S);le_ble_proxy_init(&B);S.owner=-1;S.mdns_fd=-1;S.muted=1;S.privacy=-1;S.radio_state=1;S.active_wake=1;S.restore_volume=66;S.volume_want=-1;S.turn_limit=120000;S.lux=S.lux_sent=-1;S.stop_armed=-1;S.wifi_dbm=S.wifi_sent=WIFI_NONE;snprintf(S.wireless_path,sizeof S.wireless_path,"/proc/net/wireless");snprintf(S.update_root,sizeof S.update_root,"/data/libreecho/update");snprintf(S.update_helper,sizeof S.update_helper,"/usr/local/sbin/libreecho-update-fetch");S.led_r=S.led_g=S.led_b=255;S.led_brightness=100;
+ memset(&S,0,sizeof S);le_ble_proxy_init(&B);S.owner=-1;S.mdns_fd=-1;S.muted=1;S.privacy=-1;S.radio_state=1;S.active_wake=1;S.restore_volume=66;S.volume_want=-1;le_sleep_init(&S.sleep);S.sleep_volume_sent=-1;S.turn_limit=120000;S.lux=S.lux_sent=-1;S.stop_armed=-1;S.wifi_dbm=S.wifi_sent=WIFI_NONE;snprintf(S.wireless_path,sizeof S.wireless_path,"/proc/net/wireless");snprintf(S.update_root,sizeof S.update_root,"/data/libreecho/update");snprintf(S.update_helper,sizeof S.update_helper,"/usr/local/sbin/libreecho-update-fetch");S.led_r=S.led_g=S.led_b=255;S.led_brightness=100;
  S.config_path=getenv("LE_CONFIG_PATH");if(!S.config_path||!S.config_path[0])S.config_path="/etc/libreecho/web-config.json";S.status_path="/run/libreecho/esphome-status.json";snprintf(S.ha_seen_path,sizeof S.ha_seen_path,"/data/libreecho/config/esphome-ha-last-seen");S.control_path="/run/libreecho/esphome-control.sock";S.agent_path=LE_ADAPTER_AGENT_SOCK;S.control_fd=-1;S.audio_path="/run/libreecho/audio.sock";S.wake_path="/run/libreecho/wakeword.sock";S.radio_path="/run/libreecho/radio.sock";S.timer_path="/run/libreecho/timer.sock";S.led_path="/run/libreecho/led.sock";S.mic_path=LE_ADAPTER_MIC_SOCK;S.mdns_path=LE_MDNS_SOCKET;S.bus_path="/run/libreecho-audio/system.pcm";S.privacy_path="/sys/devices/platform/amz_privacy/privacy_state";S.sendspin_path="/run/libreecho/sendspin.sock";S.media_status_path="/run/libreecho-audio/status.json";S.idme_path="/sys/firmware/devicetree/base/idme";S.wake_init_path=WAKE_INIT_DEFAULT;
  for(unsigned i=0;i<CLIENTS;i++)S.clients[i].fd=-1;for(unsigned i=0;i<JOBS;i++)S.jobs[i].fd=-1;S.wake.fd=S.mic.fd=S.timer_cleanup.fd=S.speech.fd=S.aimq.fd=-1;S.speech_reactive=1;S.ring_aim=1;S.button_fd=-1;esp_playback_init(&S.playback);le_intercom_init(&S.ic);S.ic_bus=-1;S.ic_port=LE_INTERCOM_PORT;
  snprintf(S.button_path,sizeof S.button_path,"%s",LE_ADAPTER_BUTTON_EVENT_SOCK);
@@ -1503,7 +1567,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  if(S.now>=S.sendspin_poll+SENDSPIN_POLL_MS){S.sendspin_poll=S.now;if(job(S.sendspin_path,"status","{}",JOB_SENDSPIN,0)&&++S.sendspin_misses>=3)S.sendspin_connected=S.sendspin_playing=0;}
  jobs_tick();media_volume_tick();wake_restart_tick();ble_tick();led_tick();dnd_sync();action_ring_tick();stop_arm_tick();level_tick();activity_tick();
 voice_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
- stream_tick(&S.mic,1);stream_tick(&S.wake,0);control_tick();capture_tick();intercom_tick();
+ stream_tick(&S.mic,1);stream_tick(&S.wake,0);control_tick();capture_tick();intercom_tick();sleep_tick();
  if(!S.turn&&S.owner>=0)(void)server_listen_start();
  duck_hold_tick();
  if(S.turn&&S.now>S.turn_deadline)cancel_turn("timeout");
@@ -1518,7 +1582,8 @@ voice_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake
  if(!S.playing&&S.turn==3)esp_playback_warm(&S.playback,S.bus_path,S.now);
  mdns_tick(port);
  }
- S.ready=0;for(unsigned i=0;i<CLIENTS;i++)client_close(i);
+ S.ready=0;{int back=le_sleep_cancel(&S.sleep);if(back>=0){uint64_t limit=S.now+500;media_volume_send(back);while(S.now<limit){jobs_tick();(void)poll(NULL,0,10);S.now=now_ms();}}}
+ for(unsigned i=0;i<CLIENTS;i++)client_close(i);
  close(listener);if(S.button_fd>=0){close(S.button_fd);unlink(S.button_path);S.button_fd=-1;}intercom_hang_up("exit",1);intercom_bus_close();io_close(&S.wake);io_close(&S.mic);esp_playback_close(&S.playback);duck_release();if(S.mdns_fd>=0)close(S.mdns_fd);if(S.control_fd>=0){close(S.control_fd);(void)unlink(S.control_path);}
  /* No new owners/events during shutdown. Retire unsent jobs, settle sent
   * ones, then clear via the reserved slot. Adapter outage must not hang exit;

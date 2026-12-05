@@ -18,7 +18,7 @@ def listing(self):
  while True:
   t,b=receive(self.s)
   if t==BINARY_LIST:p=fields(b);k=key_of(p[2][0]);binary.append(k);classes[k]=p.get(5,[b''])[0].decode()
-  if t==SENSOR_LIST:sensor.append(key_of(fields(b)[2][0]))
+  if t==SENSOR_LIST and key_of(fields(b)[2][0])!=187:sensor.append(key_of(fields(b)[2][0]))  # 187: sleep timer, always listed
   if t==19:return binary,sensor,classes
 
 def updates(self,seconds=3):

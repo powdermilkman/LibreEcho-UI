@@ -715,6 +715,49 @@ static int voice_request_cancel(const struct context *ctx)
     return n == 6;
 }
 
+/*
+ * Inbox: while Home Assistant has notifications waiting for this Echo,
+ * esphomed's status carries "inbox" above 0 and a short press reads them:
+ * one "inbox" datagram, and esphomed fires the Inbox event for Home Assistant
+ * to speak them. As with the cancel above, anything missing -- no status, a
+ * stopped esphomed, nothing waiting -- returns 0 and the press does its usual
+ * job.
+ */
+static int inbox_read(const struct context *ctx)
+{
+    char status[640];
+    struct sockaddr_un address;
+    int fd, waiting = 0;
+    ssize_t n;
+    size_t length;
+
+    if (!ctx->esphome_status || !ctx->esphome_control)
+        return 0;
+    fd = open(ctx->esphome_status, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0)
+        return 0;
+    n = read(fd, status, sizeof(status) - 1);
+    close(fd);
+    if (n <= 0)
+        return 0;
+    status[n] = '\0';
+    if (json_get_int(status, "inbox", &waiting) <= 0 || waiting <= 0)
+        return 0;
+    length = strlen(ctx->esphome_control);
+    if (!length || length >= sizeof(address.sun_path))
+        return 0;
+    fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return 0;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    memcpy(address.sun_path, ctx->esphome_control, length + 1);
+    n = sendto(fd, "inbox", 5, MSG_DONTWAIT | MSG_NOSIGNAL,
+               (struct sockaddr *)&address, sizeof(address));
+    close(fd);
+    return n == 5;
+}
+
 #define CUE_LOW_HZ   660U
 #define CUE_HIGH_HZ  990U
 #define CUE_MUTE_HZ  440U
@@ -942,6 +985,12 @@ static void run_action(struct context *ctx, const char *action,
         return;
     if (voice_request_cancel(ctx)) {
         le_log_info("buttond: action button cancelled the voice request");
+        return;
+    }
+    /* A long press keeps its own action (usually listen). */
+    if (strcmp(which, "long press") && inbox_read(ctx)) {
+        le_log_info("buttond: action button reads the inbox");
+        action_flourish(ctx);
         return;
     }
     if (!strcmp(action, "listen")) {
