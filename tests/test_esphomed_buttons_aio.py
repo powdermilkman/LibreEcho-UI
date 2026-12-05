@@ -22,7 +22,9 @@ class PinnedButtons(ButtonEvents):
     self.assertEqual([(e.object_id,e.key,e.name,e.event_types) for e in activity],[
      ('voice_assistant',20,'Voice assistant',['wake_word','listening','thinking','replying','finished','stopped']),
      ('playback',21,'Playback',['started','stopped']),
-     ('timer',22,'Timer',['started','updated','cancelled','finished'])])
+     ('timer',22,'Timer',['started','updated','cancelled','finished']),
+     ('sleep_timer_ended',188,'Sleep timer ended',['finished','cancelled']),
+     ('inbox',190,'Inbox',['read'])])
     got=[];client.subscribe_states(lambda s:got.append(s) if isinstance(s,Event) else None)
     self.sender.sendto(b'action long_press',self.button_path)
     end=time.monotonic()+3
