@@ -101,6 +101,8 @@ int le_ble_proxy_subscribe(struct le_ble_proxy *proxy, int client,
         proxy->lease_due_ms = 0;
         proxy->poll_due_ms = 0;
         proxy->scanner_state = LE_BLE_SCANNER_STARTING;
+        proxy->want_active = 0;
+        proxy->active = 0;
     }
     /* Answer every subscribe, repeats included: Home Assistant resubscribes
      * until it has seen a scanner state. */
@@ -108,20 +110,26 @@ int le_ble_proxy_subscribe(struct le_ble_proxy *proxy, int client,
     return 0;
 }
 
-void le_ble_proxy_lease_result(struct le_ble_proxy *proxy, int ok)
+void le_ble_proxy_lease_result(struct le_ble_proxy *proxy, int ok, int active)
 {
     int state = ok ? LE_BLE_SCANNER_RUNNING : LE_BLE_SCANNER_FAILED;
 
-    if (proxy->owner < 0 || proxy->scanner_state == state)
+    active = ok && active;
+    if (proxy->owner < 0 ||
+        (proxy->scanner_state == state && proxy->active == active))
         return;
     proxy->scanner_state = state;
+    proxy->active = active;
     proxy->state_dirty = 1;
 }
 
-void le_ble_proxy_set_mode(struct le_ble_proxy *proxy, int client)
+void le_ble_proxy_set_mode(struct le_ble_proxy *proxy, int client, int mode)
 {
-    if (proxy->owner == client)
-        proxy->state_dirty = 1;
+    if (proxy->owner != client)
+        return;
+    proxy->want_active = mode == 1;
+    proxy->lease_due_ms = 0;  /* apply with the next lease, right away */
+    proxy->state_dirty = 1;
 }
 
 size_t le_ble_proxy_state_message(struct le_ble_proxy *proxy,
@@ -131,9 +139,14 @@ size_t le_ble_proxy_state_message(struct le_ble_proxy *proxy,
 
     if (proxy->owner < 0 || !proxy->state_dirty || !out)
         return 0;
-    /* mode and configured_mode are PASSIVE, the proto3 default. */
+    /* configured_mode stays PASSIVE (the proto3 default): HA's auto mode
+     * returns there after an active window. */
     put_tag(&s, 1, 0);
     put_varint(&s, (uint64_t)proxy->scanner_state);
+    if (proxy->active) {
+        put_tag(&s, 2, 0);
+        put_varint(&s, 1);
+    }
     if (s.error)
         return 0;
     proxy->state_dirty = 0;
@@ -166,8 +179,9 @@ int le_ble_proxy_due(struct le_ble_proxy *proxy, uint64_t now_ms,
     if (now_ms >= proxy->lease_due_ms) {
         proxy->lease_due_ms = now_ms + LE_BLE_LEASE_EVERY_MS;
         written = snprintf(args, args_size,
-                           "{\"enabled\":true,\"ttl_ms\":%u}",
-                           (unsigned)LE_BLE_LEASE_TTL_MS);
+                           "{\"enabled\":true,\"ttl_ms\":%u,\"active\":%s}",
+                           (unsigned)LE_BLE_LEASE_TTL_MS,
+                           proxy->want_active ? "true" : "false");
         if (written < 0 || (size_t)written >= args_size)
             return 0;
         return LE_BLE_JOB_LEASE;
