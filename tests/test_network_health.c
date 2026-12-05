@@ -19,6 +19,7 @@ static struct le_network_health_config fast_config(void)
     config.reassociate_grace_ms = 2000;
     config.interface_down_ms = 500;
     config.interface_grace_ms = 3000;
+    config.lost_reboot_ms = 10000;
     return config;
 }
 
@@ -276,6 +277,110 @@ static int test_disconnect_and_probe_error_never_trigger_recovery(void)
     return 0;
 }
 
+static int become_healthy(struct le_network_health *health, long long now)
+{
+    CHECK(le_network_health_tick(health, now, 1, 1) == LE_NETWORK_HEALTH_PROBE);
+    CHECK(le_network_health_record_probe(health, now, LE_GATEWAY_REACHABLE) ==
+          LE_NETWORK_HEALTH_NONE);
+    return 0;
+}
+
+/* 2026-12-05: the Wi-Fi/BT chip hung, its reset failed and wlan0 vanished.
+ * The gateway ladder never ran because it only acts while associated, so the
+ * Echo stayed offline all night.  A link lost for the whole window on a
+ * device that was online this boot must request the supervised reboot. */
+static int test_lost_link_after_healthy_boot_requests_reboot(void)
+{
+    struct le_network_health health;
+    struct le_network_health_config config = fast_config();
+    long long now;
+
+    le_network_health_init(&health, &config, 0);
+    if (become_healthy(&health, 0))
+        return 1;
+    CHECK(le_network_health_tick(&health, 1000, 0, 0) == LE_NETWORK_HEALTH_NONE);
+    for (now = 2000; now < 11000; now += 1000)
+        CHECK(le_network_health_tick(&health, now, 0, 0) ==
+              LE_NETWORK_HEALTH_NONE);
+    CHECK(le_network_health_tick(&health, 11000, 0, 0) ==
+          LE_NETWORK_HEALTH_REQUEST_REBOOT);
+    CHECK(!strcmp(le_network_health_recovery_stage(&health), "reboot-pending"));
+    le_network_health_finish_reboot_request(&health, 0);
+    CHECK(!strcmp(le_network_health_recovery_stage(&health), "exhausted"));
+    /* One request per outage: a refused request is not retried. */
+    for (now = 12000; now < 60000; now += 1000)
+        CHECK(le_network_health_tick(&health, now, 0, 0) ==
+              LE_NETWORK_HEALTH_NONE);
+    /* Rejoining re-arms it for the next outage. */
+    CHECK(le_network_health_tick(&health, 60000, 1, 1) == LE_NETWORK_HEALTH_PROBE);
+    CHECK(le_network_health_record_probe(&health, 60000, LE_GATEWAY_REACHABLE) ==
+          LE_NETWORK_HEALTH_NONE);
+    CHECK(le_network_health_tick(&health, 61000, 0, 0) == LE_NETWORK_HEALTH_NONE);
+    CHECK(le_network_health_tick(&health, 71000, 0, 0) ==
+          LE_NETWORK_HEALTH_REQUEST_REBOOT);
+    return 0;
+}
+
+static int test_short_outage_and_unproven_boot_never_reboot(void)
+{
+    struct le_network_health health;
+    struct le_network_health_config config = fast_config();
+    long long now;
+
+    /* Never online this boot (wrong password, router off): no reboot loop. */
+    le_network_health_init(&health, &config, 0);
+    for (now = 0; now < 100000; now += 1000)
+        CHECK(le_network_health_tick(&health, now, 0, 0) ==
+              LE_NETWORK_HEALTH_NONE);
+
+    /* A router reboot shorter than the window just rejoins. */
+    le_network_health_init(&health, &config, 0);
+    if (become_healthy(&health, 0))
+        return 1;
+    for (now = 1000; now < 10000; now += 1000)
+        CHECK(le_network_health_tick(&health, now, 0, 0) ==
+              LE_NETWORK_HEALTH_NONE);
+    CHECK(le_network_health_tick(&health, 10000, 1, 1) == LE_NETWORK_HEALTH_PROBE);
+    CHECK(le_network_health_record_probe(&health, 10000, LE_GATEWAY_REACHABLE) ==
+          LE_NETWORK_HEALTH_NONE);
+    for (now = 11000; now < 20500; now += 1000)
+        CHECK(le_network_health_tick(&health, now, 0, 0) ==
+              LE_NETWORK_HEALTH_NONE);
+
+    /* Holding (recovery access point owns the radio) restarts the window. */
+    le_network_health_init(&health, &config, 0);
+    if (become_healthy(&health, 0))
+        return 1;
+    for (now = 1000; now < 40000; now += 1000) {
+        le_network_health_hold_lost(&health);
+        CHECK(le_network_health_tick(&health, now, 0, 0) ==
+              LE_NETWORK_HEALTH_NONE);
+    }
+    return 0;
+}
+
+static int test_healthy_streak_is_measured(void)
+{
+    struct le_network_health health;
+    struct le_network_health_config config = fast_config();
+
+    le_network_health_init(&health, &config, 0);
+    CHECK(le_network_health_healthy_for_ms(&health, 0) == 0);
+    if (become_healthy(&health, 500))
+        return 1;
+    CHECK(le_network_health_tick(&health, 1500, 1, 1) == LE_NETWORK_HEALTH_PROBE);
+    CHECK(le_network_health_record_probe(&health, 1500, LE_GATEWAY_REACHABLE) ==
+          LE_NETWORK_HEALTH_NONE);
+    CHECK(le_network_health_healthy_for_ms(&health, 5000) == 4500);
+    CHECK(le_network_health_tick(&health, 5000, 1, 1) == LE_NETWORK_HEALTH_PROBE);
+    CHECK(le_network_health_record_probe(&health, 5000, LE_GATEWAY_UNREACHABLE) ==
+          LE_NETWORK_HEALTH_NONE);
+    CHECK(le_network_health_healthy_for_ms(&health, 6000) == 0);
+    CHECK(le_network_health_tick(&health, 7000, 0, 0) == LE_NETWORK_HEALTH_NONE);
+    CHECK(le_network_health_healthy_for_ms(&health, 7000) == 0);
+    return 0;
+}
+
 int main(void)
 {
     if (test_healthy_gateway_is_probed_periodically() ||
@@ -286,7 +391,10 @@ int main(void)
         test_unproven_gateway_never_triggers_recovery() ||
         test_unproven_failures_saturate_at_threshold() ||
         test_exhausted_state_can_observe_later_recovery() ||
-        test_disconnect_and_probe_error_never_trigger_recovery())
+        test_disconnect_and_probe_error_never_trigger_recovery() ||
+        test_lost_link_after_healthy_boot_requests_reboot() ||
+        test_short_outage_and_unproven_boot_never_reboot() ||
+        test_healthy_streak_is_measured())
         return 1;
     puts("network health policy: ok");
     return 0;

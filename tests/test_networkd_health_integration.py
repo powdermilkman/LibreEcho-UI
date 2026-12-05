@@ -843,3 +843,58 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def test_lost_link_after_healthy_boot_requests_reboot():
+    # 2026-12-05: the Wi-Fi/BT chip hung and wlan0 vanished; with no
+    # association the gateway ladder never ran and the Echo stayed offline.
+    with tempfile.TemporaryDirectory(prefix="libreecho-networkd-lost-") as temp:
+        directory = Path(temp)
+        process, wpa, adapter, actions, reboot = start_daemon(
+            directory, ",".join("1" for _ in range(64)))
+        try:
+            wait_for(lambda: adapter_request(adapter, 1, "status")["data"]
+                     .get("connectivity") == "healthy",
+                     message="healthy gateway")
+            wpa.connected = False
+            if wpa.monitor_addr:
+                wpa.sock.sendto(
+                    b"<3>CTRL-EVENT-DISCONNECTED bssid=00:00:00:00:00:00 "
+                    b"reason=3 locally_generated=1\n", wpa.monitor_addr)
+            wait_for(reboot.exists, message="lost-link reboot request")
+            assert read_actions(actions) == ["reboot-request"], \
+                read_actions(actions)
+            assert reboot.read_text() == "reboot\n"
+            assert (directory / "network-recovery-reboot.guard").exists()
+            assert "REASSOCIATE" not in wpa.commands
+        finally:
+            stop_daemon(process, wpa)
+
+
+def test_never_online_boot_does_not_reboot_when_link_missing():
+    with tempfile.TemporaryDirectory(prefix="libreecho-networkd-never-") as temp:
+        directory = Path(temp)
+        process, wpa, adapter, actions, reboot = start_daemon(
+            directory, ",".join("1" for _ in range(64)),
+            initial_connected=False)
+        try:
+            time.sleep(0.8)
+            assert not reboot.exists()
+            assert read_actions(actions) == []
+        finally:
+            stop_daemon(process, wpa)
+
+
+def test_sustained_health_releases_reboot_guard():
+    with tempfile.TemporaryDirectory(prefix="libreecho-networkd-guard-") as temp:
+        directory = Path(temp)
+        guard = directory / "network-recovery-reboot.guard"
+        process, wpa, adapter, actions, reboot = start_daemon(
+            directory, ",".join("1" for _ in range(200)),
+            preexisting_guard=True)
+        try:
+            assert guard.exists()
+            wait_for(lambda: not guard.exists(), message="guard released")
+            assert not reboot.exists()
+        finally:
+            stop_daemon(process, wpa)

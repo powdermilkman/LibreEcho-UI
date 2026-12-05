@@ -8,12 +8,16 @@
 #define DEFAULT_REASSOCIATE_GRACE_MS 40LL
 #define DEFAULT_INTERFACE_DOWN_MS 10LL
 #define DEFAULT_INTERFACE_GRACE_MS 40LL
+#define DEFAULT_LOST_REBOOT_MS 200LL
 #else
 #define DEFAULT_PROBE_INTERVAL_MS 15000LL
 #define DEFAULT_FAILURE_THRESHOLD 3
 #define DEFAULT_REASSOCIATE_GRACE_MS 30000LL
 #define DEFAULT_INTERFACE_DOWN_MS 1000LL
 #define DEFAULT_INTERFACE_GRACE_MS 45000LL
+/* wpa_supplicant normally rejoins within a minute; ten minutes without any
+ * association on a device that was online means the radio itself is gone. */
+#define DEFAULT_LOST_REBOOT_MS 600000LL
 #endif
 
 void le_network_health_default_config(struct le_network_health_config *config)
@@ -25,6 +29,7 @@ void le_network_health_default_config(struct le_network_health_config *config)
     config->reassociate_grace_ms = DEFAULT_REASSOCIATE_GRACE_MS;
     config->interface_down_ms = DEFAULT_INTERFACE_DOWN_MS;
     config->interface_grace_ms = DEFAULT_INTERFACE_GRACE_MS;
+    config->lost_reboot_ms = DEFAULT_LOST_REBOOT_MS;
 }
 
 void le_network_health_init(struct le_network_health *health,
@@ -48,6 +53,8 @@ void le_network_health_init(struct le_network_health *health,
         health->config.interface_down_ms = defaults.interface_down_ms;
     if (health->config.interface_grace_ms <= 0)
         health->config.interface_grace_ms = defaults.interface_grace_ms;
+    if (health->config.lost_reboot_ms <= 0)
+        health->config.lost_reboot_ms = defaults.lost_reboot_ms;
     health->phase = LE_NETWORK_HEALTH_IDLE;
     health->next_probe_ms = now_ms;
     health->gateway_reachable = -1;
@@ -64,6 +71,7 @@ static void mark_disconnected(struct le_network_health *health,
     health->gateway_reachable = -1;
     health->consecutive_failures = 0;
     health->healthy_seen = 0;
+    health->healthy_since_ms = 0;
 }
 
 enum le_network_health_action le_network_health_tick(
@@ -86,7 +94,23 @@ enum le_network_health_action le_network_health_tick(
         health->phase != LE_NETWORK_HEALTH_INTERFACE_RECOVERING &&
         !associated) {
         mark_disconnected(health, now_ms);
-        return LE_NETWORK_HEALTH_NONE;
+        if (!health->boot_healthy_seen || health->lost_reboot_tried)
+            return LE_NETWORK_HEALTH_NONE;
+        if (health->lost_since_ms == 0)
+            health->lost_since_ms = now_ms ? now_ms : 1;
+        if (now_ms - health->lost_since_ms < health->config.lost_reboot_ms)
+            return LE_NETWORK_HEALTH_NONE;
+        /* The link has been gone for the whole window on a device that was
+         * online this boot: reassociation and an interface cycle need a
+         * working radio, so go straight to the supervised reboot. */
+        health->lost_reboot_tried = 1;
+        health->phase = LE_NETWORK_HEALTH_REBOOT_PENDING;
+        health->next_probe_ms = 0;
+        return LE_NETWORK_HEALTH_REQUEST_REBOOT;
+    }
+    if (associated) {
+        health->lost_since_ms = 0;
+        health->lost_reboot_tried = 0;
     }
     if (associated && !health->associated) {
         health->associated = 1;
@@ -126,6 +150,9 @@ enum le_network_health_action le_network_health_record_probe(
         health->gateway_reachable = 1;
         health->consecutive_failures = 0;
         health->healthy_seen = 1;
+        health->boot_healthy_seen = 1;
+        if (health->healthy_since_ms == 0)
+            health->healthy_since_ms = now_ms ? now_ms : 1;
         health->phase = LE_NETWORK_HEALTH_IDLE;
         health->transition_deadline_ms = 0;
         health->next_probe_ms = now_ms + health->config.probe_interval_ms;
@@ -133,6 +160,7 @@ enum le_network_health_action le_network_health_record_probe(
     }
 
     health->gateway_reachable = 0;
+    health->healthy_since_ms = 0;
     if (health->consecutive_failures < health->config.failure_threshold)
         ++health->consecutive_failures;
     health->next_probe_ms = now_ms + health->config.probe_interval_ms;
@@ -205,6 +233,21 @@ int le_network_health_reboot_requested(
     const struct le_network_health *health)
 {
     return health && health->phase == LE_NETWORK_HEALTH_REBOOT_REQUESTED;
+}
+
+void le_network_health_hold_lost(struct le_network_health *health)
+{
+    if (health)
+        health->lost_since_ms = 0;
+}
+
+long long le_network_health_healthy_for_ms(
+    const struct le_network_health *health, long long now_ms)
+{
+    if (!health || health->healthy_since_ms == 0 ||
+        health->gateway_reachable != 1 || now_ms < health->healthy_since_ms)
+        return 0;
+    return now_ms - health->healthy_since_ms;
 }
 
 void le_network_health_finish_reboot_request(
