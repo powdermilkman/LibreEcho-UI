@@ -12,7 +12,8 @@ SENSOR_STATE,EVENT_STATE=25,108
 
 def key_of(raw):return struct.unpack('<I',raw)[0]
 
-class SleepTimer(Services):
+class SleepBase(Services):
+ # Shared fixture: a control socket for Action presses and an audiod volume of 40.
  def setUp(self):
   self.ctl_dir=tempfile.mkdtemp(prefix='ess-',dir='/tmp');self.ctl=os.path.join(self.ctl_dir,'c.sock');self.extra_args=['--control-socket',self.ctl];super().setUp()
   self.adapters['audio'].volume=40
@@ -31,6 +32,8 @@ class SleepTimer(Services):
   self.s.settimeout(3);return minutes,events
  def volumes(self):return [r['args']['volume'] for r in self.calls('audio','set_volume')]
  def sleep_glows(self):return [r['args'] for r in self.calls('led','ambient') if r['args'].get('id')=='sleep']
+
+class SleepTimer(SleepBase):
 
  def test_listed_with_their_arguments(self):
   self.subscribe()

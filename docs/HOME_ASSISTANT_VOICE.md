@@ -480,6 +480,20 @@ turns the phrase into the ESPHome action `sleep_timer` (key 185: `minutes`
 - The timer does not survive a restart of the ESPHome service; a restart
   during the fade puts the volume back first.
 
+### Inbox (notifications on the Action button)
+
+ha-libreecho keeps an inbox of notifications for the household and glows the
+ring (the `inbox` ambient glance) while any wait. It tells the Echo how many
+wait with the ESPHome action `set_inbox` (key 189: `count` 0-99). While the
+count is above 0, a short Action press reads them instead of doing its usual
+job: buttond sees `"inbox"` in esphomed's `status.json`, sends one `inbox`
+datagram to esphomed's control socket, and the **Inbox** event
+(`event.<device>_inbox`, key 190) fires `read`; Home Assistant then speaks the
+notifications on this Echo. A long press keeps its own action (usually
+listen), a press during a voice request still cancels it, and a ringing alarm
+is still snoozed first. The count is forgotten when Home Assistant
+disconnects, so a stale inbox never takes over the button.
+
 ### Cancelling a request
 
 A request can be cancelled at any stage, and the light ring then goes straight
