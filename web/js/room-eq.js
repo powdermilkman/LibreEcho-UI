@@ -15,6 +15,11 @@
  *                   action); resolves once all have been asked
  *   select(id)      points getState/startSweep/stopSweep/apply at that Echo
  * and optionally current() -> id of an Echo already chosen.
+ *
+ * getState() may also return voicing_volume (the volume the sweep plays at)
+ * and profile ('radar' or 'biscuit'), so the analysis can take the speaker's
+ * own volume-dependent bass lift out of the measurement; without them it
+ * assumes radar at volume 50 or below.
  */
 (function () {
   'use strict';
@@ -45,7 +50,10 @@
       },
       async getState() {
         const [room, audio] = await Promise.all([call('/audio/room'), call('/audio').catch(() => ({}))]);
-        return { enabled: room.enabled, filters: room.filters, sweep: room.sweep, owner_eq: audio.eq || null };
+        /* reply_volume is the level a reply-class sound like the sweep plays
+           at (the master volume unless a separate reply volume is set). */
+        return { enabled: room.enabled, filters: room.filters, sweep: room.sweep, owner_eq: audio.eq || null,
+          voicing_volume: typeof audio.reply_volume === 'number' ? audio.reply_volume : audio.volume, profile: audio.speaker_profile || null };
       },
       startSweep: repeats => call('/audio/room/sweep', { method: 'POST', body: { repeats } }),
       stopSweep: () => call('/audio/room/sweep', { method: 'DELETE' }),
@@ -213,6 +221,7 @@
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
   async function measure() {
+    await refresh().catch(() => {});
     const p = page.state.sweep, repeats = p.repeats_default;
     const total = p.lead_ms + repeats * (p.sweep_ms + p.gap_ms) + 2500;
     let mic;
@@ -241,6 +250,8 @@
       if (mic.peak() < 0.003) throw new Error('The phone heard almost nothing. Turn the Echo up and check this page may use the microphone.');
       const r = D.analyseRecording(rec, mic.rate, p, repeats);
       if (!r.used) throw new Error('No pass was clear enough (too much noise, or the sweep was not heard). Make the room quieter or turn the Echo up, then try again.');
+      r.voicing_volume = page.state.voicing_volume;
+      r.profile = page.state.profile;
       page.rounds.push(r);
       const dropped = r.passes.filter(x => !x.used).length;
       progress('Used ' + r.used + ' of ' + repeats + ' passes' + (dropped ? ' (' + dropped + ' too noisy)' : '') + '.' +
@@ -265,11 +276,16 @@
     /* Take out the equalisers that were running while measuring, so the
        fit sees the speaker and room alone. */
     const s = page.state, active = s.enabled ? s.filters || [] : [];
-    const undo = g => { const a = D.filtersDb(active, g), b = D.ownerEqDb(s.owner_eq, g); return a.map((v, i) => v + b[i]); };
+    /* ...and the speaker's own volume-dependent bass lift, which is part of
+       its designed sound, not the room's. */
+    const first = page.rounds[0] || {};
+    const undo = g => { const a = D.filtersDb(active, g), b = D.ownerEqDb(s.owner_eq, g), c = D.voicingDb(first.profile, first.voicing_volume, g); return a.map((v, i) => v + b[i] + c[i]); };
     const u1 = undo(fitGrid), u2 = undo(plotGrid);
     const meas = D.smoothDb(all.power, all.binHz, fitGrid, 12).map((v, i) => v - u1[i]);
     const plot = D.smoothDb(all.power, all.binHz, plotGrid, 6).map((v, i) => v - u2[i]);
-    const res = D.fit(fitGrid, meas, { allowBoost: $('#room-allow-boost').checked });
+    const full = D.fit(fitGrid, meas, { allowBoost: $('#room-allow-boost').checked });
+    const strength = Number($('#room-strength').value) || 0.5, filters = D.scaleFilters(full.filters, strength), h = D.filtersDb(filters, fitGrid);
+    const res = { filters, target: full.target, corrected: meas.map((v, i) => v + h[i]) };
     page.result = res;
     draw(fitGrid, meas, res, plotGrid, plot);
     const rows = $('#room-filter-rows');
@@ -345,6 +361,7 @@
     $('#room-cancel').onclick = () => { page.cancelled = true; transport.stopSweep().catch(() => {}); };
     $('#room-reset').onclick = () => { page.rounds = []; page.result = null; $('#room-result').hidden = true; progress(''); };
     $('#room-allow-boost').onchange = analyse;
+    $('#room-strength').onchange = analyse;
     $('#room-apply').onclick = () => page.result && apply({ enabled: true, filters: page.result.filters }, 'Applied. Play some music and flip Room tuning off and on to compare.');
     $('#room-enabled').onchange = e => apply({ enabled: e.target.checked }, e.target.checked ? 'Room tuning is on.' : 'Room tuning is off.');
   }
