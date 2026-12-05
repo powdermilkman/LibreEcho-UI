@@ -1466,11 +1466,24 @@ bounded recovery: wpa reassociation, then a one-second interface down/up cycle.
 If the gateway is still unreachable after both grace periods, `networkd` tries
 to atomically reserve `/data/libreecho/network-recovery-reboot.guard` before
 submitting `/tmp/reboot.request` to the initramfs reboot supervisor. A successful
-submission reports `recovery_stage: reboot-requested`. The persistent guard is
-not cleared automatically: if recovery exhausts again after a later daemon or
-device restart, `networkd` reports `recovery_stage: exhausted` and does not
-request another recovery reboot until an operator has diagnosed the failure and
-explicitly removes the guard. A failed or colliding request also reports
+submission reports `recovery_stage: reboot-requested`.
+
+The same guarded reboot is requested when the Wi-Fi link itself is lost: once
+this boot has observed a healthy gateway, if the device then stays without any
+association (including the interface disappearing, as when the MT8163
+Wi-Fi/Bluetooth chip hangs and its whole-chip reset fails) for 10 minutes,
+`networkd` skips reassociation and the interface cycle, which need a working
+radio, and requests the reboot directly. A boot that never reached the gateway
+never triggers it, the timer is held while the recovery access point owns the
+radio, an explicit `disconnect` resets it, and only one request is made per
+outage.
+
+The guard is released once the gateway has answered without a failure for one
+hour, so a recovery reboot that worked restores the budget for the next outage.
+If the network never stays healthy that long, the guard persists: recovery that
+exhausts again after a later daemon or device restart reports
+`recovery_stage: exhausted` and does not request another recovery reboot until
+the network recovers or an operator removes the guard. A failed or colliding request also reports
 `exhausted`; liveness probes continue so a later healthy reply clears the
 recovery state without reissuing the failed reboot request. An existing request
 is accepted only when its exact content is `reboot`. Each recovery action is

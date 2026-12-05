@@ -69,12 +69,15 @@
 #ifdef LE_NETWORKD_TESTING
 #define NETWORK_ADOPT_GRACE_MS 200LL
 #define NETWORK_ADOPT_RETRY_MS 500LL
+#define NETWORK_GUARD_RELEASE_MS 300LL
 #else
 /* An association that finished after the boot-time DHCP window (or any
  * association networkd did not drive) leaves wlan0 without an address; adopt
  * it with a daemon-owned DHCP after this grace, retrying on failure. */
 #define NETWORK_ADOPT_GRACE_MS 10000LL
 #define NETWORK_ADOPT_RETRY_MS 30000LL
+/* A recovery reboot that led to an hour of healthy network earns the next. */
+#define NETWORK_GUARD_RELEASE_MS 3600000LL
 #endif
 #define SCAN_TIMEOUT_MS 12000
 #define SCAN_POLL_MS 1800
@@ -226,6 +229,7 @@ struct daemon_ctx {
     char wpa_path[PATH_MAX];
     char reboot_request_path[PATH_MAX];
     char reboot_guard_path[PATH_MAX];
+    int reboot_guard_checked;
     char interface[IFNAMSIZ];
     int foreground;
     int network_id;
@@ -1663,6 +1667,35 @@ static void maybe_restore_default_route(struct daemon_ctx *ctx, int associated,
     refresh_and_broadcast(ctx, "network_changed");
 }
 
+static int interface_exists(const char *name)
+{
+    char path[PATH_MAX];
+
+    if (snprintf(path, sizeof(path), "/sys/class/net/%s", name) >=
+        (int)sizeof(path))
+        return 0;
+    return access(path, F_OK) == 0;
+}
+
+/* The recovery reboot guard stops a reboot loop when the network never
+ * comes back.  Once the gateway has answered steadily for an hour the last
+ * recovery clearly worked, so the budget is handed back for the next
+ * outage instead of being spent for the device's lifetime. */
+static void maybe_release_reboot_guard(struct daemon_ctx *ctx, long long now_ms)
+{
+    if (ctx->reboot_guard_checked ||
+        le_network_health_healthy_for_ms(&ctx->health, now_ms) <
+            NETWORK_GUARD_RELEASE_MS)
+        return;
+    ctx->reboot_guard_checked = 1;
+    if (unlink(ctx->reboot_guard_path) == 0)
+        le_log_info("networkd: network healthy for %lld s; recovery reboot budget restored",
+                    (long long)(NETWORK_GUARD_RELEASE_MS / 1000));
+    else if (errno != ENOENT)
+        le_log_warn("networkd: unable to clear recovery reboot guard: %s",
+                    strerror(errno));
+}
+
 static void check_network_health(struct daemon_ctx *ctx, long long now_ms)
 {
     struct network_state before = ctx->state;
@@ -1718,8 +1751,18 @@ static void check_network_health(struct daemon_ctx *ctx, long long now_ms)
         record_gateway_probe(ctx, LE_GATEWAY_UNREACHABLE, now_ms);
         return;
     }
+    /* The recovery access point takes the radio away from the client on
+     * purpose; that is not a lost link. */
+    if (ctx->recovery_configured &&
+        ctx->recovery.mode != LE_RECOVERY_MODE_CLIENT)
+        le_network_health_hold_lost(&ctx->health);
+    maybe_release_reboot_guard(ctx, now_ms);
     action = le_network_health_tick(&ctx->health, now_ms, associated,
                                     ctx->state.gateway[0] != '\0');
+    if (action == LE_NETWORK_HEALTH_REQUEST_REBOOT && !associated)
+        le_log_error("networkd: Wi-Fi link gone for %lld s after this boot was online (interface %s); requesting recovery reboot",
+                     ctx->health.config.lost_reboot_ms / 1000,
+                     interface_exists(ctx->interface) ? "present" : "missing");
     if (action == LE_NETWORK_HEALTH_PROBE) {
         if (!ctx->state.gateway[0]) {
             record_gateway_probe(ctx, LE_GATEWAY_UNREACHABLE, now_ms);
