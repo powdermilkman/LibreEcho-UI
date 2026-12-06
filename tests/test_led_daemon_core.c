@@ -1104,6 +1104,46 @@ int main(void)
                           "an invalid stored auto-off time is ignored");
     }
 
+    /* ---- 11. Spoken audio hold: Home Assistant hides the visualiser for an
+       audiobook without touching the saved setting, and releases it. */
+    reset(&ctx);
+    ctx.visualizer_enabled = 1;
+    build_v2(frame, sizeof(frame), 1U, 1000U, 77U);
+    fire(&ctx, frame);
+    require_condition(ctx.music_active && ctx.visualizer_active,
+                      "music frames show before the hold");
+    fire(&ctx, "{\"v\":1,\"id\":1,\"cmd\":\"set_visualizer_hold\",\"args\":"
+               "{\"held\":true}}");
+    require_condition(response_ok() && ctx.visualizer_held &&
+                          !ctx.music_active && !ctx.visualizer_active,
+                      "the hold stops the music scene at once");
+    require_condition(ctx.visualizer_enabled,
+                      "the hold leaves the saved visualiser setting on");
+    build_v2(frame, sizeof(frame), 2U, 1100U, 77U);
+    fire(&ctx, frame);
+    require_condition(response_ok() && !ctx.music_active && !ctx.visualizer_active,
+                      "v2 frames are dropped while held");
+    fire(&ctx, "{\"v\":1,\"id\":1,\"cmd\":\"visualizer\",\"args\":"
+               "{\"action\":\"frame\",\"owner\":\"music\","
+               "\"levels\":\"ff0000ff0000ff0000ff0000\",\"brightness\":50}}");
+    require_condition(response_ok() && !ctx.visualizer_active,
+                      "legacy frames are dropped while held");
+    fire(&ctx, "{\"v\":1,\"id\":1,\"cmd\":\"status\"}");
+    require_condition(strstr(last_response, "\"visualizer_held\":true") != NULL,
+                      "status reports the hold");
+    fire(&ctx, "{\"v\":1,\"id\":1,\"cmd\":\"set_visualizer_hold\",\"args\":"
+               "{\"held\":\"yes\"}}");
+    require_condition(!response_ok() && ctx.visualizer_held,
+                      "a non-boolean hold is refused");
+    fire(&ctx, "{\"v\":1,\"id\":1,\"cmd\":\"set_visualizer_hold\",\"args\":"
+               "{\"held\":false}}");
+    require_condition(response_ok() && !ctx.visualizer_held,
+                      "the hold releases");
+    build_v2(frame, sizeof(frame), 3U, 1200U, 77U);
+    fire(&ctx, frame);
+    require_condition(ctx.music_active && ctx.visualizer_active,
+                      "music frames show again after the release");
+
     puts("LED daemon core: ok");
     return 0;
 }

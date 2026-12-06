@@ -387,6 +387,11 @@ struct daemon_context {
     double aim_weight;
     double aim_rendered_at;
     int visualizer_enabled;
+    /* Home Assistant says the player is reading an audiobook or podcast:
+       music frames are dropped like a disabled visualiser, but the saved
+       setting is left alone.  Never persisted; esphomed clears it when Home
+       Assistant goes away. */
+    int visualizer_held;
     int visualizer_active;
     char visualizer_owner[32];
     unsigned int visualizer_brightness;
@@ -3746,7 +3751,7 @@ static void start_visualizer(struct daemon_context *ctx,
     double since_frame = now - ctx->visualizer_last_frame;
     size_t i;
 
-    if (!ctx->visualizer_enabled)
+    if (!ctx->visualizer_enabled || ctx->visualizer_held)
         return;
 
     /* A v1 spectrum frame supersedes a v2 music stream. */
@@ -3892,7 +3897,7 @@ static void start_music_v2(struct daemon_context *ctx,
                            unsigned int brightness, const char *owner,
                            double now)
 {
-    if (!ctx->visualizer_enabled)
+    if (!ctx->visualizer_enabled || ctx->visualizer_held)
         return;
     if (!ctx->music_active || features->session != ctx->music_session) {
         le_music_director_reset(&ctx->music_director, features->session, NULL);
@@ -3929,12 +3934,8 @@ static void stop_visualizer(struct daemon_context *ctx, const char *owner,
         apply_base_layer(ctx, now);
 }
 
-static void set_visualizer_enabled(struct daemon_context *ctx, int enabled,
-                                   double now)
+static void clear_visualizer(struct daemon_context *ctx, double now)
 {
-    ctx->visualizer_enabled = enabled;
-    if (enabled)
-        return;
     stop_visualizer(ctx, NULL, now);
     memset(ctx->visualizer_levels, 0, sizeof(ctx->visualizer_levels));
     memset(ctx->visualizer_smoothed, 0, sizeof(ctx->visualizer_smoothed));
@@ -3950,6 +3951,24 @@ static void set_visualizer_enabled(struct daemon_context *ctx, int enabled,
     ctx->visualizer_flux_ema = 0;
     ctx->music_active = 0;
     le_music_stream_reset(&ctx->music_stream);
+}
+
+static void set_visualizer_enabled(struct daemon_context *ctx, int enabled,
+                                   double now)
+{
+    ctx->visualizer_enabled = enabled;
+    if (!enabled)
+        clear_visualizer(ctx, now);
+}
+
+/* Spoken audio (audiobook, podcast) is playing: hide the music visualiser
+   until it is released.  The ring falls back to its resting layer at once. */
+static void set_visualizer_held(struct daemon_context *ctx, int held,
+                                double now)
+{
+    ctx->visualizer_held = held ? 1 : 0;
+    if (held)
+        clear_visualizer(ctx, now);
 }
 
 static void start_test(struct daemon_context *ctx, double now)
@@ -4073,7 +4092,8 @@ static int status_json(const struct daemon_context *ctx, char *out,
         "\"animation_active\":%s,\"animation_profile\":\"%s\","
         "\"startup_animation_active\":%s,"
         "\"pattern_active\":%s,\"pattern\":\"%s\",\"pattern_owner\":\"%s\","
-        "\"visualizer_enabled\":%s,\"visualizer_active\":%s,"
+        "\"visualizer_enabled\":%s,\"visualizer_held\":%s,"
+        "\"visualizer_active\":%s,"
         "\"visualizer_owner\":\"%s\","
         "\"visualizer_mood\":\"%s\","
         "\"speech_reactive\":%s,\"speech_style\":\"%s\","
@@ -4104,6 +4124,7 @@ static int status_json(const struct daemon_context *ctx, char *out,
         ctx->pattern_active ? "true" : "false", pattern_name(ctx->pattern_kind),
         ctx->pattern_owner,
         ctx->visualizer_enabled ? "true" : "false",
+        ctx->visualizer_held ? "true" : "false",
         ctx->visualizer_active ? "true" : "false", ctx->visualizer_owner,
         ctx->visualizer_active &&
                 ctx->visualizer_mood >= 0 &&
@@ -4418,6 +4439,19 @@ static int handle_request(struct daemon_context *ctx, int fd,
                              enabled
                                  ? "{\"visualizer_enabled\":true}"
                                  : "{\"visualizer_enabled\":false}",
+                             NULL);
+    }
+
+    if (strcmp(request.command, "set_visualizer_hold") == 0) {
+        int held;
+        if (!request.have_args ||
+            json_get_boolean(request.args, "held", &held) != 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "held must be boolean");
+        set_visualizer_held(ctx, held, now);
+        return send_response(fd, request.id, 1,
+                             held ? "{\"visualizer_held\":true}"
+                                  : "{\"visualizer_held\":false}",
                              NULL);
     }
 
