@@ -494,6 +494,17 @@ listen), a press during a voice request still cancels it, and a ringing alarm
 is still snoozed first. The count is forgotten when Home Assistant
 disconnects, so a stale inbox never takes over the button.
 
+### No music visuals for audiobooks
+
+The light ring's music visualiser is meant for music. When this Echo's Music
+Assistant player is reading an audiobook or a podcast, ha-libreecho calls the
+ESPHome action `set_spoken_audio` (key 191: `active` true or false), and the
+ring stays on its resting look instead of dancing to the narrator. ledd holds
+the visualiser off (`set_visualizer_hold`) without touching the saved **Music
+visualizer** setting, so music brings it straight back. The hold is released
+when Home Assistant disconnects. In Home Assistant the per-Echo switch **Music
+visuals off for audiobooks** (on by default) turns this off.
+
 ### Cancelling a request
 
 A request can be cancelled at any stage, and the light ring then goes straight
