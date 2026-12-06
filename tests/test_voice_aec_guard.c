@@ -338,10 +338,10 @@ int main(void)
         CHECK(moves_after_settle == 0);
         CHECK(guard2.last_peak_sample >=
                   (int)(LE_VOICE_AEC_GUARD_TARGET_SAMPLES -
-                        LE_VOICE_AEC_GUARD_TOLERANCE_SAMPLES) &&
+                        LE_VOICE_AEC_GUARD_EARLY_SAMPLES) &&
               guard2.last_peak_sample <=
                   (int)(LE_VOICE_AEC_GUARD_TARGET_SAMPLES +
-                        LE_VOICE_AEC_GUARD_TOLERANCE_SAMPLES));
+                        LE_VOICE_AEC_GUARD_LATE_SAMPLES));
         CHECK(mic_energy > clean_energy * 100.0);
         /* The learned delay is kept for the next playback session. */
         CHECK(ref2.holdback_samples > 400);
@@ -441,12 +441,115 @@ int main(void)
         CHECK(guard4.delay_moves >= 1);
         CHECK(guard4.last_peak_sample >=
                   (int)(LE_VOICE_AEC_GUARD_TARGET_SAMPLES -
-                        LE_VOICE_AEC_GUARD_TOLERANCE_SAMPLES) &&
+                        LE_VOICE_AEC_GUARD_EARLY_SAMPLES) &&
               guard4.last_peak_sample <=
                   (int)(LE_VOICE_AEC_GUARD_TARGET_SAMPLES +
-                        LE_VOICE_AEC_GUARD_TOLERANCE_SAMPLES));
+                        LE_VOICE_AEC_GUARD_LATE_SAMPLES));
         le_voice_reference_close(&ref4);
         le_voice_aec_destroy(&aec4);
+    }
+
+    /*
+     * An echo 24 ms in, just past the tolerance, under room noise: one move
+     * to 10 ms, and then it must stay put.  A filter kept across a small move still showed
+     * its old peak at the next check, so the cursor used to creep 10 ms a
+     * check without end (240 -> 418 ms on a real Echo).
+     */
+    {
+        struct le_voice_reference ref5;
+        struct le_voice_aec_guard guard5;
+        struct le_voice_aec aec5;
+        char sock5[108];
+        const int64_t echo_delay = 384;
+        int64_t start, holdback_after_first = -1;
+        uint64_t t = 80000000000ULL;
+        uint64_t packet_ns = t;
+        uint32_t sequence = 0;
+        unsigned int frames, moves_late = 0;
+        uint32_t room = 0x31534d53U;
+        double mic_energy = 0.0, clean_energy = 0.0;
+
+        memset(&ref5, 0, sizeof(ref5));
+        ref5.fd = -1;
+        memset(&aec5, 0, sizeof(aec5));
+        CHECK(snprintf(sock5, sizeof(sock5), "%s/ref5.sock", root) > 0);
+        CHECK(le_voice_reference_open(&ref5, sock5) == 0);
+        CHECK(le_voice_aec_init(&aec5, LE_VOICE_AEC_FRAME_SAMPLES,
+                                LE_VOICE_AEC_DEFAULT_FILTER_SAMPLES) == 0);
+        le_voice_aec_guard_init(&guard5, "");
+        for (frames = 0; frames < 4; ++frames) {
+            CHECK(send_noise_packet(sender, sock5, sequence++, packet_ns) == 0);
+            packet_ns += 42666666ULL;
+        }
+        CHECK(le_voice_reference_drain(&ref5) == 4);
+        (void)le_voice_aec_guard_update(&guard5, &aec5, &ref5, 1, t);
+        ref5.cursor = (int64_t)ref5.written - 400;
+        start = ref5.cursor;
+        for (frames = 0; frames < 3000; ++frames) {
+            int16_t mic[LE_VOICE_AEC_FRAME_SAMPLES];
+            int16_t far_end[LE_VOICE_AEC_FRAME_SAMPLES];
+            int16_t clean[LE_VOICE_AEC_FRAME_SAMPLES];
+            int64_t k0 = (int64_t)frames * LE_VOICE_AEC_FRAME_SAMPLES;
+            unsigned int moves = guard5.delay_moves;
+            size_t j;
+
+            while ((int64_t)ref5.written <
+                   start + k0 + 2 * (int64_t)LE_VOICE_AEC_FRAME_SAMPLES) {
+                CHECK(send_noise_packet(sender, sock5, sequence++,
+                                        packet_ns) == 0);
+                packet_ns += 42666666ULL;
+                CHECK(le_voice_reference_drain(&ref5) == 1);
+            }
+            for (j = 0; j < LE_VOICE_AEC_FRAME_SAMPLES; ++j) {
+                int64_t at = start + k0 + (int64_t)j - echo_delay;
+
+                int echo = at < 0 ? 0 : ref5.ring[(uint64_t)at &
+                    (LE_VOICE_REFERENCE_RING_SAMPLES - 1U)] / 2;
+
+                /* Room noise as loud as the echo slows the filter down,
+                 * as music does on the real speaker. */
+                room = room * 1664525U + 1013904223U;
+                mic[j] = (int16_t)(echo + (int)((room >> 16) % 8001) - 4000);
+            }
+            t += 10000000ULL;
+            (void)le_voice_aec_guard_update(&guard5, &aec5, &ref5, 1, t);
+            le_voice_reference_read(&ref5, far_end,
+                                    LE_VOICE_AEC_FRAME_SAMPLES);
+            le_voice_aec_process(&aec5, mic, far_end, clean);
+            (void)le_voice_aec_guard_track(&guard5, &aec5, &ref5, mic,
+                                           far_end, clean,
+                                           LE_VOICE_AEC_FRAME_SAMPLES, t);
+            if (guard5.delay_moves != moves) {
+                if (holdback_after_first < 0)
+                    holdback_after_first = ref5.holdback_samples;
+                else
+                    ++moves_late;
+            }
+            if (frames >= 2000) {
+                for (j = 0; j < LE_VOICE_AEC_FRAME_SAMPLES; ++j) {
+                    mic_energy += (double)mic[j] * mic[j];
+                    clean_energy += (double)clean[j] * clean[j];
+                }
+            }
+        }
+        printf("voice_aec_guard: echo at 24 ms: %u move(s), holdback %.1f ms "
+               "after the first, %.1f ms at the end, peak now %.1f ms, "
+               "%.1f dB removed over the last 10 s\n",
+               guard5.delay_moves, holdback_after_first / 16.0,
+               ref5.holdback_samples / 16.0,
+               guard5.last_peak_sample / 16.0,
+               10.0 * log10(mic_energy / (clean_energy + 1.0)));
+        CHECK(guard5.delay_moves == 1);
+        CHECK(moves_late == 0);
+        CHECK(ref5.holdback_samples == holdback_after_first);
+        CHECK(guard5.last_peak_sample >=
+                  (int)(LE_VOICE_AEC_GUARD_TARGET_SAMPLES -
+                        LE_VOICE_AEC_GUARD_EARLY_SAMPLES) &&
+              guard5.last_peak_sample <=
+                  (int)(LE_VOICE_AEC_GUARD_TARGET_SAMPLES +
+                        LE_VOICE_AEC_GUARD_LATE_SAMPLES));
+        le_voice_reference_close(&ref5);
+        le_voice_aec_destroy(&aec5);
     }
 
     /*

@@ -18,14 +18,22 @@
  * the filter: late enough that the speaker's own pre-ringing still fits, early
  * enough that the rest of the 200 ms tail models the room instead of plain
  * delay.  Once a second of playback (after two seconds to converge) the
- * filter's peak is read; a clear peak more than the tolerance away moves the
- * reference cursor so the peak lands on the target.  A move larger than
- * LE_VOICE_AEC_GUARD_RESET_SAMPLES leaves the learned weights pointing at the
- * wrong taps, so the filter is reset then.
+ * filter's peak is read; a clear peak before 4 ms or after 22 ms moves the
+ * reference cursor so the peak lands on the target.  Anywhere between is
+ * fine for cancelling, and moving costs a filter reset.
+ *
+ * Every move resets the filter.  Its learned weights still hold the echo
+ * at the old tap, and Speex takes many seconds to move it, so a filter kept
+ * after a small move showed the same peak at the next check and the cursor
+ * walked 10 ms a check (a real Echo went from 240 to 418 ms in two minutes
+ * of music, with ERLE falling to 0 dB).  And holdback never goes past
+ * LE_VOICE_AEC_GUARD_MAX_HOLDBACK_SAMPLES, far beyond any real echo path.
  */
 #define LE_VOICE_AEC_GUARD_TARGET_SAMPLES 160U
-#define LE_VOICE_AEC_GUARD_TOLERANCE_SAMPLES 48U
-#define LE_VOICE_AEC_GUARD_RESET_SAMPLES 160U
+#define LE_VOICE_AEC_GUARD_EARLY_SAMPLES 96U
+#define LE_VOICE_AEC_GUARD_LATE_SAMPLES 192U
+#define LE_VOICE_AEC_GUARD_STEADY_SAMPLES 48U
+#define LE_VOICE_AEC_GUARD_MAX_HOLDBACK_SAMPLES 8000
 #define LE_VOICE_AEC_GUARD_SETTLE_FRAMES 200U
 #define LE_VOICE_AEC_GUARD_CHECK_FRAMES 100U
 /*
@@ -35,7 +43,7 @@
  * energy (18 dB; a converged filter on real echo shows 20-30+ dB).  On top,
  * either the filter is already removing echo (ERLE, mic over output energy
  * across the last check window, 6 dB = 4x) or the peak sat in the same place
- * (within the tolerance) for LE_VOICE_AEC_GUARD_REPEAT_CHECKS checks in a
+ * (within LE_VOICE_AEC_GUARD_STEADY_SAMPLES) for LE_VOICE_AEC_GUARD_REPEAT_CHECKS checks in a
  * row.  The second way matters: an echo near the end of the tail can only be
  * modelled in part, so ERLE stays low (1.2 dB on a real Echo with the peak at
  * 184.5 ms, 23 dB clear) until the move it would be waiting for.  A chance
