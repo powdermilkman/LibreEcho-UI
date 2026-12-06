@@ -105,7 +105,6 @@ int le_voice_aec_guard_track(struct le_voice_aec_guard *guard,
     unsigned int peak = 0;
     float ratio = 0.0f;
     int64_t delta;
-    unsigned int distance;
     char line[160];
 
     if (!guard || !aec || !reference)
@@ -142,7 +141,7 @@ int le_voice_aec_guard_track(struct le_voice_aec_guard *guard,
         }
         if (guard->steady_peak_checks > 0 &&
             abs((int)peak - guard->steady_peak_sample) <=
-                (int)LE_VOICE_AEC_GUARD_TOLERANCE_SAMPLES) {
+                (int)LE_VOICE_AEC_GUARD_STEADY_SAMPLES) {
             ++guard->steady_peak_checks;
         } else {
             guard->steady_peak_sample = (int)peak;
@@ -153,33 +152,31 @@ int le_voice_aec_guard_track(struct le_voice_aec_guard *guard,
             return 0;
     }
     delta = (int64_t)peak - (int64_t)LE_VOICE_AEC_GUARD_TARGET_SAMPLES;
-    distance = (unsigned int)(delta < 0 ? -delta : delta);
-    if (distance <= LE_VOICE_AEC_GUARD_TOLERANCE_SAMPLES)
+    if (delta >= -(int64_t)LE_VOICE_AEC_GUARD_EARLY_SAMPLES &&
+        delta <= (int64_t)LE_VOICE_AEC_GUARD_LATE_SAMPLES)
         return 0;
     /* Peak later than the target: the reference leads the echo by too
      * much, so read older reference (move the cursor back), and the other
      * way round. */
+    if (reference->holdback_samples + delta >
+        (int64_t)LE_VOICE_AEC_GUARD_MAX_HOLDBACK_SAMPLES) {
+        guard->steady_peak_checks = 0;
+        return 0;
+    }
     le_voice_reference_shift(reference, -delta);
     ++guard->delay_moves;
     guard->steady_peak_checks = 0;
     guard->window_mic = guard->window_clean = 0.0;
-    if (distance > LE_VOICE_AEC_GUARD_RESET_SAMPLES) {
-        le_voice_aec_reset(aec);
-        ++guard->aec_resets;
-        ++guard->delay_resets;
-        guard->frames_since_move = 0;
-    } else {
-        /* Small drift: the weights are nearly right, give them a second. */
-        guard->frames_since_move = LE_VOICE_AEC_GUARD_SETTLE_FRAMES -
-                                   LE_VOICE_AEC_GUARD_CHECK_FRAMES;
-    }
+    /* Always start the filter over (see LE_VOICE_AEC_GUARD_TARGET_SAMPLES). */
+    le_voice_aec_reset(aec);
+    ++guard->aec_resets;
+    ++guard->delay_resets;
+    guard->frames_since_move = 0;
     snprintf(line, sizeof(line),
              "AEC delay: echo peak at %.1f ms (%.0f dB clear), reference "
-             "moved %+.1f ms, holdback now %.1f ms%s",
+             "moved %+.1f ms, holdback now %.1f ms, filter reset",
              peak / 16.0, 10.0 * log10((double)ratio), -delta / 16.0,
-             reference->holdback_samples / 16.0,
-             distance > LE_VOICE_AEC_GUARD_RESET_SAMPLES ? ", filter reset"
-                                                          : "");
+             reference->holdback_samples / 16.0);
     guard_log(guard, now_ns, line, reference->discontinuities);
     return 1;
 }
