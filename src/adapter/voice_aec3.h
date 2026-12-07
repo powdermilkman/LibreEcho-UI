@@ -1,0 +1,33 @@
+#ifndef LIBREECHO_VOICE_AEC3_H
+#define LIBREECHO_VOICE_AEC3_H
+
+/*
+ * WebRTC AEC3 (webrtc-audio-processing 1.x), behind a C interface so
+ * waked's C code can choose it in place of the Speex canceller.  Built only
+ * when LE_VOICE_AEC3 is defined (the Makefile does so when
+ * ARM_WEBRTC_APM_LIBS / WEBRTC_APM_LIBS name the library).
+ *
+ * Frames are 10 ms of 16 kHz mono (160 samples), the same as Speex's.  AEC3
+ * finds the echo delay itself; the reference only has to lead the echo.
+ */
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+void *le_voice_aec3_create(void);
+/* Noise suppressor on the output (moderate), on or off. */
+void le_voice_aec3_set_noise_suppression(void *aec3, int enabled);
+/* One 160-sample frame: the reference that played, then the microphone. */
+int le_voice_aec3_process(void *aec3, const int16_t *microphone,
+                          const int16_t *reference, int16_t *output);
+/* AEC3's own echo estimate: ERLE in dB and delay in ms; -1 if unknown. */
+int le_voice_aec3_stats(void *aec3, double *erle_db, int *delay_ms);
+void le_voice_aec3_destroy(void *aec3);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
