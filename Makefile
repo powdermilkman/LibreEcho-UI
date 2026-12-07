@@ -1152,7 +1152,7 @@ $(BUILD)/waked.mww.arm.o: src/adapter/adapter.h \
 	src/adapter/wake_led.h \
 	src/adapter/wake_worker.h src/json.h
 $(BUILD)/wake_arbiter.mww.arm.o: src/adapter/wake_arbiter.h src/peer_auth.h
-$(BUILD)/voice_aec.mww.arm.o: src/adapter/voice_aec.h
+$(BUILD)/voice_aec.mww.arm.o: src/adapter/voice_aec.h src/adapter/voice_aec3.h
 $(BUILD)/voice_aec_guard.mww.arm.o: src/adapter/voice_aec_guard.h \
 	src/adapter/voice_aec.h src/adapter/voice_reference.h
 $(BUILD)/knock_detector.mww.arm.o: src/adapter/knock_detector.h
@@ -1163,13 +1163,56 @@ $(BUILD)/wake_worker.mww.arm.o: src/adapter/wake_worker.h \
 	src/adapter/wake_engine.h src/adapter/tuner_trace.h
 $(BUILD)/tuner_trace.mww.arm.o: src/adapter/tuner_trace.h
 
+# WebRTC AEC3 for the device daemon (optional).  The build passes
+# ARM_WEBRTC_APM_CFLAGS / ARM_WEBRTC_APM_LIBS, normally from
+# `pkg-config --static webrtc-audio-processing-1` against a static ARM
+# prefix; left empty, waked has the Speex canceller only.
+ARM_WEBRTC_APM_CFLAGS ?=
+ARM_WEBRTC_APM_LIBS ?=
+ifneq ($(strip $(ARM_WEBRTC_APM_LIBS)),)
+MWW_AEC3_DEFINE = -DLE_VOICE_AEC3
+MWW_AEC3_OBJECTS = $(BUILD)/voice_aec3.mww.arm.o
+endif
+
+$(BUILD)/voice_aec3.mww.arm.o: src/adapter/voice_aec3.cc src/adapter/voice_aec3.h
+	@mkdir -p $(BUILD)
+	$(CROSS_COMPILE)g++ -std=c++17 -O2 -march=armv7-a \
+		-mfpu=neon-vfpv4 -mfloat-abi=hard -ffunction-sections \
+		-fdata-sections -Wall -Isrc/adapter $(ARM_WEBRTC_APM_CFLAGS) \
+		-c $< -o $@
+
+# Host check of the AEC3 wrapper and the engine switch (needs
+# webrtc-audio-processing-1 headers and libraries, e.g. Debian trixie's
+# libwebrtc-audio-processing-dev):
+#   make build/test-voice-aec3 SPEEX_PREFIX=... \
+#     WEBRTC_APM_CFLAGS="$$(pkg-config --cflags webrtc-audio-processing-1)" \
+#     WEBRTC_APM_LIBS="$$(pkg-config --libs webrtc-audio-processing-1)"
+WEBRTC_APM_CFLAGS ?=
+WEBRTC_APM_LIBS ?=
+$(BUILD)/test-voice-aec3: tests/test_voice_aec_post.c src/adapter/voice_aec.c \
+		src/adapter/voice_aec.h src/adapter/voice_aec3.cc src/adapter/voice_aec3.h
+	@mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
+		-Wpedantic -Werror -DLE_VOICE_AEC3 -DLE_TEST_AEC3 -Isrc \
+		-Isrc/adapter -I$(SPEEX_PREFIX)/include \
+		-c tests/test_voice_aec_post.c -o $(BUILD)/test-voice-aec3-main.o
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
+		-Wpedantic -Werror -DLE_VOICE_AEC3 -Isrc -Isrc/adapter \
+		-I$(SPEEX_PREFIX)/include \
+		-c src/adapter/voice_aec.c -o $(BUILD)/test-voice-aec3-aec.o
+	$(CXX) -std=c++17 -O2 -Wall -Isrc/adapter $(WEBRTC_APM_CFLAGS) \
+		-c src/adapter/voice_aec3.cc -o $(BUILD)/test-voice-aec3-wrap.o
+	$(CXX) $(BUILD)/test-voice-aec3-main.o $(BUILD)/test-voice-aec3-aec.o \
+		$(BUILD)/test-voice-aec3-wrap.o $(SPEEX_PREFIX)/lib/libspeexdsp.a \
+		$(WEBRTC_APM_LIBS) -lm -o $@
+
 # The microWakeWord daemon compiles the shared sources with
 # LE_WAKE_ENGINE_MWW, which is what makes waked.c select the microWakeWord
 # engine and its status banner.
 $(BUILD)/%.mww.arm.o: src/adapter/%.c
 	@mkdir -p $(BUILD)
 	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L \
-		-DLE_WAKE_ENGINE_MWW \
+		-DLE_WAKE_ENGINE_MWW $(MWW_AEC3_DEFINE) \
 		-std=c99 -O3 -march=armv7-a \
 		-mfpu=neon-vfpv4 -mfloat-abi=hard -ffunction-sections \
 		-fdata-sections -Wall -Wextra -Wpedantic -Werror \
@@ -1231,10 +1274,11 @@ WAKE_DAEMON_MWW_ARM_OBJECTS = $(BUILD)/waked.mww.arm.o \
 	$(BUILD)/wake_model.mww.arm.o \
 	$(BUILD)/wake_engine_mww.arm.o
 
-$(BUILD)/libreecho-waked-mww-arm32: $(WAKE_DAEMON_MWW_ARM_OBJECTS)
+$(BUILD)/libreecho-waked-mww-arm32: $(WAKE_DAEMON_MWW_ARM_OBJECTS) $(MWW_AEC3_OBJECTS)
 	$(CROSS_COMPILE)g++ -march=armv7-a -mfpu=neon-vfpv4 \
 		-mfloat-abi=hard -static -static-libstdc++ -static-libgcc \
 		-Wl,--gc-sections -o $@ $^ \
+		$(ARM_WEBRTC_APM_LIBS) \
 		$(ARM_SPEEX_PREFIX)/lib/libspeexdsp.a \
 		-Wl,--start-group $(WAKE_TFLM_LIB) $(WAKE_TFLM_FRONTEND_LIB) \
 		-Wl,--end-group -lpthread -ldl -lm
