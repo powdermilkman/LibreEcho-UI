@@ -77,6 +77,14 @@ struct beam_view {
     volatile int null_enabled;
     int null_ready;
     float null_reduction_db;
+    /*
+     * Wake-direction lock, from "lock_beam" (waked sends it on each accepted
+     * wake).  -1 is automatic selection.  The stream worker drops the lock
+     * once lock_until_ms passes, so a wake with no follow-up does not leave
+     * the array deaf to other directions.
+     */
+    volatile int lock_azimuth;
+    volatile long long lock_until_ms;
 };
 
 static struct beam_view *beam_view;
@@ -160,6 +168,38 @@ static int bool_from_json(const char *text, const char *key, int *value)
  * [-1, MIC_LOGICAL_CHANNELS - 1]; -1 is the automatic lane.  Returns -1 when
  * the key is absent or the value is out of range, otherwise 0 with *lane set.
  */
+/*
+ * Optional integer member: 1 when present and in range, 0 when absent, -1
+ * when present but malformed or out of range.  The key must be quoted.
+ */
+static int optional_int_from_json(const char *text, const char *key,
+                                  long minimum, long maximum, int *out)
+{
+    const char *p;
+    char *end;
+    long value;
+
+    if (!text || !key || !out || !(p = strstr(text, key)))
+        return 0;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t')
+        ++p;
+    if (*p++ != ':')
+        return -1;
+    while (*p == ' ' || *p == '\t')
+        ++p;
+    errno = 0;
+    value = strtol(p, &end, 10);
+    if (errno || end == p || value < minimum || value > maximum)
+        return -1;
+    while (*end == ' ' || *end == '\t')
+        ++end;
+    if (*end != ',' && *end != '}')
+        return -1;
+    *out = (int)value;
+    return 1;
+}
+
 static int lane_from_json(const char *text, const char *key, int *lane)
 {
     const char *p;
@@ -1000,6 +1040,7 @@ static int relay_capture_mono(int client_fd, unsigned long id,
     static struct le_beamformer beamformer;
     struct le_voice_calibration calibration;
     struct le_voice_lane_highpass highpass;
+    int wake_lock = -1;
     unsigned char input[LE_VOICE_RAW_FRAME_BYTES * 256];
     int16_t output[256];
     int miccal[LE_VOICE_LOGICAL_CHANNELS];
@@ -1095,6 +1136,21 @@ static int relay_capture_mono(int client_fd, unsigned long id,
                         le_beamformer_null(&beamformer,
                                            beam_view &&
                                                beam_view->null_enabled);
+                        {
+                            int lock = beam_view ? beam_view->lock_azimuth : -1;
+                            int want = lock >= 0 &&
+                                               monotonic_ms() <
+                                                   beam_view->lock_until_ms
+                                           ? lock
+                                           : -1;
+
+                            /* Only touch the lock on a change, and only the
+                             * wake lock this worker set. */
+                            if (want != wake_lock) {
+                                le_beamformer_lock(&beamformer, want);
+                                wake_lock = want;
+                            }
+                        }
                         beam_view_publish(&beamformer);
                     }
                 }
@@ -1248,6 +1304,7 @@ int main(int argc, char **argv)
         beam_view->mix_mode = (unsigned int)mode;
         beam_view->mix_lane = lane;
         beam_view->null_enabled = null_enabled;
+        beam_view->lock_azimuth = -1;
     }
     listen_fd = le_adapter_listen(config.socket_path);
     if (listen_fd < 0) {
@@ -1356,6 +1413,51 @@ int main(int argc, char **argv)
                                "{\"playback_hold\":%s}",
                                active ? "true" : "false");
                 (void)respond(client_fd, id, 1, status);
+            }
+            close(client_fd);
+        } else if (!strcmp(command, "lock_beam")) {
+            /*
+             * {"hold_ms":0..30000,"azimuth_deg":-1..359}: pin the array to a
+             * direction (default: the beam selected now, where the wake word
+             * was just heard) so a TV or a second talker cannot take the beam
+             * mid-request.  hold_ms 0 returns to automatic selection.
+             */
+            int hold_ms = 8000;
+            int azimuth_deg = -1;
+            int hold_rc = optional_int_from_json(args, "\"hold_ms\"", 0,
+                                                 30000, &hold_ms);
+            int azimuth_rc = optional_int_from_json(args, "\"azimuth_deg\"",
+                                                    -1, 359, &azimuth_deg);
+
+            if (hold_rc < 0 || azimuth_rc < 0) {
+                (void)respond(client_fd, id, 0,
+                              "hold_ms must be 0..30000 and azimuth_deg "
+                              "-1..359");
+            } else if (!beam_view) {
+                (void)respond(client_fd, id, 0, "beam lock is unavailable");
+            } else if (hold_ms == 0) {
+                beam_view->lock_azimuth = -1;
+                (void)respond(client_fd, id, 1, "{\"locked\":false}");
+            } else {
+                if (azimuth_deg < 0)
+                    azimuth_deg = beam_view->selected_deg;
+                beam_view->lock_until_ms = monotonic_ms() + hold_ms;
+                beam_view->lock_azimuth = azimuth_deg;
+                le_log_info("beam locked to %d deg for %d ms", azimuth_deg,
+                            hold_ms);
+                (void)snprintf(status, sizeof(status),
+                               "{\"locked\":true,\"azimuth_deg\":%d,"
+                               "\"hold_ms\":%d}",
+                               azimuth_deg, hold_ms);
+                (void)respond(client_fd, id, 1, status);
+            }
+            close(client_fd);
+        } else if (!strcmp(command, "unlock_beam")) {
+            if (!beam_view) {
+                (void)respond(client_fd, id, 0, "beam lock is unavailable");
+            } else {
+                beam_view->lock_azimuth = -1;
+                (void)respond(client_fd, id, 1, "{\"locked\":false}");
             }
             close(client_fd);
         } else if (!strcmp(command, "set_null")) {

@@ -93,6 +93,8 @@
 /* Wake arbitration trusts the devices on the network: no key file. */
 #define DEFAULT_PEER_KEY ""
 /* The wake word's level is measured over this much audio before detection. */
+/* How long a wake pins micd's beam: the wake word plus a request. */
+#define WAKE_BEAM_LOCK_DEFAULT_MS 8000U
 #define ARB_LEVEL_SAMPLES (LE_VOICE_AEC_RATE * 8U / 10U)
 
 /* Stop-word owners, and how long one hold lasts unless renewed. */
@@ -116,6 +118,8 @@ struct waked_config {
   /* Optional second wake word: a model folder whose classifier runs on the
    * first model's features. Its folder name is the word's name. */
   const char *second_model_directory;
+  /* How long micd pins the beam to a wake's direction; 0 disables. */
+  unsigned int beam_lock_ms;
 };
 
 struct waked_ipc {
@@ -128,6 +132,9 @@ struct waked_ipc {
   unsigned int knock_held_frames;
   int knock_held;
   unsigned int smoke_alarm_count;
+  /* micd's socket and how long a wake pins the beam there (0: never). */
+  const char *mic_socket;
+  unsigned int beam_lock_ms;
   /* Wakes refused for clipping, a thump or silence (false_wake_guard.h). */
   struct le_false_wake_guard false_wake_guard;
   unsigned int false_wake_count;
@@ -374,6 +381,28 @@ static void aec_capture_frame(const int16_t *microphone, const int16_t *far_end,
  * short timeouts: an old micd that does not know the command, or a busy one,
  * only costs the hold.
  */
+/*
+ * Pin micd's beam to the direction the wake word came from, for the request
+ * that follows, so a TV or a second talker cannot take it mid-sentence.
+ * Best effort: a failure costs only the lock, never the wake.
+ */
+static void mic_beam_lock(const char *socket_path, unsigned int hold_ms) {
+  struct le_adapter *adapter;
+  char args[48], response[128];
+
+  if (!hold_ms || !socket_path)
+    return;
+  adapter = le_adapter_connect(socket_path, 50);
+  if (!adapter)
+    return;
+  le_adapter_set_io_timeout(adapter, 100);
+  (void)snprintf(args, sizeof(args), "{\"hold_ms\":%u}", hold_ms);
+  if (le_adapter_call(adapter, "lock_beam", args, response,
+                      sizeof(response)) != LE_ADAPTER_OK)
+    fprintf(stderr, "waked: beam lock request was not accepted\n");
+  le_adapter_close(adapter);
+}
+
 static void mic_playback_notify(const char *socket_path, int active) {
   struct le_adapter *adapter = le_adapter_connect(socket_path, 50);
   char response[128];
@@ -733,6 +762,7 @@ static void publish_wake_event(struct waked_ipc *ipc,
 
   ++ipc->detected_count;
   ipc->last_event = *event;
+  mic_beam_lock(ipc->mic_socket, ipc->beam_lock_ms);
   if (le_wake_led_trigger(&ipc->led, monotonic_nanoseconds()) != LE_ADAPTER_OK)
     fprintf(stderr, "waked: warning: unable to start wake LED indicator\n");
   fprintf(stderr,
@@ -1461,6 +1491,8 @@ static int run_waked(const struct waked_config *config) {
   le_knock_detector_init(&ipc.knock);
   le_smoke_alarm_detector_init(&ipc.smoke_alarm);
   le_false_wake_guard_set_enabled(&ipc.false_wake_guard, 1);
+  ipc.mic_socket = config->mic_socket;
+  ipc.beam_lock_ms = config->beam_lock_ms;
   ipc.listen_fd = -1;
   ipc.event_pipe[0] = -1;
   ipc.event_pipe[1] = -1;
@@ -1756,7 +1788,8 @@ int main(int argc, char **argv) {
                                 2,
                                 LE_VOICE_VAD_DEFAULT_FLOOR_RMS,
                                 LE_WAKE_DEFAULT_SENSITIVITY,
-                                NULL};
+                                NULL,
+                                WAKE_BEAM_LOCK_DEFAULT_MS};
   int i;
 
   for (i = 1; i < argc; ++i) {
@@ -1797,6 +1830,15 @@ int main(int argc, char **argv) {
         return 2;
       }
       config.second_model_directory = argv[i];
+    } else if (!strcmp(argv[i], "--beam-lock-ms") && i + 1 < argc) {
+      char *end = NULL;
+      long hold = strtol(argv[++i], &end, 10);
+
+      if (!end || *end != '\0' || hold < 0 || hold > 30000) {
+        fprintf(stderr, "waked: beam lock must be 0..30000 ms\n");
+        return 2;
+      }
+      config.beam_lock_ms = (unsigned int)hold;
     } else if (!strcmp(argv[i], "--vad-floor-rms") && i + 1 < argc) {
       char *end = NULL;
       long floor_rms = strtol(argv[++i], &end, 10);
@@ -1838,7 +1880,7 @@ int main(int argc, char **argv) {
               "[--mic-socket PATH] "
               "[--reference-socket PATH] "
               "[--model-dir PATH] [--wake-threads 1..4] "
-              "[--vad-floor-rms 1..16384] "
+              "[--vad-floor-rms 1..16384] [--beam-lock-ms 0..30000] "
               "[--wake-sensitivity 0..100] "
               "[--second-model-dir PATH] "
               "[--dump-pcm PATH --dump-seconds N]\n",
