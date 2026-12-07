@@ -863,7 +863,8 @@ static int process_frame(struct le_voice_aec *aec,
         (metrics->processed_frames - 1U) *
             LE_VOICE_AEC_FRAME_SAMPLES,
         clean, LE_VOICE_AEC_FRAME_SAMPLES,
-        playback_active ? LE_VOICE_STREAM_FLAG_PLAYBACK : 0U);
+        (playback_active ? LE_VOICE_STREAM_FLAG_PLAYBACK : 0U) |
+            (vad_result.active ? LE_VOICE_STREAM_FLAG_VOICE : 0U));
     if (ipc->clap.enabled) {
         struct le_clap_event clap;
 
