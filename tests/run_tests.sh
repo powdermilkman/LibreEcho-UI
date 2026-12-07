@@ -32,7 +32,7 @@ if [ -n "${ESPHOMED_TEST_TLS_PREFIX:-}" ]; then
         "$TP/lib/libmbedtls.a" "$TP/lib/libmbedx509.a" "$TP/lib/libmbedcrypto.a" -o build/test-tls-self-signed
     ./build/test-tls-self-signed
 else
-    echo "SKIP test-tls-self-signed: set ESPHOMED_TEST_TLS_PREFIX to a staged mbedTLS 3.6.7 prefix"
+    echo "SKIP test-tls-self-signed: set ESPHOMED_TEST_TLS_PREFIX to a staged mbedTLS 3.6.8 prefix"
 fi
 make build/test-update-identity
 ./build/test-update-identity
