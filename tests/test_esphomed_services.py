@@ -20,7 +20,7 @@ def int_arg(value):return num(5,zigzag(value))
 class Services(Daemon):
  def subscribe(self):
   # As Home Assistant does: list entities (8 services before ListEntitiesDone), then subscribe.
-  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(51)];self.s.sendall(frame(20))
+  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(86)];self.s.sendall(frame(20))
  def calls(self,kind,cmd):return [r for r in self.adapters[kind].calls if r['cmd']==cmd]
  def ring_calls(self,name=None):
   # Overlay writes owned by the service (the startup stop is one of them).
@@ -36,7 +36,7 @@ class Services(Daemon):
   self.fail('expected call not seen')
  def assert_closed(self):
   with self.assertRaises(EOFError,msg='malformed call must close the client'):
-   for _ in range(50):receive(self.s)
+   for _ in range(100):receive(self.s)
  def fresh_client(self):
   # Each rejected call closes its own client; the daemon keeps serving, so the next case reconnects.
   self.s=self.connect();self.subscribe()
@@ -44,7 +44,7 @@ class Services(Daemon):
 class ServiceList(Services):
  def test_services_are_listed_before_list_entities_done(self):
   self.subscribe()
-  self.assertEqual([t for t,_ in self.listed][-30:],[18,97,17,17,103,103,52,49,18,16,107,107,107,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,19])
+  self.assertEqual([t for t,_ in self.listed][-65:],[18,97,17,17,103,103,52,49,18,16,107,107,107,49,17,49,49,17,17,17,17,17,49,17,52,49,49,49,49,52,52,52,17,17,52,17,17,17,52,52,17,17,17,17,17,17,17,49,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,19])
   # Room EQ (#37) adds its own services between these; pick ours by name, in listing order.
   ours=(b'announce',b'play_sound',b'set_ring',b'set_ambient',b'clear_ambient')
   svc=[f for f in (all_fields(b) for t,b in self.listed if t==41) if dict(f)[1] in ours]

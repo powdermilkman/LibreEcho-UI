@@ -141,7 +141,7 @@ class OwnReplyFirst(Intercom):
 class Malformed(Intercom):
  def closed(self):
   with self.assertRaises(EOFError):
-   for _ in range(50):receive(self.s)
+   for _ in range(100):receive(self.s)
  def test_bad_address(self):
   self.subscribe();self.start(peer='kitchen.local');self.closed()
  def test_bad_token(self):

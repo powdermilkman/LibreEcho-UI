@@ -953,6 +953,7 @@ static void spoken_audio_tick(void){int want=S.spoken_audio;if(want==S.spoken_se
  if(job(S.led_path,"set_visualizer_hold",want?"{\"held\":true}":"{\"held\":false}",0,0))return;S.spoken_sent=want;S.spoken_refresh=S.now+60000;}
 static void action_ring_tick(void){if(!S.action_ring_end||S.now<S.action_ring_end||led_job_pending())return;S.action_ring_end=0;(void)job(S.led_path,"pattern","{\"name\":\"stop\",\"owner\":\"" SERVICE_RING_OWNER "\"}",0,0);}
 static void wifi_read_now(void);
+static void hs_list(struct client *c);static void hs_states(struct client *c);static int hs_command(unsigned type,const void *p,size_t n);
 static void entities(struct client *c){unsigned char b[768],nested[80];struct ep_writer w={b,sizeof b,0,0};ep_string(&w,1,"media_player");ep_fixed32(&w,2,MEDIA_KEY);ep_string(&w,3,"Media player");ep_uint(&w,8,1);
  /* aioesphomeapi 46.2.0: PAUSE, VOLUME_SET/MUTE, PLAY_MEDIA, STOP, PLAY, BROWSE_MEDIA, MEDIA_ANNOUNCE.
   * Home Assistant takes these flags as they are, so without BROWSE_MEDIA its media player dialog has no
@@ -1018,6 +1019,8 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  w.length=0;ep_string(&w,1,"inbox");ep_fixed32(&w,2,INBOX_EVENT_KEY);ep_string(&w,3,"Inbox");ep_string(&w,5,"mdi:inbox-arrow-down");ep_string(&w,9,"read");(void)send_writer(c,EVENT_LIST_TYPE,&w);
  w.length=0;ep_string(&w,1,"wake_model_install");ep_fixed32(&w,2,WAKE_MODEL_EVENT_KEY);ep_string(&w,3,"Wake model install");ep_string(&w,5,"mdi:account-voice");ep_uint(&w,7,2);ep_string(&w,9,"installed");ep_string(&w,9,"failed");(void)send_writer(c,EVENT_LIST_TYPE,&w);
  /* ListEntitiesServicesResponse (#397): the user-defined actions, before ListEntitiesDone. */
+ /* Household settings (keys 200-237), config category: esphomed_household.inc. */
+ hs_list(c);
  services_list(c);
  (void)send_msg(c,19,NULL,0);
 }
@@ -1247,14 +1250,14 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  switch(type){case 7:return send_msg(c,8,NULL,0);case 8:return 0;case 5:if(send_msg(c,6,NULL,0))return -1;c->closing=1;return 0;case 9:device_info(c);return 0;case 11:entities(c);return 0;
  /* The lux state goes once on subscribe, then only from light_poll: all_states() runs on every adapter status change.
   * Only clients whose entity list carried the sensor get it (a late-found sensor waits for the next list). */
- case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<6;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->update)update_state(c);if(c->activity){activity_state(c);restless_state(c);}if(c->voice)voice_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);intercom_state(c);sleep_state(c);room_eq_states(c);le_dnd_follow_invalidate();dnd_states(c,le_dnd_follow(NULL,NULL),dnd_on());time_request(c);return 0;
+ case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<6;i++)setting_send(c,i);hs_states(c);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->update)update_state(c);if(c->activity){activity_state(c);restless_state(c);}if(c->voice)voice_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);intercom_state(c);sleep_state(c);room_eq_states(c);le_dnd_follow_invalidate();dnd_states(c,le_dnd_follow(NULL,NULL),dnd_on());time_request(c);return 0;
  case 37:time_response(p,n);return 0;
  /* LightCommandRequest (#395): HA sets the LED ring light; device indicators keep priority. */
  case 32:return led_command(p,n);
  /* ExecuteServiceRequest (#397): announce, play_sound, set_ring. */
  case EXECUTE_SERVICE_TYPE:return service_execute(p,n);
  /* NumberCommandRequest (#396): volume, wake sensitivity, LED brightness. */
- case 51:{int rc=dnd_command(type,p,n);if(rc<=0)return rc;}return number_command(p,n);
+ case 51:{int rc=hs_command(type,p,n);if(rc<=0)return rc;rc=dnd_command(type,p,n);if(rc<=0)return rc;}return number_command(p,n);
  case 89:if(!ep_get_uint(p,n,1,0)){if(S.owner==(int)idx){cancel_turn("unsubscribed");S.owner=-1;timer_owner_end();}return 0;}if(S.owner>=0&&S.owner!=(int)idx)return -1;
  /* Pinned client API_AUDIO subscription flag is 1<<2 (4), not 1. */
  if(!(ep_get_uint(p,n,2,0)&4))return -1;S.owner=(int)idx;return 0;
@@ -1277,7 +1280,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  case LE_BLE_PROXY_MSG_SET_MODE:if(!S.ble_proxy)return 0;le_ble_proxy_set_mode(&B,(int)idx,(int)ep_get_uint(p,n,1,0));ble_state_flush();return 0;
  case 124:return provision(c,p,n);
  case TEXT_ENTITY_COMMAND_TYPE:return room_command(p,n);
- case 33:case 54:case 105:{int rc=dnd_command(type,p,n);if(rc<=0)return rc;if(type!=33)return -1;}
+ case 33:case 54:case 105:{int rc=type==105?1:hs_command(type,p,n);if(rc<=0)return rc;rc=dnd_command(type,p,n);if(rc<=0)return rc;if(type!=33)return -1;}
  if(ep_get_uint(p,n,1,0)==ROOM_EQ_SWITCH_KEY)return room_eq_set(!!ep_get_uint(p,n,2,0),NULL);if(ep_get_uint(p,n,1,0)==WAKE_SWITCH_KEY){if(wake_set_active(!!ep_get_uint(p,n,2,0)))return -1;all_states();settings_sync();return 0;}
   if(ep_get_uint(p,n,1,0)==SOUNDS_SWITCH_KEY){int on=!!ep_get_uint(p,n,2,0);if(config_set_bool("voice_sounds",on))return -1;S.sounds=on;settings_sync();return 0;}
   if(ep_get_uint(p,n,1,0)==WHISPER_SWITCH_KEY){int on=!!ep_get_uint(p,n,2,0);if(config_set_bool("voice_whisper_replies",on))return -1;S.whisper_on=on;if(!on)S.whispered=0;settings_sync();return 0;}if(ep_get_uint(p,n,1,0)!=MUTE_KEY)return -1;{int mute=!!ep_get_uint(p,n,2,0);if(!mute&&S.privacy!=0){all_states();return 0;}if(mute){S.local_mute_gate=1;S.muted=1;if(S.turn==1)cancel_turn("muted");else if(S.turn==2)stop_capture("muted");all_states();}snprintf(args,sizeof args,"{\"muted\":%s}",mute?"true":"false");return job(S.audio_path,"set_mute",args,3,mute);}
@@ -1437,8 +1440,10 @@ static void intercom_tick(void){
 static void ble_state_flush(void){unsigned char out[16];size_t m;if(B.owner<0)return;m=le_ble_proxy_state_message(&B,out,sizeof out);if(m)(void)send_msg(&S.clients[B.owner],LE_BLE_PROXY_MSG_STATE,out,m);}
 static void ble_job_done(struct io *j,int rc){int ok=0;if(j->kind==LE_BLE_JOB_LEASE&&j->target){char mode[16]="";if(rc>0){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);if(json_get_string(j->rx,"mode",mode,sizeof mode)<=0)mode[0]=0;}le_ble_proxy_lease_result(&B,ok,!strcmp(mode,"active"));ble_state_flush();ok=0;}if(rc>0&&j->kind==LE_BLE_JOB_POLL){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);if(ok){unsigned char out[2048];size_t m=le_ble_proxy_poll_result(&B,j->rx,j->rx_n,out,sizeof out);if(m&&B.owner>=0)(void)send_msg(&S.clients[B.owner],LE_BLE_PROXY_MSG_RAW_ADVS,out,m);}}io_close(j);}
 static void ble_tick(void){char args[160];for(unsigned n=0;n<3;n++){int k=le_ble_proxy_due(&B,S.now,args,sizeof args);if(!k)break;int start=k==LE_BLE_JOB_LEASE&&!strncmp(args,"{\"enabled\":true",15);if(job(LE_ADAPTER_BLUETOOTH_SOCK,k==LE_BLE_JOB_LEASE?"proxy_scan":"adverts",args,k,start)<0&&start){le_ble_proxy_lease_result(&B,0,0);ble_state_flush();}}}
-static void jobs_tick(void){for(unsigned i=0;i<JOBS;i++){struct io *j=&S.jobs[i];if(j->stage==3&&j->kind==JOB_TIMER){if(S.timer_pending)continue;if(io_connect(j,S.timer_path)<0){io_close(j);continue;}j->stage=1;j->deadline=S.now+500;}if(j->fd<0)continue;int rc=io_tick(j);if(!rc)continue;if(j->kind==LE_BLE_JOB_POLL||j->kind==LE_BLE_JOB_LEASE){ble_job_done(j,rc);continue;}int ok=0;if(rc>0){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);}if(ok){
- if(j->kind==1){room_eq_status(j->rx);}if(j->kind==1){int muted,volume;if(json_get_bool(j->rx,"muted",&muted)>0&&json_get_int(j->rx,"volume",&volume)>0&&volume>=0&&volume<=100){S.muted=muted;S.volume=volume;S.last_audio_status=S.now;
+#include "esphomed_household.inc"
+static void jobs_tick(void){for(unsigned i=0;i<JOBS;i++){struct io *j=&S.jobs[i];if(j->stage==3&&j->kind==JOB_TIMER){if(S.timer_pending)continue;if(io_connect(j,S.timer_path)<0){io_close(j);continue;}j->stage=1;j->deadline=S.now+500;}if(j->fd<0)continue;int rc=io_tick(j);if(!rc)continue;if(j->kind==LE_BLE_JOB_POLL||j->kind==LE_BLE_JOB_LEASE){ble_job_done(j,rc);continue;}int ok=0;if(rc>0){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);}
+ if(j->kind==HS_JOB||j->kind==HS_SUNRISE_JOB){if(j->kind==HS_JOB)hs_job_done(j,ok);else if(ok)hs_timer_status(j->rx);io_close(j);continue;}if(ok){
+ if(j->kind==1){room_eq_status(j->rx);hs_audio_status(j->rx);}if(j->kind==1){int muted,volume;if(json_get_bool(j->rx,"muted",&muted)>0&&json_get_int(j->rx,"volume",&volume)>0&&volume>=0&&volume<=100){S.muted=muted;S.volume=volume;S.last_audio_status=S.now;
   /* Output mute is volume 0 here. Once something else (buttons, the web UI, Music Assistant) raises the volume, the speaker is no longer muted. The grace covers a status reply that was already in flight when the mute landed. */
   if(S.output_muted&&volume>0&&S.now>=S.output_mute_at+1000)S.output_muted=0;int reply;S.reply_volume=json_get_int(j->rx,"reply_volume",&reply)>0&&reply>=0&&reply<=100?reply:volume;}}
  if(j->kind==2){int playing=0,paused=0;(void)json_get_bool(j->rx,"playing",&playing);(void)json_get_bool(j->rx,"paused",&paused);S.radio_state=paused?3:playing?2:1;}
@@ -1446,8 +1451,8 @@ static void jobs_tick(void){for(unsigned i=0;i<JOBS;i++){struct io *j=&S.jobs[i]
  if(j->kind==HISTORY_GENERATION_KIND){long long generation=-1;if(json_get_int64(j->rx,"history_generation",&generation)>0&&generation>=0)history_generation_seen(generation);}
  if(j->kind==12){S.sensitivity=j->target;S.sensitivity_known=1;(void)config_set_int("wake_sensitivity",j->target);}
  /* ledd status is flat: the first "brightness" is the global ring brightness (set_brightness). */
- if(j->kind==10){int v;if(json_get_int(j->rx,"brightness",&v)>0&&v>=0&&v<=100){S.led_master=v;S.led_master_known=1;}if(json_get_bool(j->rx,"speech_reactive",&v)>0)S.speech_reactive=v;if(json_get_bool(j->rx,"ring_aim",&v)>0)S.ring_aim=v;}
- if(j->kind==11){int v;if(json_get_int(j->rx,"sensitivity",&v)>0&&v>=0&&v<=100){S.sensitivity=v;S.sensitivity_known=1;}}
+ if(j->kind==10){hs_led_status(j->rx);}if(j->kind==10){int v;if(json_get_int(j->rx,"brightness",&v)>0&&v>=0&&v<=100){S.led_master=v;S.led_master_known=1;}if(json_get_bool(j->rx,"speech_reactive",&v)>0)S.speech_reactive=v;if(json_get_bool(j->rx,"ring_aim",&v)>0)S.ring_aim=v;}
+ if(j->kind==11){hs_wake_status(j->rx);}if(j->kind==11){int v;if(json_get_int(j->rx,"sensitivity",&v)>0&&v>=0&&v<=100){S.sensitivity=v;S.sensitivity_known=1;}}
  if(j->kind==3){S.muted=j->target;S.local_mute_gate=j->target;}if(j->kind==4)S.volume=j->target;if(j->kind==JOB_REPLY)S.reply_volume=j->target;if(j->kind==6){S.output_muted=j->target;S.output_mute_at=S.now;S.volume=j->target?0:S.restore_volume;}
  if(j->kind==JOB_SENDSPIN){int connected=0;char playback[16];S.sendspin_misses=0;S.sendspin_connected=json_get_bool(j->rx,"connected",&connected)>0&&connected;S.sendspin_playing=S.sendspin_connected&&json_get_string(j->rx,"playback",playback,sizeof playback)>0&&!strcmp(playback,"playing");}
  }else if(j->kind==JOB_SENDSPIN){S.sendspin_connected=S.sendspin_playing=0;}else if(j->kind>=3&&j->kind<=6&&S.turn)cancel_turn("adapter_error");io_close(j);all_states();settings_sync();}timer_cleanup_tick();}
@@ -1625,8 +1630,8 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  if(fds[0].revents&POLLIN){for(unsigned n=0;n<4;n++){int fd=accept(listener,NULL,NULL);if(fd<0)break;int flags=fcntl(fd,F_GETFL,0);if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0){close(fd);continue;}unsigned idx;for(idx=0;idx<CLIENTS;idx++)if(S.clients[idx].fd<0)break;if(idx==CLIENTS){close(fd);continue;}struct client *c=&S.clients[idx];memset(c,0,sizeof *c);c->fd=fd;c->mode=-1;c->deadline=S.now+15000;c->last_seen=S.now;en_init(&c->noise);}}
  for(unsigned i=0;i<CLIENTS;i++)client_tick(i,fds[i+1].revents);
  if(S.button_fd>=0&&(fds[1+CLIENTS].revents&POLLIN))button_tick();
- if(S.now>=S.settings_poll+SETTINGS_POLL_MS){S.settings_poll=S.now;voice_sounds_poll();(void)job(S.led_path,"status","{}",10,0);(void)job(S.wake_path,"status","{}",11,0);(void)job(S.agent_path,"voice_history_generation","{}",HISTORY_GENERATION_KIND,0);room_poll();}
- if(S.now>=S.last_status_poll+250){S.last_status_poll=S.now;privacy_poll();light_poll();media_poll();wifi_poll();update_poll();(void)job(S.audio_path,"status","{}",1,0);(void)job(S.radio_path,"status","{}",2,0);}
+ if(S.now>=S.settings_poll+SETTINGS_POLL_MS){S.settings_poll=S.now;voice_sounds_poll();hs_poll();(void)job(S.led_path,"status","{}",10,0);(void)job(S.wake_path,"status","{}",11,0);(void)job(S.agent_path,"voice_history_generation","{}",HISTORY_GENERATION_KIND,0);room_poll();}
+ if(S.now>=S.last_status_poll+250){S.last_status_poll=S.now;privacy_poll();light_poll();media_poll();wifi_poll();update_poll();hs_sunrise_tick();(void)job(S.audio_path,"status","{}",1,0);(void)job(S.radio_path,"status","{}",2,0);}
  if(S.now>=S.sendspin_poll+SENDSPIN_POLL_MS){S.sendspin_poll=S.now;if(job(S.sendspin_path,"status","{}",JOB_SENDSPIN,0)&&++S.sendspin_misses>=3)S.sendspin_connected=S.sendspin_playing=0;}
  jobs_tick();media_volume_tick();wake_restart_tick();wake_install_tick();ble_tick();led_tick();dnd_sync();action_ring_tick();spoken_audio_tick();stop_arm_tick();level_tick();activity_tick();
 voice_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}

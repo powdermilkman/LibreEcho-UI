@@ -13,6 +13,9 @@ except ImportError as exc:
  raise SystemExit('NOT RUN: pinned aioesphomeapi client unavailable; dependency installation requires approval') from exc
 if importlib.metadata.version('aioesphomeapi')!='46.2.0':
  raise SystemExit('NOT RUN: expected aioesphomeapi==46.2.0, refusing a different client')
+# Household settings (esphomed_household.inc): ha-libreecho syncs these across every Echo.
+HOUSEHOLD_KEYS={200,*range(202,235),237}
+
 class PinnedFixture(Fixture):
  async def wait_for(self,predicate,description):
   end=time.monotonic()+3
@@ -75,7 +78,7 @@ class PinnedFixture(Fixture):
    client=APIClient('127.0.0.1',self.port,client_info='LibreEcho isolated acceptance',provide_time=False)
    try:
     await client.connect(login=True);info=await client.device_info();self.assertEqual(info.name,'fixture-satellite');self.assertEqual(info.mac_address,'02:00:00:00:00:01');self.assertEqual(info.voice_assistant_feature_flags,61);self.assertEqual(info.bluetooth_proxy_feature_flags,0,'BLE proxy is opt-in (esphome_bluetooth_proxy), off by default')
-    self.assertEqual((client.api_version.major,client.api_version.minor),(1,14));entities,services=await client.list_entities_services();self.assertEqual({e.key for e in entities},{1,2,50,404,405,10,11,12,13,20,21,22,30,40,41,42,43,44,46,47,48,49,70,180,184,83,84,85,81,82,187,188,190,194});from aioesphomeapi.model import SwitchInfo,SelectInfo,TimeInfo,NumberInfo,EntityCategory;dnd={e.key:e for e in entities if e.key in (46,47,48,49,81,82)};self.assertEqual({k:type(e).__name__ for k,e in dnd.items()},{81:'SwitchInfo',82:'SwitchInfo',46:'SelectInfo',47:'NumberInfo',48:'TimeInfo',49:'TimeInfo'});self.assertEqual(dnd[46].options,['Dim','Off','Night light']);self.assertEqual((dnd[47].min_value,dnd[47].max_value,dnd[47].step),(0.0,100.0,1.0));self.assertEqual(dnd[81].entity_category,EntityCategory.NONE);self.assertTrue(all(dnd[k].entity_category==EntityCategory.CONFIG for k in (82,46,47,48,49)));self.assertEqual(sorted(x.name for x in services),['announce','clear_ambient','delete_wake_model','install_wake_model','intercom_end','intercom_start','play_sound','room_eq_sweep','room_ident','set_ambient','set_inbox','set_ring','set_room_eq','set_spoken_audio','sleep_timer','sleep_timer_cancel'])
+    self.assertEqual((client.api_version.major,client.api_version.minor),(1,14));entities,services=await client.list_entities_services();self.assertEqual({e.key for e in entities},{1,2,50,404,405,10,11,12,13,20,21,22,30,40,41,42,43,44,46,47,48,49,70,180,184,83,84,85,81,82,187,188,190,194,*HOUSEHOLD_KEYS});from aioesphomeapi.model import SwitchInfo,SelectInfo,TimeInfo,NumberInfo,EntityCategory;dnd={e.key:e for e in entities if e.key in (46,47,48,49,81,82)};self.assertEqual({k:type(e).__name__ for k,e in dnd.items()},{81:'SwitchInfo',82:'SwitchInfo',46:'SelectInfo',47:'NumberInfo',48:'TimeInfo',49:'TimeInfo'});self.assertEqual(dnd[46].options,['Dim','Off','Night light']);self.assertEqual((dnd[47].min_value,dnd[47].max_value,dnd[47].step),(0.0,100.0,1.0));self.assertEqual(dnd[81].entity_category,EntityCategory.NONE);self.assertTrue(all(dnd[k].entity_category==EntityCategory.CONFIG for k in (82,46,47,48,49)));self.assertEqual(sorted(x.name for x in services),['announce','clear_ambient','delete_wake_model','install_wake_model','intercom_end','intercom_start','play_sound','room_eq_sweep','room_ident','set_ambient','set_inbox','set_ring','set_room_eq','set_spoken_audio','sleep_timer','sleep_timer_cancel'])
     from aioesphomeapi.model import ButtonInfo
     cancel=next(e for e in entities if isinstance(e,ButtonInfo));self.assertEqual((cancel.key,cancel.object_id,cancel.name),(404,'cancel_request','Cancel request'))
     from aioesphomeapi.model import MediaPlayerEntityFeature,MediaPlayerInfo
@@ -118,7 +121,7 @@ class PinnedFixture(Fixture):
    await asyncio.sleep(.05)
    good=APIClient('127.0.0.1',self.port,noise_psk=encoded,provide_time=False)
    try:
-    await good.connect(login=True);info=await good.device_info();self.assertFalse(info.api_encryption_provisionable);entities,_=await good.list_entities_services();self.assertEqual({e.key for e in entities},{1,2,50,404,405,10,11,12,13,20,21,22,30,40,41,42,43,44,46,47,48,49,70,180,184,83,84,85,81,82,187,188,190,194})
+    await good.connect(login=True);info=await good.device_info();self.assertFalse(info.api_encryption_provisionable);entities,_=await good.list_entities_services();self.assertEqual({e.key for e in entities},{1,2,50,404,405,10,11,12,13,20,21,22,30,40,41,42,43,44,46,47,48,49,70,180,184,83,84,85,81,82,187,188,190,194,*HOUSEHOLD_KEYS})
     await self.exercise_controls_and_voice(good)
     await good._get_connection().send_message_await_response(PingRequest(),PingResponse);await good.disconnect()
    finally:await good.disconnect(force=True)
@@ -132,7 +135,7 @@ class PinnedFixture(Fixture):
    client=APIClient('127.0.0.1',self.port,provide_time=False)
    try:
     await client.connect(login=True);entities,_=await client.list_entities_services()
-    numbers={e.object_id:e for e in entities if isinstance(e,NumberInfo)}
+    numbers={e.object_id:e for e in entities if isinstance(e,NumberInfo) and e.key not in HOUSEHOLD_KEYS}
     self.assertEqual(set(numbers),{'reply_volume','volume','wake_word_sensitivity','led_brightness','do_not_disturb_brightness'})
     for n in numbers.values():
      self.assertEqual((n.min_value,n.max_value,n.step),(0,100,1),n.object_id)
@@ -234,4 +237,27 @@ class PinnedSoundActivity(PinnedFixture):
     self.assertTrue(states[150].missing_state);self.assertTrue(states[151].missing_state)
    finally:await client.disconnect(force=True)
   asyncio.run(asyncio.wait_for(run(),12))
+class PinnedHousehold(PinnedFixture):
+ def test_pinned_household_settings_round_trip(self):
+  """The pinned client sees every household setting as a config entity and its commands land where the web API writes."""
+  self.s.close();time.sleep(.05)
+  async def run():
+   from aioesphomeapi.model import EntityCategory,NumberInfo,SelectInfo,SwitchInfo,SwitchState,NumberState,SelectState
+   client=APIClient('127.0.0.1',self.port,client_info='LibreEcho household acceptance',provide_time=False)
+   try:
+    await client.connect(login=True);entities,_=await client.list_entities_services();by={e.key:e for e in entities if e.key in HOUSEHOLD_KEYS}
+    self.assertEqual(set(by),HOUSEHOLD_KEYS);self.assertTrue(all(e.entity_category==EntityCategory.CONFIG and not e.disabled_by_default for e in by.values()))
+    self.assertIsInstance(by[205],SwitchInfo);self.assertIsInstance(by[203],NumberInfo);self.assertIsInstance(by[226],SelectInfo)
+    self.assertEqual((by[213].min_value,by[213].max_value,by[213].step,by[213].unit_of_measurement),(-6.0,6.0,.5,'dB'))
+    self.assertEqual(by[226].options,['Play a sound','Start listening','Play or pause','Next track','Previous track','Do nothing'])
+    self.assertEqual(by[227].options[-1],'Same as a press')
+    states={};client.subscribe_states(lambda st:states.__setitem__(st.key,st) if st.key in HOUSEHOLD_KEYS else None)
+    await self.wait_for(lambda:all(k in states for k in (205,203,226)),'household states')
+    self.assertIsInstance(states[205],SwitchState);self.assertTrue(states[205].state);self.assertEqual(states[203].state,25.0);self.assertEqual(states[226].state,'Play a sound')
+    client.switch_command(205,False);client.number_command(203,45.0);client.select_command(226,'Next track')
+    await self.wait_for(lambda:not states[205].state and states[203].state==45.0 and states[226].state=='Next track','household writes reported')
+    saved=json.loads(self.config.read_text());self.assertIs(saved['voice_sound_listen'],False);self.assertEqual(saved['voice_whisper_volume'],45);self.assertEqual(saved['button_action'],'next')
+    client.number_command(210,35.0);await self.wait_for(lambda:any(r['cmd']=='set_duck_percent' and r['args']=={'percent':35} for r in self.adapters['audio'].calls),'ducking level sent to audiod')
+   finally:await client.disconnect(force=True)
+  asyncio.run(asyncio.wait_for(run(),15))
 if __name__=='__main__':unittest.main(defaultTest='PinnedFixture')
