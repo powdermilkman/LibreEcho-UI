@@ -70,7 +70,7 @@ class Listing(Household):
   for key,(t,f,_) in found.items():
    self.assertIn(t,(17,49,52),key)
    self.assertEqual(f.get(8 if t in (17,52) else 10),1,'key %d is not in the config category'%key)
-  self.assertEqual(found[ACTION][1][1],b'action_press')
+  self.assertEqual(found[ACTION][1][1],b'action_button_press')
   t,f,_=found[EQ_BASS];self.assertEqual((float_of(f[6]),float_of(f[7]),float_of(f[8])),(-6.0,6.0,.5))
   self.assertEqual(found[STYLE][2],[b'Glow',b'Bloom',b'Drift'])
   # The new entities come after the existing ones and before the services and ListEntitiesDone.

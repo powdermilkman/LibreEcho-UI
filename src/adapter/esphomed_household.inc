@@ -10,7 +10,8 @@
  * published to Home Assistant, which is how the integration sees a setting
  * changed on the Echo itself.
  *
- * Select options are the human labels Home Assistant shows; hs_opts holds the
+ * Each object id is its name in lower case with anything else turned into "_", the rule
+ * ha-libreecho uses to find an Echo's entities. Select options are the human labels Home Assistant shows; hs_opts holds the
  * stored values in the same order. Numbers carry `scale` steps per unit (the
  * equaliser bands are stored in half-dB steps). Keys 201 (wake phrase: Home
  * Assistant's own wake word select covers it), 235 and 236 (updates) are not
@@ -34,9 +35,9 @@ static const struct hs_def hs_defs[]={
  {200,"stop_word_sensitivity","Stop word sensitivity","mdi:hand-back-left",HS_NUMBER,HS_WAKE,"stop_sensitivity",0,100,50,1,"",NULL,NULL,0,0},
  {202,"noise_suppression","Noise suppression","mdi:waveform",HS_SWITCH,HS_CFG_BOOL,"voice_noise_suppression",0,1,0,1,"",NULL,NULL,0,0},
  {203,"whisper_volume","Whisper volume","mdi:volume-low",HS_NUMBER,HS_CFG_INT,"voice_whisper_volume",10,100,25,1,"%",NULL,NULL,0,0},
- {204,"follow_up_listen_time","Follow-up listen time","mdi:timer-sand",HS_NUMBER,HS_CFG_INT,"voice_followup_seconds",2,15,6,1,"s",NULL,NULL,0,0},
+ {204,"follow-up_listen_time","Follow-up listen time","mdi:timer-sand",HS_NUMBER,HS_CFG_INT,"voice_followup_seconds",2,15,6,1,"s",NULL,NULL,0,0},
  {205,"listen_tone","Listen tone","mdi:bell-ring-outline",HS_SWITCH,HS_CFG_BOOL,"voice_sound_listen",0,1,1,1,"",NULL,NULL,0,0},
- {206,"follow_up_tone","Follow-up tone","mdi:bell-ring-outline",HS_SWITCH,HS_CFG_BOOL,"voice_sound_followup",0,1,1,1,"",NULL,NULL,0,0},
+ {206,"follow-up_tone","Follow-up tone","mdi:bell-ring-outline",HS_SWITCH,HS_CFG_BOOL,"voice_sound_followup",0,1,1,1,"",NULL,NULL,0,0},
  {207,"end_tone","End tone","mdi:bell-ring-outline",HS_SWITCH,HS_CFG_BOOL,"voice_sound_end",0,1,0,1,"",NULL,NULL,0,0},
  {208,"error_tone","Error tone","mdi:bell-alert-outline",HS_SWITCH,HS_CFG_BOOL,"voice_sound_error",0,1,1,1,"",NULL,NULL,0,0},
  {209,"button_tones","Button tones","mdi:gesture-tap-button",HS_SWITCH,HS_CFG_BOOL,"button_tones",0,1,1,1,"",NULL,NULL,0,0},
@@ -49,15 +50,15 @@ static const struct hs_def hs_defs[]={
  {216,"equalizer_treble","Equalizer treble","mdi:equalizer",HS_NUMBER,HS_EQ_BAND,"treble",-LE_EQ_LIMIT_HALVES,LE_EQ_LIMIT_HALVES,0,2,"dB",NULL,NULL,0,0},
  {217,"speaker_boost","Speaker boost","mdi:volume-plus",HS_SELECT,HS_BOOST,"boost_db",0,0,0,1,"",HS_OPTS(hs_boost_opts,hs_boost_labels),0},
  {218,"idle_light","Idle light","mdi:led-on",HS_SELECT,HS_LED,"idle_mode",0,0,1,1,"",HS_OPTS(hs_idle_opts,hs_idle_labels),0},
- {219,"idle_light_auto_off","Idle light auto-off","mdi:timer-off-outline",HS_SELECT,HS_LED,"idle_auto_off",0,0,0,1,"",HS_OPTS(hs_off_opts,hs_off_labels),0},
+ {219,"idle_light_auto-off","Idle light auto-off","mdi:timer-off-outline",HS_SELECT,HS_LED,"idle_auto_off",0,0,0,1,"",HS_OPTS(hs_off_opts,hs_off_labels),0},
  {220,"music_visualizer","Music visualizer","mdi:music-note",HS_SWITCH,HS_LED,"visualizer_enabled",0,1,1,1,"",NULL,NULL,0,0},
- {221,"speech_reactive_ring","Speech-reactive ring","mdi:account-voice",HS_SWITCH,HS_LED,"speech_reactive",0,1,1,1,"",NULL,NULL,0,0},
+ {221,"speech-reactive_ring","Speech-reactive ring","mdi:account-voice",HS_SWITCH,HS_LED,"speech_reactive",0,1,1,1,"",NULL,NULL,0,0},
  {222,"speech_style","Speech style","mdi:palette",HS_SELECT,HS_LED,"speech_style",0,0,0,1,"",HS_OPTS(hs_style_opts,hs_style_labels),0},
  {223,"ring_points_at_talker","Ring points at talker","mdi:compass-outline",HS_SWITCH,HS_LED,"ring_aim",0,1,1,1,"",NULL,NULL,0,0},
  {224,"do_not_disturb_indicator","Do not disturb indicator","mdi:circle-small",HS_SWITCH,HS_DND,"indicator",0,1,1,1,"",NULL,NULL,0,0},
- {225,"do_not_disturb_announcements","Announcements during Do not disturb","mdi:bullhorn-outline",HS_SWITCH,HS_DND,"announcements",0,1,0,1,"",NULL,NULL,0,0},
- {226,"action_press","Action button press","mdi:gesture-tap",HS_SELECT,HS_CFG_STR,"button_action",0,0,0,1,"",hs_action_opts,hs_action_labels,6,0},
- {227,"action_long_press","Action button long press","mdi:gesture-tap-hold",HS_SELECT,HS_CFG_STR,"button_action_long",0,0,6,1,"",hs_action_opts,hs_action_labels,7,0},
+ {225,"announcements_during_do_not_disturb","Announcements during Do not disturb","mdi:bullhorn-outline",HS_SWITCH,HS_DND,"announcements",0,1,0,1,"",NULL,NULL,0,0},
+ {226,"action_button_press","Action button press","mdi:gesture-tap",HS_SELECT,HS_CFG_STR,"button_action",0,0,0,1,"",hs_action_opts,hs_action_labels,6,0},
+ {227,"action_button_long_press","Action button long press","mdi:gesture-tap-hold",HS_SELECT,HS_CFG_STR,"button_action_long",0,0,6,1,"",hs_action_opts,hs_action_labels,7,0},
  {228,"knock_commands","Knock commands","mdi:gesture-double-tap",HS_SWITCH,HS_CFG_BOOL,"knock_commands",0,1,0,1,"",NULL,NULL,0,1},
  {229,"sound_events","Sound events","mdi:waveform",HS_SWITCH,HS_CFG_BOOL,"sound_events",0,1,0,1,"",NULL,NULL,0,1},
  {230,"voice_heard_sensor","Voice heard sensor","mdi:account-voice",HS_SWITCH,HS_CFG_BOOL,"esphome_voice_heard_sensor",0,1,0,1,"",NULL,NULL,0,1},
