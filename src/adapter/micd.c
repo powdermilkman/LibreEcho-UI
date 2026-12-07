@@ -1783,8 +1783,12 @@ int main(int argc, char **argv)
                 beam_view->lock_azimuth = -1;
                 (void)respond(client_fd, id, 1, "{\"locked\":false}");
             } else {
+                /* With lanes streamed, the client's beam is the one in use. */
                 if (azimuth_deg < 0)
-                    azimuth_deg = beam_view->selected_deg;
+                    azimuth_deg = beam_view->lanes_streaming &&
+                                          beam_view->ext.reports > 0
+                                      ? beam_view->ext.selected_deg
+                                      : beam_view->selected_deg;
                 beam_view->lock_until_ms = monotonic_ms() + hold_ms;
                 beam_view->lock_azimuth = azimuth_deg;
                 le_log_info("beam locked to %d deg for %d ms", azimuth_deg,
