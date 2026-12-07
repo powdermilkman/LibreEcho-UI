@@ -35,7 +35,7 @@ NETWORKD_SOURCES = src/adapter/networkd.c src/adapter/network_health.c \
 	src/adapter/adapter_server.c src/log.c
 TIMED_SOURCES = src/adapter/timed.c src/log.c
 AUDIOD_SOURCES = src/adapter/audiod.c src/adapter/adapter_client.c src/adapter/adapter_server.c src/log.c
-MICD_SOURCES = src/adapter/micd.c src/adapter/voice_dsp.c src/adapter/mic_beamformer.c src/adapter/adapter_server.c src/log.c
+MICD_SOURCES = src/adapter/micd.c src/adapter/voice_dsp.c src/adapter/mic_beamformer.c src/adapter/mic_watch.c src/adapter/adapter_server.c src/log.c
 LEDD_SOURCES = src/adapter/ledd.c src/adapter/adapter_server.c src/log.c \
 	src/adapter/led_output.c src/adapter/music_visualizer_protocol.c \
 	src/adapter/led_music_director.c src/adapter/led_music_render.c
@@ -1043,6 +1043,9 @@ $(BUILD)/test-knock-detector: tests/test_knock_detector.c src/adapter/knock_dete
 $(BUILD)/test-smoke-alarm-detector: tests/test_smoke_alarm_detector.c src/adapter/smoke_alarm_detector.c src/adapter/smoke_alarm_detector.h
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/smoke_alarm_detector.c -lm -o $@
 
+$(BUILD)/test-false-wake-guard: tests/test_false_wake_guard.c src/adapter/false_wake_guard.c src/adapter/false_wake_guard.h
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/false_wake_guard.c -lm -o $@
+
 $(BUILD)/test-wake-led: tests/test_wake_led.c src/adapter/wake_led.c \
 		src/adapter/adapter_client.c src/log.c
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
@@ -1096,7 +1099,7 @@ $(BUILD)/test-home-assistant-discovery: tests/test_home_assistant_discovery_life
 $(BUILD)/libreecho-waked: src/adapter/waked.c src/adapter/voice_aec.c \
 		src/adapter/voice_aec_guard.c src/adapter/voice_reference.c src/adapter/voice_dsp.c \
 		src/adapter/voice_stream.c src/adapter/knock_detector.c src/adapter/wake_arbiter.c \
-		src/adapter/smoke_alarm_detector.c \
+		src/adapter/smoke_alarm_detector.c src/adapter/false_wake_guard.c \
 		src/adapter/wake_led.c src/adapter/adapter_client.c \
 		src/adapter/adapter_server.c src/log.c src/json.c src/wake_model.c src/peer_auth.c src/adapter/voice_clip_store.c
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
@@ -1106,7 +1109,7 @@ $(BUILD)/libreecho-waked: src/adapter/waked.c src/adapter/voice_aec.c \
 $(BUILD)/libreecho-waked-arm32: src/adapter/waked.c src/adapter/voice_aec.c \
 		src/adapter/voice_aec_guard.c src/adapter/voice_reference.c src/adapter/voice_dsp.c \
 		src/adapter/voice_stream.c src/adapter/knock_detector.c src/adapter/wake_arbiter.c \
-		src/adapter/smoke_alarm_detector.c \
+		src/adapter/smoke_alarm_detector.c src/adapter/false_wake_guard.c \
 		src/adapter/wake_led.c src/adapter/adapter_client.c src/adapter/adapter_server.c src/log.c src/json.c src/wake_model.c src/peer_auth.c src/adapter/voice_clip_store.c
 	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O3 \
 		-march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard \
@@ -1166,7 +1169,7 @@ $(BUILD)/waked.mww.arm.o: src/adapter/adapter.h \
 	src/adapter/voice_aec.h src/adapter/voice_aec_guard.h src/adapter/voice_dsp.h \
 	src/adapter/voice_reference.h src/adapter/voice_stream.h \
 	src/adapter/knock_detector.h src/adapter/wake_arbiter.h \
-	src/adapter/smoke_alarm_detector.h \
+	src/adapter/smoke_alarm_detector.h src/adapter/false_wake_guard.h \
 	src/adapter/wake_led.h \
 	src/adapter/wake_worker.h src/json.h
 $(BUILD)/wake_arbiter.mww.arm.o: src/adapter/wake_arbiter.h src/peer_auth.h
@@ -1175,6 +1178,7 @@ $(BUILD)/voice_aec_guard.mww.arm.o: src/adapter/voice_aec_guard.h \
 	src/adapter/voice_aec.h src/adapter/voice_reference.h
 $(BUILD)/knock_detector.mww.arm.o: src/adapter/knock_detector.h
 $(BUILD)/smoke_alarm_detector.mww.arm.o: src/adapter/smoke_alarm_detector.h
+$(BUILD)/false_wake_guard.mww.arm.o: src/adapter/false_wake_guard.h
 $(BUILD)/voice_reference.mww.arm.o: src/adapter/voice_reference.h
 $(BUILD)/voice_dsp.mww.arm.o: src/adapter/voice_dsp.h
 $(BUILD)/wake_worker.mww.arm.o: src/adapter/wake_worker.h \
@@ -1274,6 +1278,7 @@ $(BUILD)/peer_auth.mww.arm.o: src/peer_auth.c src/peer_auth.h src/le_sha256.h
 WAKE_DAEMON_MWW_ARM_OBJECTS = $(BUILD)/waked.mww.arm.o \
 	$(BUILD)/knock_detector.mww.arm.o \
 	$(BUILD)/smoke_alarm_detector.mww.arm.o \
+	$(BUILD)/false_wake_guard.mww.arm.o \
 	$(BUILD)/voice_aec.mww.arm.o \
 	$(BUILD)/voice_aec_guard.mww.arm.o \
 	$(BUILD)/voice_reference.mww.arm.o \
