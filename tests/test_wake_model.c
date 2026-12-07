@@ -9,6 +9,8 @@
 
 #include "wake_model.h"
 #include "wake_model_store.h"
+#include "wake_model_fetch.h"
+#include "le_sha256.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -735,6 +737,143 @@ static void check_base64(void)
     CHECK(le_wake_model_base64_decode("aGVsbG8=", 8, out, 2) < 0);
 }
 
+/* ---- install from a trainer (install_wake_model) ---- */
+
+static void read_text(const char *path, char *out, size_t size)
+{
+    FILE *f = fopen(path, "rb");
+    size_t n = 0;
+
+    out[0] = '\0';
+    if (!f)
+        return;
+    n = fread(out, 1, size - 1, f);
+    out[n] = '\0';
+    fclose(f);
+}
+
+static void check_fetch(void)
+{
+    char config_dir[600], config_file[700], source[600], reason[200], curl[700];
+    char model_path[700], manifest[512], digest[65], args_path[700], args[2048], env[800];
+    unsigned char model[16384];
+    struct le_wake_model_paths paths;
+    le_sha256 sha;
+    size_t length;
+    FILE *f;
+    int rc;
+
+    CHECK(le_wake_model_fetch_url_valid("http://192.168.1.20:8789/api/trained_wake_words/m.tflite"));
+    CHECK(le_wake_model_fetch_url_valid("https://trainer.lan/m.tflite"));
+    CHECK(!le_wake_model_fetch_url_valid("file:///etc/passwd"));
+    CHECK(!le_wake_model_fetch_url_valid("http://"));
+    CHECK(!le_wake_model_fetch_url_valid("http://a b/c"));
+    CHECK(!le_wake_model_fetch_url_valid("-K/etc/x"));
+    CHECK(le_wake_model_fetch_sha256_valid(
+        "0123456789abcdef0123456789ABCDEF0123456789abcdef0123456789abcdef"));
+    CHECK(!le_wake_model_fetch_sha256_valid("0123"));
+    CHECK(!le_wake_model_fetch_sha256_valid(
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdeg"));
+
+    make_root();
+    path_in(config_dir, sizeof(config_dir), root, "config");
+    mkdir(config_dir, 0700);
+    path_in(config_file, sizeof(config_file), config_dir, "web-config.json");
+    CHECK(le_wake_model_paths_from_config(config_file, &paths) == 0);
+    path_in(source, sizeof(source), root, "source");
+    mkdir(source, 0700);
+
+    /* The trainer's file under its own name; the manifest is rewritten for ours. */
+    length = build_model(model, sizeof(model), &good_model);
+    path_in(model_path, sizeof(model_path), source, "trained.tflite");
+    write_file(model_path, model, length);
+    sha256_init(&sha);
+    sha256_update(&sha, model, length);
+    sha256_final(&sha, digest, sizeof(digest));
+    manifest_text(manifest, sizeof(manifest), "hey_word_v2", "Hey Word", 0);
+
+    /* A stand-in curl: records its arguments and copies the model to --output. */
+    path_in(curl, sizeof(curl), root, "curl");
+    path_in(args_path, sizeof(args_path), root, "curl-args");
+    f = fopen(curl, "w");
+    CHECK(f != NULL);
+    if (!f)
+        return;
+    fprintf(f, "#!/bin/sh\nprintf '%%s\\n' \"$@\" > '%s'\nout=\nwhile [ $# -gt 0 ]; do\n"
+               "  if [ \"$1\" = --output ]; then out=$2; fi\n  shift\ndone\n"
+               "[ -n \"$FAKE_CURL_EXIT\" ] && exit \"$FAKE_CURL_EXIT\"\n"
+               "cp \"$FAKE_CURL_SOURCE\" \"$out\"\n",
+            args_path);
+    fclose(f);
+    chmod(curl, 0700);
+    snprintf(env, sizeof(env), "%s", model_path);
+    setenv("FAKE_CURL_SOURCE", env, 1);
+
+    /* Refusals before anything is downloaded. */
+    CHECK(le_wake_model_fetch_install(&paths, "../x", manifest, "http://t/m.tflite", digest, curl,
+                                      reason, sizeof(reason)) == LE_WAKE_MODEL_STORE_INVALID);
+    CHECK(le_wake_model_fetch_install(&paths, LE_WAKE_MODEL_STOCK_NAME, manifest, "http://t/m.tflite",
+                                      digest, curl, reason, sizeof(reason)) == LE_WAKE_MODEL_STORE_INVALID);
+    CHECK(le_wake_model_fetch_install(&paths, "hey_word_v2", manifest, "ftp://t/m.tflite", digest, curl,
+                                      reason, sizeof(reason)) == LE_WAKE_MODEL_STORE_INVALID);
+    CHECK(le_wake_model_fetch_install(&paths, "hey_word_v2", manifest, "http://t/m.tflite", "abc", curl,
+                                      reason, sizeof(reason)) == LE_WAKE_MODEL_STORE_INVALID);
+    CHECK(le_wake_model_fetch_install(&paths, "hey_word_v2", "{}", "http://t/m.tflite", digest, curl,
+                                      reason, sizeof(reason)) == LE_WAKE_MODEL_STORE_INVALID);
+
+    /* A failed download leaves nothing behind. */
+    setenv("FAKE_CURL_EXIT", "22", 1);
+    rc = le_wake_model_fetch_install(&paths, "hey_word_v2", manifest, "http://t/m.tflite", digest, curl,
+                                     reason, sizeof(reason));
+    CHECK(rc == LE_WAKE_MODEL_STORE_IO);
+    CHECK(strstr(reason, "curl exit 22") != NULL);
+    unsetenv("FAKE_CURL_EXIT");
+
+    /* The wrong checksum is refused. */
+    {
+        char wrong[65];
+
+        memcpy(wrong, digest, sizeof(wrong));
+        wrong[0] = wrong[0] == '0' ? '1' : '0';
+        rc = le_wake_model_fetch_install(&paths, "hey_word_v2", manifest, "http://t/m.tflite", wrong,
+                                         curl, reason, sizeof(reason));
+        CHECK(rc == LE_WAKE_MODEL_STORE_INVALID);
+        CHECK(strstr(reason, "SHA-256") != NULL);
+    }
+
+    /* A manifest that names another file fails the commit checks. */
+    {
+        char other[512];
+
+        manifest_text(other, sizeof(other), "hey_word_v2", "Hey Word", MF_BAD_MODEL);
+        rc = le_wake_model_fetch_install(&paths, "hey_word_v2", other, "http://t/m.tflite", digest,
+                                         curl, reason, sizeof(reason));
+        CHECK(rc == LE_WAKE_MODEL_STORE_INVALID);
+    }
+
+    /* The real thing: installed, the URL passed after --, then a repeat is a conflict. */
+    rc = le_wake_model_fetch_install(&paths, "hey_word_v2", manifest,
+                                     "http://192.168.1.20:8789/api/trained_wake_words/hey_word.tflite",
+                                     digest, curl, reason, sizeof(reason));
+    if (rc != LE_WAKE_MODEL_STORE_OK)
+        fprintf(stderr, "fetch install rc=%d reason=%s\n", rc, reason);
+    CHECK(rc == LE_WAKE_MODEL_STORE_OK);
+    read_text(args_path, args, sizeof(args));
+    CHECK(strstr(args, "--\nhttp://192.168.1.20:8789/api/trained_wake_words/hey_word.tflite\n") != NULL);
+    CHECK(strstr(args, "=http,https") != NULL);
+    CHECK(le_wake_model_select(&paths, "hey_word_v2") == LE_WAKE_MODEL_STORE_OK);
+    CHECK(le_wake_model_fetch_install(&paths, "hey_word_v2", manifest, "http://t/m.tflite", digest, curl,
+                                      reason, sizeof(reason)) == LE_WAKE_MODEL_STORE_CONFLICT);
+    {
+        char label[96], file[96], folder[700];
+
+        path_in(folder, sizeof(folder), paths.models, "hey_word_v2");
+        CHECK(le_wake_model_label(folder, label, sizeof(label), file, sizeof(file)) == 0);
+        CHECK(!strcmp(label, "Hey Word"));
+    }
+    unsetenv("FAKE_CURL_SOURCE");
+}
+
 int main(void)
 {
     check_names();
@@ -743,6 +882,7 @@ int main(void)
     check_directory();
     check_store();
     check_base64();
+    check_fetch();
     if (failures) {
         fprintf(stderr, "wake model: %d of %d checks failed\n", failures, checks);
         return 1;

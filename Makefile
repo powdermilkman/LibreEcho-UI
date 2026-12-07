@@ -72,7 +72,7 @@ endif
 ESPHOMED_SOURCES = src/adapter/esphomed.c src/adapter/intercom.c src/adapter/esphome_proto.c src/adapter/esphome_ble_proxy.c \
 	src/adapter/esphome_frame.c src/adapter/esphome_noise.c src/adapter/esphome_playback.c \
 	src/adapter/radio_resample.c src/adapter/mdns_client.c src/adapter/mdns_lease.c \
-	src/adapter/voice_ns.c src/adapter/voice_whisper.c src/adapter/sound_activity.c src/adapter/sleep_timer.c src/config_store.c src/json.c src/wake_model.c src/wake_model_store.c src/service_env.c
+	src/adapter/voice_ns.c src/adapter/voice_whisper.c src/adapter/sound_activity.c src/adapter/sleep_timer.c src/config_store.c src/json.c src/wake_model.c src/wake_model_store.c src/wake_model_fetch.c src/service_env.c
 ESPHOMED_TEST_TLS_PREFIX ?= $(ESPHOMED_TLS_PREFIX)
 ESPHOMED_CRYPTO_PYTHON ?= python3
 ESPHOMED_AIO_PYTHON ?= python3
@@ -523,7 +523,7 @@ $(BUILD)/test-wake-decode: tests/test_wake_decode.c src/adapter/tuner_trace.c \
 		$^ -lpthread -lm -o $@
 
 $(BUILD)/test-wake-model: tests/test_wake_model.c src/wake_model.c \
-	src/wake_model_store.c src/config_store.c src/json.c
+	src/wake_model_store.c src/wake_model_fetch.c src/config_store.c src/json.c
 	@mkdir -p $(BUILD)
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc \
 		$^ -o $@

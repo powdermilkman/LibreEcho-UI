@@ -505,6 +505,24 @@ visualizer** setting, so music brings it straight back. The hold is released
 when Home Assistant disconnects. In Home Assistant the per-Echo switch **Music
 visuals off for audiobooks** (on by default) turns this off.
 
+### New wake word versions from a trainer
+
+ha-libreecho can watch a microWakeWord trainer (such as Tater's, with its
+auto-train mode) and install each new version of a word on the Echos. It calls
+the ESPHome action `install_wake_model` (key 192) with `name` (the folder name,
+for example `hey_subtlety_v4`), `manifest` (the microWakeWord v2 JSON, at most
+4 KB, already naming `<name>.tflite`), `model_url` (http or https), `sha256`
+(of the model) and `select`. esphomed downloads the model with curl in a child
+process (at most 8 MB, 120 s), checks the SHA-256, and installs it through the
+same staging and checks as an upload from the control centre's Wake word page.
+With `select` on it then becomes the wake word, exactly as picking it in Home
+Assistant's wake word list does. The diagnostic event **Wake model install**
+(key 194) reports `installed` or `failed`; the reason is in the log. A name
+that is already installed counts as installed and is not downloaded again.
+`delete_wake_model` (key 193: `name`) removes an older version; the word in
+use and the stock Alexa model are never removed. Clips still go straight from
+the Echo to the trainer (Privacy, Upload server).
+
 ### Cancelling a request
 
 A request can be cancelled at any stage, and the light ring then goes straight

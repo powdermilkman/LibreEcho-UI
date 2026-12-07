@@ -22,6 +22,7 @@
 #include "../timezone.h"
 #include "../wake_model.h"
 #include "../wake_model_store.h"
+#include "../wake_model_fetch.h"
 #include "../service_env.h"
 /* Do not disturb settings; LE_DND_PATH is the old flag file, read only until ledd migrates it. */
 #ifndef LE_DND_PATH
@@ -167,6 +168,14 @@
  * Sent again when no job slot was free, every 60 s while held (a restarted ledd forgets) and once at start (an
  * esphomed restart must not leave ledd held); released when Home Assistant leaves. */
 #define SPOKEN_AUDIO_KEY 191U
+/* Wake models from a trainer (keys 192-194): install_wake_model(name, manifest, model_url, sha256, select)
+ * downloads and installs a model in a child process (wake_model_fetch.c); delete_wake_model(name) removes
+ * one that is not in use; the Wake model install event says how the last install went. */
+#define INSTALL_WAKE_MODEL_KEY 192U
+#define DELETE_WAKE_MODEL_KEY 193U
+#define WAKE_MODEL_EVENT_KEY 194U
+#define WAKE_INSTALL_MANIFEST_MAX 4096U
+#define WAKE_INSTALL_LIMIT_MS 180000U
 #define SLEEP_GLOW_RGB "\"r\":255,\"g\":110,\"b\":40"
 #define WHISPER_PCM_MAX (LE_VOICE_WHISPER_MAX_ANALYSED_FRAMES*LE_VOICE_WHISPER_FRAME_SAMPLES)
 #define VOLUME_NUMBER_KEY 40U
@@ -250,7 +259,7 @@ struct state {
  /* The loaded wake model: the id Home Assistant lists/selects, its display
   * phrase, and the owned list of stock plus valid staged models. */
  char wake_model[LE_WAKE_MODEL_NAME_MAX],wake_phrase[64];
- struct le_wake_model_paths wake_paths;int wake_paths_ok;
+ struct le_wake_model_paths wake_paths;int wake_paths_ok;pid_t wake_install_pid;int wake_install_select;uint64_t wake_install_deadline;char wake_install_name[LE_WAKE_MODEL_NAME_MAX+2];
  struct { char id[LE_WAKE_MODEL_NAME_MAX];char phrase[64]; } wake_list[WAKE_MODELS_MAX];
  unsigned wake_list_count;uint64_t wake_list_at;const char *wake_init_path;
  uint64_t cancel_guard,control_retry,sendspin_poll,output_mute_at,volume_want_until;int control_fd;
@@ -812,6 +821,8 @@ static const struct service_arg clear_ambient_args[]={{"name",SERVICE_ARG_STRING
 static const struct service_arg intercom_start_args[]={{"peer",SERVICE_ARG_STRING},{"token",SERVICE_ARG_STRING},{"caller",SERVICE_ARG_BOOL},{"peer_room",SERVICE_ARG_STRING}};
 static const struct service_arg set_inbox_args[]={{"count",SERVICE_ARG_INT}};
 static const struct service_arg spoken_audio_args[]={{"active",SERVICE_ARG_BOOL}};
+static const struct service_arg install_wake_model_args[]={{"name",SERVICE_ARG_STRING},{"manifest",SERVICE_ARG_STRING},{"model_url",SERVICE_ARG_STRING},{"sha256",SERVICE_ARG_STRING},{"select",SERVICE_ARG_BOOL}};
+static const struct service_arg delete_wake_model_args[]={{"name",SERVICE_ARG_STRING}};
 static const struct service_arg sleep_timer_args[]={{"minutes",SERVICE_ARG_INT},{"fade_seconds",SERVICE_ARG_INT}};
 static const struct user_service user_services[]={
  {"announce",SERVICE_ANNOUNCE_KEY,announce_args,NELEM(announce_args)},
@@ -828,7 +839,9 @@ static const struct user_service user_services[]={
  {"sleep_timer",SLEEP_TIMER_KEY,sleep_timer_args,NELEM(sleep_timer_args)},
  {"sleep_timer_cancel",SLEEP_TIMER_CANCEL_KEY,NULL,0},
  {"set_inbox",INBOX_SET_KEY,set_inbox_args,NELEM(set_inbox_args)},
- {"set_spoken_audio",SPOKEN_AUDIO_KEY,spoken_audio_args,NELEM(spoken_audio_args)}};
+ {"set_spoken_audio",SPOKEN_AUDIO_KEY,spoken_audio_args,NELEM(spoken_audio_args)},
+ {"install_wake_model",INSTALL_WAKE_MODEL_KEY,install_wake_model_args,NELEM(install_wake_model_args)},
+ {"delete_wake_model",DELETE_WAKE_MODEL_KEY,delete_wake_model_args,NELEM(delete_wake_model_args)}};
 /* ListEntitiesServicesResponse: name, key, then one ListEntitiesServicesArgument (name, type) per argument. */
 static void services_list(struct client *c){for(unsigned i=0;i<NELEM(user_services);i++){unsigned char b[256];struct ep_writer w={b,sizeof b,0,0};ep_string(&w,1,user_services[i].name);ep_fixed32(&w,2,user_services[i].key);
  for(unsigned a=0;a<user_services[i].count;a++){unsigned char x[64];struct ep_writer n={x,sizeof x,0,0};ep_string(&n,1,user_services[i].args[a].name);ep_uint(&n,2,user_services[i].args[a].type);ep_bytes(&w,3,n.data,n.length);}
@@ -863,6 +876,8 @@ static int room_eq_set(int enabled,const char *list){char args[LE_ROOM_LIST_MAX+
  snprintf(args,sizeof args,"{\"enabled\":%s,\"filters\":\"%s\"}",enabled?"true":"false",list);return job(S.audio_path,"set_room_eq",args,0,0)?-1:0;}
 /* Ambient glance names: 1-15 of a-z, 0-9, _ and -, as ledd takes them. "all" is reserved for clear_ambient. */
 static int svc_ambient_name(const char *s){size_t n=strlen(s);if(!n||n>15||!strcmp(s,"all"))return 0;for(size_t i=0;i<n;i++){char c=s[i];if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_'))return 0;}return 1;}
+static void wake_install_start(const char *name,const char *manifest,const char *url,const char *sha,int select);
+static void wake_list_refresh(int force);
 static int service_execute(const void *p,size_t n){struct svc_value v[5];unsigned count=0;unsigned key=(unsigned)ep_get_uint(p,n,1,0);
  char text[SERVICE_TEXT_MAX+1],escaped[2*SERVICE_TEXT_MAX+16],args[2*SERVICE_TEXT_MAX+64];
  if(service_call(p,n,v,NELEM(v),&count))return -1;
@@ -915,6 +930,15 @@ static int service_execute(const void *p,size_t n){struct svc_value v[5];unsigne
  /* set_inbox(count 0-99): notifications waiting in Home Assistant. */
  /* set_spoken_audio(active): an audiobook or podcast is playing; spoken_audio_tick tells ledd. */
  if(key==SPOKEN_AUDIO_KEY){if(count!=1)return -1;S.spoken_audio=svc_bool(&v[0]);return 0;}
+ /* install_wake_model / delete_wake_model: malformed arguments close the client, as for every action;
+  * a busy or failed install is reported on the Wake model install event instead. */
+ if(key==INSTALL_WAKE_MODEL_KEY){char name[LE_WAKE_MODEL_NAME_MAX+2],url[LE_WAKE_MODEL_FETCH_URL_MAX+2],sha[72];static char manifest[WAKE_INSTALL_MANIFEST_MAX+2];
+  if(count!=5||svc_text(&v[0],name,sizeof name)||!le_wake_model_name_valid(name)||svc_text(&v[1],manifest,sizeof manifest)||svc_text(&v[2],url,sizeof url)||!le_wake_model_fetch_url_valid(url)||svc_text(&v[3],sha,sizeof sha)||!le_wake_model_fetch_sha256_valid(sha))return -1;
+  wake_install_start(name,manifest,url,sha,svc_bool(&v[4]));return 0;}
+ if(key==DELETE_WAKE_MODEL_KEY){char name[LE_WAKE_MODEL_NAME_MAX+2];int rc;if(count!=1||svc_text(&v[0],name,sizeof name)||!le_wake_model_name_valid(name))return -1;
+  if(!S.wake_paths_ok||!strcmp(name,LE_WAKE_MODEL_STOCK_NAME)||(S.wake_install_pid>0&&!strcmp(name,S.wake_install_name)))return 0;
+  rc=le_wake_model_delete(&S.wake_paths,name);fprintf(stderr,"esphomed: delete wake model %s: %s\n",name,rc==LE_WAKE_MODEL_STORE_OK?"removed":rc==LE_WAKE_MODEL_STORE_CONFLICT?"in use, kept":"not removed");
+  wake_list_refresh(1);return 0;}
  if(key==INBOX_SET_KEY){int waiting;if(count!=1||svc_int(&v[0],&waiting)||waiting<0||waiting>INBOX_MAX)return -1;if(waiting!=S.inbox_count){S.inbox_count=waiting;status_write();}return 0;}
  return -1;}
 /* A set_ring overlay ends after its duration. Only its own owner is stopped, so ledd restores the layer beneath it. */
@@ -992,6 +1016,7 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  w.length=0;ep_string(&w,1,"sleep_timer_ended");ep_fixed32(&w,2,SLEEP_TIMER_EVENT_KEY);ep_string(&w,3,"Sleep timer ended");ep_string(&w,5,"mdi:sleep");ep_string(&w,9,"finished");ep_string(&w,9,"cancelled");(void)send_writer(c,EVENT_LIST_TYPE,&w);
  /* Inbox: a short Action press asked for the waiting notifications. */
  w.length=0;ep_string(&w,1,"inbox");ep_fixed32(&w,2,INBOX_EVENT_KEY);ep_string(&w,3,"Inbox");ep_string(&w,5,"mdi:inbox-arrow-down");ep_string(&w,9,"read");(void)send_writer(c,EVENT_LIST_TYPE,&w);
+ w.length=0;ep_string(&w,1,"wake_model_install");ep_fixed32(&w,2,WAKE_MODEL_EVENT_KEY);ep_string(&w,3,"Wake model install");ep_string(&w,5,"mdi:account-voice");ep_uint(&w,7,2);ep_string(&w,9,"installed");ep_string(&w,9,"failed");(void)send_writer(c,EVENT_LIST_TYPE,&w);
  /* ListEntitiesServicesResponse (#397): the user-defined actions, before ListEntitiesDone. */
  services_list(c);
  (void)send_msg(c,19,NULL,0);
@@ -1080,6 +1105,32 @@ static int wake_apply(const char *id){
  if(changed&&wake_restart_start()<0)fprintf(stderr,"esphomed: wake service restart could not be started\n");
  return 0;
 }
+/* install_wake_model: one install at a time, in a child so a slow trainer never stalls the API. The child's
+ * exit says how it went (0 installed, 1 already there, 2 refused or failed); its reason goes to the log. */
+static void wake_install_start(const char *name,const char *manifest,const char *url,const char *sha,int select){
+ pid_t child;
+ if(!S.wake_paths_ok){event_send(WAKE_MODEL_EVENT_KEY,"failed");return;}
+ if(S.wake_install_pid>0){fprintf(stderr,"esphomed: wake model install refused: one is already running\n");event_send(WAKE_MODEL_EVENT_KEY,"failed");return;}
+ child=fork();
+ if(child<0){event_send(WAKE_MODEL_EVENT_KEY,"failed");return;}
+ if(child==0){char reason[200];int rc;(void)setpgid(0,0);
+  rc=le_wake_model_fetch_install(&S.wake_paths,name,manifest,url,sha,getenv("LIBREECHO_WAKE_FETCH_CURL"),reason,sizeof reason);
+  if(rc==LE_WAKE_MODEL_STORE_OK)_exit(0);
+  if(rc==LE_WAKE_MODEL_STORE_CONFLICT)_exit(1);
+  fprintf(stderr,"esphomed: wake model %s not installed: %s\n",name,reason[0]?reason:"error");_exit(2);}
+ snprintf(S.wake_install_name,sizeof S.wake_install_name,"%s",name);
+ S.wake_install_select=select;S.wake_install_pid=child;S.wake_install_deadline=now_ms()+WAKE_INSTALL_LIMIT_MS;
+ fprintf(stderr,"esphomed: installing wake model %s from Home Assistant\n",name);}
+static void wake_install_tick(void){int status,ok;pid_t r;
+ if(S.wake_install_pid<=0)return;
+ r=waitpid(S.wake_install_pid,&status,WNOHANG);
+ if(r==0){if(now_ms()>S.wake_install_deadline){(void)kill(-S.wake_install_pid,SIGKILL);(void)kill(S.wake_install_pid,SIGKILL);}return;}
+ S.wake_install_pid=-1;
+ ok=r>0&&WIFEXITED(status)&&(WEXITSTATUS(status)==0||WEXITSTATUS(status)==1);
+ wake_list_refresh(1);
+ if(ok&&S.wake_install_select&&wake_apply(S.wake_install_name)<0){fprintf(stderr,"esphomed: wake model %s installed but could not be selected\n",S.wake_install_name);ok=0;}
+ if(ok)fprintf(stderr,"esphomed: wake model %s installed%s\n",S.wake_install_name,S.wake_install_select?" and selected":"");
+ event_send(WAKE_MODEL_EVENT_KEY,ok?"installed":"failed");}
 static void configuration(struct client *c){unsigned char b[8192],x[256];struct ep_writer w={b,sizeof b,0,0},n={x,sizeof x,0,0};wake_list_refresh(0);
  for(unsigned i=0;i<S.wake_list_count;i++){n.length=0;ep_string(&n,1,S.wake_list[i].id);ep_string(&n,2,S.wake_list[i].phrase);ep_string(&n,3,"en");ep_bytes(&w,1,x,n.length);}
  if(S.active_wake)ep_string(&w,2,S.wake_model);ep_uint(&w,3,1);(void)send_writer(c,122,&w);}
@@ -1577,7 +1628,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  if(S.now>=S.settings_poll+SETTINGS_POLL_MS){S.settings_poll=S.now;voice_sounds_poll();(void)job(S.led_path,"status","{}",10,0);(void)job(S.wake_path,"status","{}",11,0);(void)job(S.agent_path,"voice_history_generation","{}",HISTORY_GENERATION_KIND,0);room_poll();}
  if(S.now>=S.last_status_poll+250){S.last_status_poll=S.now;privacy_poll();light_poll();media_poll();wifi_poll();update_poll();(void)job(S.audio_path,"status","{}",1,0);(void)job(S.radio_path,"status","{}",2,0);}
  if(S.now>=S.sendspin_poll+SENDSPIN_POLL_MS){S.sendspin_poll=S.now;if(job(S.sendspin_path,"status","{}",JOB_SENDSPIN,0)&&++S.sendspin_misses>=3)S.sendspin_connected=S.sendspin_playing=0;}
- jobs_tick();media_volume_tick();wake_restart_tick();ble_tick();led_tick();dnd_sync();action_ring_tick();spoken_audio_tick();stop_arm_tick();level_tick();activity_tick();
+ jobs_tick();media_volume_tick();wake_restart_tick();wake_install_tick();ble_tick();led_tick();dnd_sync();action_ring_tick();spoken_audio_tick();stop_arm_tick();level_tick();activity_tick();
 voice_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
  stream_tick(&S.mic,1);stream_tick(&S.wake,0);control_tick();capture_tick();intercom_tick();sleep_tick();
  if(!S.turn&&S.owner>=0)(void)server_listen_start();

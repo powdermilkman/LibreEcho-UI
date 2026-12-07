@@ -86,7 +86,7 @@ def isolated_main() -> None:
                    "src/adapter/voice_ns.c", "src/adapter/voice_whisper.c",
                    "src/adapter/sound_activity.c", "src/adapter/sleep_timer.c",
                    "src/config_store.c", "src/json.c",
-                   "src/wake_model.c", "src/wake_model_store.c", "src/service_env.c"]
+                   "src/wake_model.c", "src/wake_model_store.c", "src/wake_model_fetch.c", "src/service_env.c"]
         command = [os.environ.get("CC", "cc"), "-std=c99", "-D_POSIX_C_SOURCE=200809L",
                    "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wno-misleading-indentation",
                    "-I" + str(tls / "include"), *sources,
