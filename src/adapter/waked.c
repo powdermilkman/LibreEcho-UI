@@ -92,6 +92,8 @@ struct waked_ipc {
   int stop_armed;
   unsigned int stop_count;
   int sensitivity;
+  /* The stop word's own 0..100 sensitivity; 50 is its manifest cutoff. */
+  int stop_sensitivity;
   struct le_wake_event last_event;
   /* The phrase and model name of the model this process runs. */
   char wake_phrase[LE_WAKE_MODEL_NAME_MAX];
@@ -668,6 +670,7 @@ static void handle_control_client(struct waked_ipc *ipc,
              "\"smoke_alarm_enabled\":%s,\"smoke_alarm_count\":%u,"
              "\"nearest_answers\":%s,"
              "\"stop_word\":\"%s\",\"stop_armed\":%s,\"stop_count\":%u,"
+             "\"stop_sensitivity\":%d,"
              "\"model\":\"%s\"}",
              ipc->wake_phrase, model_loaded ? "loaded" : "unavailable",
              ipc->sensitivity, ipc->detected_count,
@@ -691,6 +694,7 @@ static void handle_control_client(struct waked_ipc *ipc,
              ipc->smoke_alarm_count, arbitration,
              stop_loaded ? "available" : "missing",
              ipc->stop_armed ? "true" : "false", ipc->stop_count,
+             ipc->stop_sensitivity,
              ipc->wake_model);
     (void)respond(client_fd, id, 1, status);
   } else if (!strcmp(command, "subscribe")) {
@@ -741,6 +745,35 @@ static void handle_control_client(struct waked_ipc *ipc,
       ipc->sensitivity = sensitivity;
       (void)respond(client_fd, id, 1, "{}");
     }
+  } else if (!strcmp(command, "set_stop_sensitivity")) {
+    int sensitivity;
+
+    if (parse_sensitivity(args, &sensitivity) < 0
+#ifdef LE_WAKE_ENABLED
+        || le_wake_worker_set_stop_sensitivity(wake_worker, sensitivity) < 0
+#endif
+    )
+      (void)respond(client_fd, id, 0, "invalid stop sensitivity");
+    else {
+      ipc->stop_sensitivity = sensitivity;
+      (void)respond(client_fd, id, 1, "{}");
+    }
+  } else if (!strcmp(command, "tuner_watch")) {
+    /* The control centre's tuner page is open: keep trace files and peak
+     * audio under LIBREECHO_TUNER_DIR for another LE_TUNER_WATCH_MS. */
+#ifdef LE_WAKE_ENABLED
+    le_wake_worker_tuner_watch(wake_worker);
+    (void)respond(client_fd, id, 1, "{\"watching\":true}");
+#else
+    (void)respond(client_fd, id, 0, "wake model runtime unavailable");
+#endif
+  } else if (!strcmp(command, "tuner_forget")) {
+#ifdef LE_WAKE_ENABLED
+    le_wake_worker_tuner_forget(wake_worker);
+    (void)respond(client_fd, id, 1, "{\"forgotten\":true}");
+#else
+    (void)respond(client_fd, id, 0, "wake model runtime unavailable");
+#endif
   } else if (!strcmp(command, "set_word")) {
     char word[16];
     size_t length = args ? strnlen(args, LE_ADAPTER_MSG_MAX) : 0;
@@ -983,6 +1016,7 @@ static int run_waked(const struct waked_config *config) {
   le_wake_arbiter_init(&ipc.arbiter, DEFAULT_WEB_CONFIG, DEFAULT_PEER_KEY, 1);
   le_wake_led_init(&ipc.led, config->led_socket);
   ipc.sensitivity = config->wake_sensitivity;
+  ipc.stop_sensitivity = 50;
   for (i = 0; i < MAX_WAKE_SUBSCRIBERS; ++i)
     ipc.subscribers[i] = -1;
   for (i = 0; i < MAX_AUDIO_SUBSCRIBERS; ++i)

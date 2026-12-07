@@ -3,6 +3,7 @@
 #include "wake_worker.h"
 
 #include "json.h"
+#include "tuner_trace.h"
 #include "wake_engine.h"
 #include "wake_health.h"
 #include "wake_model.h"
@@ -33,6 +34,11 @@
 #define WAKE_RELOAD_SECONDS 5
 #define WAKE_LOCKOUT_SAMPLES 28000ULL
 #define WAKE_HISTORY_BLOCKS 16U
+/* Tuner traces: one per wake word and one for the stop word. A score at or
+ * above the floor starts a peak the tuner shows with its audio. */
+#define WAKE_TRACE_STOP 2U
+#define WAKE_TRACES 3U
+#define WAKE_TRACE_FLOOR 0.3f
 
 struct wake_block {
   int16_t samples[WAKE_BLOCK_SAMPLES];
@@ -73,6 +79,10 @@ struct wake_worker_impl {
   int stop_requested;
   int stop_loaded;
   float stop_cutoff;
+  /* The stop model's manifest cutoff and the owner's stop sensitivity,
+   * which moves it the way the wake sensitivity moves a word's. */
+  float stop_manifest_cutoff;
+  int stop_sensitivity;
   uint64_t stop_ignore_low_samples;
   unsigned int threads;
   pthread_t thread;
@@ -102,6 +112,14 @@ struct wake_worker_impl {
   le_wake_near_miss_callback near_miss_callback;
   void *near_miss_opaque;
   int16_t snapshot[LE_WAKE_HISTORY_SAMPLES];
+
+  /* Threshold tuner. The traces belong to the inference thread; the control
+   * thread only renews the watch lease and asks for a forget, under mutex. */
+  struct le_tuner_trace traces[WAKE_TRACES];
+  int trace_ready[WAKE_TRACES];
+  char tuner_directory[256];
+  uint64_t tuner_watch_requested_ms;
+  int tuner_forget_requested;
 };
 
 /* The history ring and the snapshot must agree on capacity. */
@@ -143,6 +161,8 @@ static uint64_t wake_now_ns(void) {
     return 0;
   return (uint64_t)now.tv_sec * 1000000000ULL + (uint64_t)now.tv_nsec;
 }
+
+static uint64_t wake_now_ms(void) { return wake_now_ns() / 1000000ULL; }
 
 int le_wake_worker_health(struct le_wake_worker *worker,
                           int *inference_age_ms) {
@@ -263,6 +283,71 @@ static void apply_sensitivity(struct wake_worker_impl *impl) {
   for (i = 0; i < (impl->has_second ? WAKE_MAX_WORDS : 1U); ++i)
     impl->words[i].cutoff =
         sensitivity_cutoff(impl->words[i].manifest_cutoff, impl->sensitivity);
+  impl->stop_cutoff =
+      sensitivity_cutoff(impl->stop_manifest_cutoff, impl->stop_sensitivity);
+}
+
+static uint64_t wake_now_ms(void);
+
+/*
+ * Feed one decision to a tuner trace. When it is the top of a peak while the
+ * tuner is open, the trace takes the audio that led up to it.
+ */
+static void trace_score(struct wake_worker_impl *worker, unsigned int index,
+                        float score, int fired) {
+  struct le_tuner_trace *trace = &worker->traces[index];
+  size_t count;
+
+  if (!worker->trace_ready[index])
+    return;
+  if (le_tuner_trace_score(trace, worker->tuner_directory, wake_now_ms(),
+                           score, fired) == 1) {
+    count = history_snapshot(worker);
+    le_tuner_trace_clip(trace, worker->snapshot, count);
+  }
+}
+
+/*
+ * Once per block on the inference thread: take the lease and forget requests
+ * from the control thread, publish each trace's live threshold and write the
+ * trace files while the tuner is open.
+ */
+static void tuner_upkeep(struct wake_worker_impl *worker) {
+  float cutoffs[WAKE_TRACES], defaults[WAKE_TRACES];
+  uint64_t watch_ms, now = wake_now_ms();
+  int forget;
+  unsigned int i;
+
+  pthread_mutex_lock(&worker->mutex);
+  for (i = 0; i < WAKE_MAX_WORDS; ++i) {
+    cutoffs[i] = worker->words[i].cutoff;
+    defaults[i] = worker->words[i].manifest_cutoff;
+  }
+  cutoffs[WAKE_TRACE_STOP] = worker->stop_cutoff;
+  defaults[WAKE_TRACE_STOP] = worker->stop_manifest_cutoff;
+  watch_ms = worker->tuner_watch_requested_ms;
+  worker->tuner_watch_requested_ms = 0;
+  forget = worker->tuner_forget_requested;
+  worker->tuner_forget_requested = 0;
+  worker->trace_ready[1] = worker->has_second;
+  worker->trace_ready[WAKE_TRACE_STOP] = worker->stop_loaded;
+  pthread_mutex_unlock(&worker->mutex);
+
+  for (i = 0; i < WAKE_TRACES; ++i) {
+    struct le_tuner_trace *trace = &worker->traces[i];
+
+    if (!worker->trace_ready[i])
+      continue;
+    le_tuner_trace_set_threshold(
+        trace, cutoffs[i], defaults[i], sensitivity_cutoff(defaults[i], 100),
+        sensitivity_cutoff(defaults[i], 0), WAKE_SENSITIVITY_STEP,
+        i == WAKE_TRACE_STOP ? "stop_sensitivity" : "wake_sensitivity");
+    if (forget)
+      le_tuner_trace_forget(trace, worker->tuner_directory);
+    if (watch_ms)
+      le_tuner_trace_watch(trace, watch_ms);
+    (void)le_tuner_trace_flush(trace, worker->tuner_directory, now);
+  }
 }
 
 int le_wake_worker_status(struct le_wake_worker *worker,
@@ -286,9 +371,10 @@ int le_wake_worker_status(struct le_wake_worker *worker,
   return 0;
 }
 
-static void decode_word(struct wake_worker_impl *worker, struct wake_word *word,
-                        const struct wake_block *block, float score,
-                        float vad_score, uint64_t samples) {
+/* Returns 1 when this score woke the device. */
+static int decode_word(struct wake_worker_impl *worker, struct wake_word *word,
+                       const struct wake_block *block, float score,
+                       float vad_score, uint64_t samples) {
   struct wake_decoder *decoder = &word->decoder;
   float near_floor;
   float cutoff;
@@ -321,7 +407,7 @@ static void decode_word(struct wake_worker_impl *worker, struct wake_word *word,
       else
         decoder->ignore_low_samples -= samples;
     }
-    return;
+    return 0;
   }
 
   if (score >= cutoff && vad_score >= WAKE_VAD_ACCEPT) {
@@ -353,7 +439,7 @@ static void decode_word(struct wake_worker_impl *worker, struct wake_word *word,
       count = history_snapshot(worker);
       near_callback(&accepted, worker->snapshot, count, near_opaque);
     }
-    return;
+    return 1;
   }
 
   /*
@@ -379,6 +465,7 @@ static void decode_word(struct wake_worker_impl *worker, struct wake_word *word,
     count = history_snapshot(worker);
     near_callback(&miss, worker->snapshot, count, near_opaque);
   }
+  return 0;
 }
 
 /*
@@ -390,8 +477,12 @@ static void decode_stop(struct wake_worker_impl *worker,
                         const struct wake_block *block, float vad_score,
                         uint64_t samples) {
   float score = le_wake_engine_stop_score(worker->engine);
-  float cutoff = worker->stop_cutoff;
+  float cutoff;
 
+  /* set_stop_sensitivity rewrites the cutoff from the control thread. */
+  pthread_mutex_lock(&worker->mutex);
+  cutoff = worker->stop_cutoff;
+  pthread_mutex_unlock(&worker->mutex);
   if (worker->stop_ignore_low_samples > 0) {
     if (score < cutoff) {
       if (worker->stop_ignore_low_samples <= samples)
@@ -399,8 +490,11 @@ static void decode_stop(struct wake_worker_impl *worker,
       else
         worker->stop_ignore_low_samples -= samples;
     }
+    trace_score(worker, WAKE_TRACE_STOP, score, 0);
     return;
   }
+  trace_score(worker, WAKE_TRACE_STOP, score,
+              score >= cutoff && vad_score >= WAKE_VAD_ACCEPT);
   if (score >= cutoff && vad_score >= WAKE_VAD_ACCEPT) {
     worker->stop_ignore_low_samples = WAKE_IGNORE_SAMPLES;
     if (worker->callback) {
@@ -425,9 +519,12 @@ static void decode_score(struct wake_worker_impl *worker,
   unsigned int i;
 
   ++worker->metrics.scores;
-  for (i = 0; i < (worker->has_second ? WAKE_MAX_WORDS : 1U); ++i)
-    decode_word(worker, &worker->words[i], block, scores[i], vad_score,
-                samples);
+  for (i = 0; i < (worker->has_second ? WAKE_MAX_WORDS : 1U); ++i) {
+    int fired = decode_word(worker, &worker->words[i], block, scores[i],
+                            vad_score, samples);
+
+    trace_score(worker, i, scores[i], fired);
+  }
 }
 
 static void *wake_thread(void *opaque) {
@@ -538,6 +635,7 @@ static void *wake_thread(void *opaque) {
                       : 1.0f,
                   unscored_samples);
     unscored_samples = 0;
+    tuner_upkeep(worker);
   }
   return NULL;
 }
@@ -629,7 +727,26 @@ int le_wake_worker_start_words(struct le_wake_worker *worker,
 
     snprintf(stop_directory, sizeof(stop_directory), "%.*s/stop", parent,
              slash ? model_directory : ".");
-    impl->stop_cutoff = manifest_cutoff(stop_directory);
+    impl->stop_manifest_cutoff = manifest_cutoff(stop_directory);
+  }
+  impl->stop_sensitivity = LE_WAKE_DEFAULT_SENSITIVITY;
+  apply_sensitivity(impl);
+  snprintf(impl->tuner_directory, sizeof(impl->tuner_directory), "%s",
+           le_tuner_directory());
+  (void)le_tuner_trace_init(&impl->traces[0], "wake", impl->words[0].name,
+                            WAKE_TRACE_FLOOR);
+  (void)le_tuner_trace_init(&impl->traces[1], "wake2",
+                            impl->has_second ? impl->words[1].name : "wake2",
+                            WAKE_TRACE_FLOOR);
+  (void)le_tuner_trace_init(&impl->traces[WAKE_TRACE_STOP], "stop", "Stop",
+                            WAKE_TRACE_FLOOR);
+  impl->trace_ready[0] = 1;
+  /* Nothing from an earlier run outlives a restart. */
+  {
+    unsigned int t;
+
+    for (t = 0; t < WAKE_TRACES; ++t)
+      le_tuner_trace_forget(&impl->traces[t], impl->tuner_directory);
   }
   if (pthread_create(&impl->thread, NULL, wake_thread, impl) != 0)
     goto fail_engine;
@@ -721,6 +838,43 @@ int le_wake_worker_set_sensitivity(struct le_wake_worker *worker,
   apply_sensitivity(impl);
   pthread_mutex_unlock(&impl->mutex);
   return 0;
+}
+
+int le_wake_worker_set_stop_sensitivity(struct le_wake_worker *worker,
+                                        int sensitivity) {
+  struct wake_worker_impl *impl;
+
+  if (!worker || !worker->implementation || sensitivity < 0 ||
+      sensitivity > 100)
+    return -1;
+  impl = worker->implementation;
+  pthread_mutex_lock(&impl->mutex);
+  impl->stop_sensitivity = sensitivity;
+  apply_sensitivity(impl);
+  pthread_mutex_unlock(&impl->mutex);
+  return 0;
+}
+
+void le_wake_worker_tuner_watch(struct le_wake_worker *worker) {
+  struct wake_worker_impl *impl;
+
+  if (!worker || !worker->implementation)
+    return;
+  impl = worker->implementation;
+  pthread_mutex_lock(&impl->mutex);
+  impl->tuner_watch_requested_ms = wake_now_ms();
+  pthread_mutex_unlock(&impl->mutex);
+}
+
+void le_wake_worker_tuner_forget(struct le_wake_worker *worker) {
+  struct wake_worker_impl *impl;
+
+  if (!worker || !worker->implementation)
+    return;
+  impl = worker->implementation;
+  pthread_mutex_lock(&impl->mutex);
+  impl->tuner_forget_requested = 1;
+  pthread_mutex_unlock(&impl->mutex);
 }
 
 int le_wake_worker_reload(struct le_wake_worker *worker) {
