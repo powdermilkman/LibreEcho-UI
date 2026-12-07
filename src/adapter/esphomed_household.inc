@@ -1,4 +1,4 @@
-/* Household settings as Home Assistant entities (keys 200-237).
+/* Household settings as Home Assistant entities (keys 200-237, 241).
  *
  * ha-libreecho keeps one household value per setting and pushes it to every
  * Echo that follows it (its Settings tab). These are the settings that only the
@@ -25,6 +25,7 @@ struct hs_def {unsigned key;const char *id,*label,*icon;unsigned char type,src;c
 static const char *const hs_idle_opts[]={"off","indicator","always"},*const hs_idle_labels[]={"Off","Indicator","Always on"};
 static const char *const hs_off_opts[]={"0","5","10","30","60"},*const hs_off_labels[]={"Never","5 minutes","10 minutes","30 minutes","1 hour"};
 static const char *const hs_style_opts[]={"glow","bloom","drift"},*const hs_style_labels[]={"Glow","Bloom","Drift"};
+static const char *const hs_music_opts[]={"lively","tide","breathe","drift"},*const hs_music_labels[]={"Lively","Tide","Breathe","Drift"};
 static const char *const hs_action_opts[]={"sound","listen","playpause","next","previous","disabled","same"};
 static const char *const hs_action_labels[]={"Play a sound","Start listening","Play or pause","Next track","Previous track","Do nothing","Same as a press"};
 static const char *const hs_eq_opts[]={"flat","bass_boost","treble_boost","vocal","loudness","late_night","warm","custom"};
@@ -66,7 +67,8 @@ static const struct hs_def hs_defs[]={
  {232,"sound_activity_sensor","Sound activity sensor","mdi:bed-clock",HS_SWITCH,HS_CFG_BOOL,"esphome_sound_activity_sensor",0,1,0,1,"",NULL,NULL,0,1},
  {233,"speech_text_sensors","Speech text sensors","mdi:message-text-outline",HS_SWITCH,HS_CFG_BOOL,"esphome_speech_text_sensors",0,1,0,1,"",NULL,NULL,0,1},
  {234,"bluetooth_proxy","Bluetooth proxy","mdi:bluetooth",HS_SWITCH,HS_CFG_BOOL,"esphome_bluetooth_proxy",0,1,0,1,"",NULL,NULL,0,1},
- {237,"sunrise_alarm_lead","Sunrise alarm lead","mdi:weather-sunset-up",HS_NUMBER,HS_TIMER,"lead_minutes",0,30,0,1,"min",NULL,NULL,0,0}};
+ {237,"sunrise_alarm_lead","Sunrise alarm lead","mdi:weather-sunset-up",HS_NUMBER,HS_TIMER,"lead_minutes",0,30,0,1,"min",NULL,NULL,0,0},
+ {241,"music_style","Music style","mdi:music-circle-outline",HS_SELECT,HS_LED,"music_style",0,0,0,1,"",HS_OPTS(hs_music_opts,hs_music_labels),0}};
 #define HS_COUNT NELEM(hs_defs)
 static struct {int known[HS_COUNT],value[HS_COUNT],sent_known[HS_COUNT],sent_value[HS_COUNT],sent_any;} H;
 static void voice_sounds_poll(void);
@@ -112,7 +114,7 @@ static void hs_audio_status(const char *rx){int x;
   for(unsigned i=0;i<HS_COUNT;i++){const struct hs_def *d=&hs_defs[i];if(d->src==HS_EQ_PRESET){x=hs_option(i,canonical);hs_set(i,x<0?7:x);}
    else if(d->src==HS_EQ_BAND)for(int b=0;b<LE_EQ_BANDS;b++)if(!strcmp(d->field,le_eq_band_name(b)))hs_set(i,halves[b]);}}}
  hs_sync();}
-/* ledd status: visualizer_enabled, speech_reactive, speech_style, ring_aim, idle_mode, idle_auto_off.minutes. */
+/* ledd status: visualizer_enabled, speech_reactive, speech_style, music_style, ring_aim, idle_mode, idle_auto_off.minutes. */
 static void hs_led_status(const char *rx){int x;char s[16];
  for(unsigned i=0;i<HS_COUNT;i++){const struct hs_def *d=&hs_defs[i];if(d->src!=HS_LED)continue;
   if(d->type==HS_SWITCH)hs_set(i,json_get_bool(rx,d->field,&x)>0?!!x:d->def);
@@ -158,7 +160,7 @@ static int hs_apply(unsigned i,int v){const struct hs_def *d=&hs_defs[i];char ar
    int mode=!strcmp(d->field,"idle_mode")?v:(H.known[m]?H.value[m]:hs_defs[m].def),off=!strcmp(d->field,"idle_auto_off")?v:(H.known[o]?H.value[o]:-1);
    if(off>=0)snprintf(args,sizeof args,"{\"mode\":\"%s\",\"auto_off_minutes\":%s}",hs_idle_opts[mode],hs_off_opts[off]);else snprintf(args,sizeof args,"{\"mode\":\"%s\"}",hs_idle_opts[mode]);
    return hs_send(S.led_path,"set_idle_mode",args,i,v);}
-  if(!strcmp(d->field,"speech_style")){snprintf(args,sizeof args,"{\"style\":\"%s\"}",d->opts[v]);return hs_send(S.led_path,"set_speech_style",args,i,v);}
+  if(!strcmp(d->field,"speech_style")||!strcmp(d->field,"music_style")){snprintf(args,sizeof args,"{\"style\":\"%s\"}",d->opts[v]);return hs_send(S.led_path,d->field[0]=='m'?"set_music_style":"set_speech_style",args,i,v);}
   snprintf(args,sizeof args,"{\"enabled\":%s}",v?"true":"false");
   return hs_send(S.led_path,!strcmp(d->field,"visualizer_enabled")?"set_visualizer_enabled":!strcmp(d->field,"speech_reactive")?"set_speech_reactive":"set_ring_aim",args,i,v);}
  return -1;}

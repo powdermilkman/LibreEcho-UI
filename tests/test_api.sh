@@ -298,6 +298,24 @@ code=$(curl -sS -o /tmp/le-invalid-speech.out -w '%{http_code}' \
     --data '{"speech_reactive":"yes"}')
 [ "$code" = 400 ]
 curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.speech_reactive == true' >/dev/null
+# The music visualizer look: lively by default, or a calm album-coloured look;
+# anything else is refused whole.
+curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.music_style == "lively"' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
+    -H 'Content-Type: application/json' \
+    --data '{"music_style":"tide"}' |
+    jq -e '.ok and .data.music_style == "tide" and .data.visualizer_enabled == true' >/dev/null
+for bad in '{"music_style":"sparkle"}' '{"music_style":1}' '{"music_style":"drift","speech_style":"sparkle"}'; do
+    code=$(curl -sS -o /tmp/le-invalid-music-style.out -w '%{http_code}' \
+        -X PUT "$URL/api/v1/led" -H "$CSRF" \
+        -H 'Content-Type: application/json' --data "$bad")
+    [ "$code" = 400 ]
+done
+curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.music_style == "tide"' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
+    -H 'Content-Type: application/json' \
+    --data '{"music_style":"lively"}' |
+    jq -e '.ok and .data.music_style == "lively"' >/dev/null
 # Pointing the ring at the talker is on by default, a strict boolean, and an
 # invalid value refuses the whole request (nothing else is applied).
 curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.ring_aim == true' >/dev/null

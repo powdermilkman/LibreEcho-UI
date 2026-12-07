@@ -1675,6 +1675,11 @@ static int led(struct le_backend *b, struct le_led_state *o)
         snprintf(o->speech_style, sizeof(o->speech_style), "glow");
     if (json_get_bool(response, "ring_aim", &o->ring_aim) <= 0)
         o->ring_aim = 1;
+    if (json_get_string(response, "music_style", o->music_style,
+                        sizeof(o->music_style)) <= 0 ||
+        (strcmp(o->music_style, "tide") && strcmp(o->music_style, "breathe") &&
+         strcmp(o->music_style, "drift")))
+        snprintf(o->music_style, sizeof(o->music_style), "lively");
     (void)json_get_string(response, "pattern", o->pattern, sizeof(o->pattern));
     (void)json_get_string(response, "visualizer_owner",
                           o->visualizer_owner, sizeof(o->visualizer_owner));
@@ -3499,6 +3504,18 @@ static int led_speech_style(struct le_backend *b, const char *style)
     return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_speech_style", args);
 }
 
+static int led_music_style(struct le_backend *b, const char *style)
+{
+    char args[48];
+
+    (void)b;
+    if (!style || (strcmp(style, "lively") && strcmp(style, "tide") &&
+                   strcmp(style, "breathe") && strcmp(style, "drift")))
+        return LE_INVALID;
+    snprintf(args, sizeof(args), "{\"style\":\"%s\"}", style);
+    return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_music_style", args);
+}
+
 static int led_ring_aim(struct le_backend *b, int enabled)
 {
     (void)b;
@@ -3710,6 +3727,7 @@ static const struct le_backend_ops ops = {
     room_eq, room_sweep, room_ident,
     dnd_get, dnd_put,
     microphone_null,
+    led_music_style,
     playback_transport
 };
 

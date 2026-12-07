@@ -1284,6 +1284,7 @@ requests retain their normal unavailable-adapter error behavior.
     "visualizer_mood": "idle",
     "speech_reactive": true,
     "speech_style": "glow",
+    "music_style": "lively",
     "ring_aim": true,
     "visualizer_levels": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     "pixels": [
@@ -1323,6 +1324,15 @@ drift highlight sways about it. Only clearly directional sound moves it, and
 a diffuse room leaves the ring evenly lit. When false the ring looks as it
 did before. `ledd` stores all three in its own state file.
 
+`music_style` is the music visualizer's look, also kept by `ledd`. `lively`
+(the default) is the beat-driven visualizer. `tide`, `breathe` and `drift` are
+calm looks coloured by the album: Music Assistant sends each track's primary
+and accent colours over Sendspin and `sendspind` passes them to the ring
+(other sources use a soft warm palette). They swell and dim with the song's
+loudness against its own recent level and give beats a soft pulse rather than
+a flash; `tide` turns bands of the colours round the ring, `breathe` fades the
+whole ring between them and `drift` lets a few soft lights wander.
+
 #### PUT /api/v1/led
 
 Update LED settings.
@@ -1337,12 +1347,14 @@ Update LED settings.
   "visualizer_enabled": true,
   "speech_reactive": true,
   "speech_style": "glow",
+  "music_style": "lively",
   "ring_aim": true
 }
 ```
 
 Every field is optional. `visualizer_enabled`, `speech_reactive` and
-`ring_aim` must be booleans and `speech_style` one of `glow`, `bloom` or `drift`; anything else
+`ring_aim` must be booleans, `speech_style` one of `glow`, `bloom` or `drift`
+and `music_style` one of `lively`, `tide`, `breathe` or `drift`; anything else
 is `400` and nothing is applied.
 
 #### PUT /api/v1/led/profile

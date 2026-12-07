@@ -94,6 +94,8 @@ struct le_backend_ops {
  /* Learned null toward steady noise on or off. Appended last for the
     positional-init reason above; null reports unsupported. */
  int (*microphone_null)(struct le_backend*,int);
+ /* Music visualizer look. Appended last for the positional-init reason; null reports unsupported. */
+ int (*led_music_style)(struct le_backend*,const char*);
  /* Play, pause, next or previous for the source that is playing (Music
     Assistant over Sendspin). Appended last for the positional-init reason
     above; null reports unsupported. */

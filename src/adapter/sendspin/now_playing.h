@@ -97,6 +97,30 @@ inline std::string palette_json(const Palette& p) {
     return out + "}";
 }
 
+// The palette as ledd's set_music_palette "colours" argument: "rrggbb"
+// values, primary first, comma separated; "" when the server sent none, which
+// puts the ring back on its default colours.
+inline std::string palette_led_colours(const Palette& p) {
+    static const char hex[] = "0123456789abcdef";
+    std::string out;
+    auto add = [&](const Rgb& c) {
+        if (!out.empty()) out += ",";
+        for (uint8_t v : {c.r, c.g, c.b}) {
+            out += hex[v >> 4];
+            out += hex[v & 15];
+        }
+    };
+    if (p.has_primary) add(p.primary);
+    if (p.has_accent) add(p.accent);
+    return out;
+}
+
+// One ledd request line carrying the palette.
+inline std::string palette_led_request(const Palette& p) {
+    return "{\"v\":1,\"id\":1,\"cmd\":\"set_music_palette\",\"args\":{\"colours\":\"" +
+           palette_led_colours(p) + "\"}}\n";
+}
+
 // Replaces `path` with `data` in one step (temporary file, then rename), so a
 // reader never sees half an image. World-readable: it is album art, and the
 // Web daemon may run as another user.
