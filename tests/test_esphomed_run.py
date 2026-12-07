@@ -33,7 +33,7 @@ else:
 flags=[os.environ.get('CC','cc'),'-std=c99','-D_POSIX_C_SOURCE=200809L','-O1','-g','-Wall','-Wextra','-Werror','-Wno-misleading-indentation','-I'+str(M/'include')]
 if a.sanitize:flags+=['-fsanitize=address,undefined','-fno-omit-frame-pointer']
 libs=[str(M/'lib'/('lib'+name+'.a')) for name in ['mbedtls','mbedx509','mbedcrypto']]+['-lm']
-common=['src/adapter/esphome_proto.c','src/adapter/esphome_ble_proxy.c','src/adapter/esphome_frame.c','src/adapter/esphome_noise.c','src/adapter/esphome_playback.c','src/adapter/radio_resample.c','src/adapter/mdns_client.c','src/adapter/mdns_lease.c','src/adapter/voice_ns.c','src/adapter/voice_whisper.c','src/adapter/intercom.c','src/adapter/sound_activity.c','src/adapter/sleep_timer.c','src/config_store.c','src/json.c','src/wake_model.c','src/wake_model_store.c','src/service_env.c']
+common=['src/adapter/esphome_proto.c','src/adapter/esphome_ble_proxy.c','src/adapter/esphome_frame.c','src/adapter/esphome_noise.c','src/adapter/esphome_playback.c','src/adapter/radio_resample.c','src/adapter/mdns_client.c','src/adapter/mdns_lease.c','src/adapter/voice_ns.c','src/adapter/voice_whisper.c','src/adapter/intercom.c','src/adapter/sound_activity.c','src/adapter/sleep_timer.c','src/config_store.c','src/json.c','src/wake_model.c','src/wake_model_store.c','src/wake_model_fetch.c','src/service_env.c']
 def run(argv,env=None):
  print('+',' '.join(map(str,argv)),flush=True);subprocess.run(list(map(str,argv)),cwd=ROOT,env=env,check=True,timeout=90)
 with tempfile.TemporaryDirectory(prefix='esphomed-suite-',dir=scratch) as directory:
@@ -77,6 +77,7 @@ with tempfile.TemporaryDirectory(prefix='esphomed-suite-',dir=scratch) as direct
  run([sys.executable,'tests/test_esphomed_sleep_timer.py'],env)
  run([sys.executable,'tests/test_esphomed_inbox.py'],env)
  run([sys.executable,'tests/test_esphomed_spoken_audio.py'],env)
+ run([sys.executable,'tests/test_esphomed_wake_install.py'],env)
  run([sys.executable,'tests/test_esphomed_voice_heard.py'],env)
  run([sys.executable,'tests/test_esphomed_sound.py'],env)
  run([sys.executable,'tests/test_esphomed_knock.py'],env)
