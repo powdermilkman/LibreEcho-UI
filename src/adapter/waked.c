@@ -57,6 +57,13 @@
 #define AEC_CAPTURE_REQUEST "/run/libreecho-audio/aec-capture.request"
 #define AEC_CAPTURE_PART "/run/libreecho-audio/aec-capture.part"
 #define AEC_CAPTURE_DONE "/run/libreecho-audio/aec-capture.raw"
+/*
+ * Playback post-filter override for testing on a device: a digit 0-3 in
+ * this file picks the LE_VOICE_AEC_POST_* stages (0 none, 1 suppressor,
+ * 2 low cut, 3 both).  Absent or unreadable means both.  It is in tmpfs, so
+ * a reboot returns to the default.
+ */
+#define AEC_POST_OVERRIDE "/run/libreecho-audio/aec-post"
 #define AEC_CAPTURE_DEFAULT_SECONDS 20U
 #define AEC_CAPTURE_MAX_SECONDS 60U
 #define AEC_CAPTURE_CHANNELS 4U
@@ -193,6 +200,27 @@ struct aec_capture {
 };
 
 static struct aec_capture aec_capture = {-1, 0};
+
+static void aec_post_poll(struct le_voice_aec *aec) {
+  char text[4] = {0};
+  unsigned int post = LE_VOICE_AEC_POST_ALL;
+  int fd = open(AEC_POST_OVERRIDE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+
+  if (fd >= 0) {
+    if (read(fd, text, sizeof(text) - 1U) > 0 && text[0] >= '0' &&
+        text[0] <= '3')
+      post = (unsigned int)(text[0] - '0');
+    close(fd);
+  }
+  if (post == aec->post)
+    return;
+  if (le_voice_aec_set_post(aec, post) < 0)
+    fprintf(stderr, "waked: echo suppressor unavailable\n");
+  fprintf(stderr, "waked: playback post-filter %s%s%s\n",
+          aec->post ? "" : "off",
+          (aec->post & LE_VOICE_AEC_POST_SUPPRESS) ? "suppressor " : "",
+          (aec->post & LE_VOICE_AEC_POST_LOW_CUT) ? "low-cut" : "");
+}
 
 static void aec_capture_poll(void) {
   char text[16];
@@ -1137,8 +1165,11 @@ process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
     le_voice_aec_process(aec, microphone, far_end, clean);
     (void)le_voice_aec_guard_track(guard, aec, reference, microphone, far_end,
                                    clean, LE_VOICE_AEC_FRAME_SAMPLES, now_ns);
+    /* After the guard: it judges the linear canceller alone. */
+    le_voice_aec_post(aec, clean);
     ++metrics->aec_frames;
   } else {
+    le_voice_aec_post_idle(aec);
     memset(far_end, 0, sizeof(far_end));
     memcpy(clean, microphone, sizeof(clean));
   }
@@ -1401,6 +1432,7 @@ static int run_waked(const struct waked_config *config) {
     if (monotonic_milliseconds() >= next_capture_poll_ms) {
       next_capture_poll_ms = monotonic_milliseconds() + 1000U;
       aec_capture_poll();
+      aec_post_poll(&aec);
     }
     if (metrics.playback_active != mic_notified_playback ||
         (metrics.playback_active &&

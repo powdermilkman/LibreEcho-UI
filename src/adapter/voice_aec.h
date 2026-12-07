@@ -8,11 +8,51 @@
 #define LE_VOICE_AEC_FRAME_SAMPLES 160
 #define LE_VOICE_AEC_DEFAULT_FILTER_SAMPLES 3200
 
+/*
+ * Playback post-filter.  The linear canceller leaves echo it cannot model:
+ * the speaker's own distortion and cabinet rattle at high excursion, and the
+ * tail of a room that rings longer at low frequencies.  On the Echo that
+ * residual is mostly bass.  While the speaker plays, the canceller's output
+ * therefore goes through two more stages:
+ *
+ * - a residual echo suppressor (Speex preprocess fed the canceller's own
+ *   residual-echo estimate) that turns each band down by how much echo it
+ *   still holds, and barely touches bands where the talker dominates;
+ * - a low cut, 4th-order Butterworth at LE_VOICE_AEC_LOW_CUT_HZ, because the
+ *   wake model and speech-to-text need nothing below it and music has most of
+ *   its energy there.
+ *
+ * With no playback neither stage runs, so a quiet room sounds exactly as it
+ * did.
+ */
+#define LE_VOICE_AEC_LOW_CUT_HZ 150.0f
+#define LE_VOICE_AEC_SUPPRESS_DB (-40)
+#define LE_VOICE_AEC_SUPPRESS_ACTIVE_DB (-15)
+/* Speex couples echo suppression to its noise suppressor; keep the noise
+ * part gentle so steady room noise is left almost as it was. */
+#define LE_VOICE_AEC_NOISE_SUPPRESS_DB (-3)
+
+enum {
+    LE_VOICE_AEC_POST_SUPPRESS = 1,
+    LE_VOICE_AEC_POST_LOW_CUT = 2,
+    LE_VOICE_AEC_POST_ALL = 3
+};
+
+struct le_voice_aec_biquad {
+    float b0, b1, b2, a1, a2, z1, z2;
+};
+
 struct le_voice_aec {
     void *echo_state;
+    void *suppress_state;
     unsigned int frame_samples;
     unsigned int filter_samples;
     int32_t *impulse;
+    /* LE_VOICE_AEC_POST_* bits in use; set by le_voice_aec_set_post. */
+    unsigned int post;
+    /* The post-filter ran on the previous frame (its state is warm). */
+    int post_running;
+    struct le_voice_aec_biquad low_cut[2];
 };
 
 int le_voice_aec_init(struct le_voice_aec *aec,
@@ -30,6 +70,20 @@ void le_voice_aec_process(struct le_voice_aec *aec,
  * real echo has one clear peak; an unconverged one is flat.  Returns -1
  * before the filter exists.
  */
+/*
+ * Choose the playback post-filter stages (LE_VOICE_AEC_POST_* bits).
+ * le_voice_aec_init turns all of them on.  Returns -1 if the suppressor
+ * cannot be created; the low cut still follows the bits.
+ */
+int le_voice_aec_set_post(struct le_voice_aec *aec, unsigned int post);
+/*
+ * Run the post-filter on a frame that le_voice_aec_process just produced,
+ * in place.  Call it only for frames that went through the canceller; the
+ * first frame after a gap starts the low cut from rest.
+ */
+void le_voice_aec_post(struct le_voice_aec *aec, int16_t *frame);
+/* No post-filter on this frame (no playback): the next one starts fresh. */
+void le_voice_aec_post_idle(struct le_voice_aec *aec);
 int le_voice_aec_impulse_peak(struct le_voice_aec *aec,
                               unsigned int *peak_sample,
                               float *peak_ratio);

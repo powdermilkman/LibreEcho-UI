@@ -1,6 +1,9 @@
 #include "voice_aec.h"
 
 #include <speex/speex_echo.h>
+#include <speex/speex_preprocess.h>
+
+#include <math.h>
 
 #include <stdlib.h>
 #include <string.h>
@@ -31,7 +34,117 @@ int le_voice_aec_init(struct le_voice_aec *aec,
     aec->echo_state = state;
     aec->frame_samples = frame_samples;
     aec->filter_samples = filter_samples;
+    if (le_voice_aec_set_post(aec, LE_VOICE_AEC_POST_ALL) < 0) {
+        le_voice_aec_destroy(aec);
+        return -1;
+    }
     return 0;
+}
+
+/* RBJ high-pass section at `hz` with quality `q`, from rest. */
+static void biquad_high_pass(struct le_voice_aec_biquad *f, float hz, float q)
+{
+    const double pi = 3.14159265358979323846;
+    double w = 2.0 * pi * (double)hz / (double)LE_VOICE_AEC_RATE;
+    double c = cos(w), alpha = sin(w) / (2.0 * (double)q), a0 = 1.0 + alpha;
+
+    f->b0 = (float)((1.0 + c) / 2.0 / a0);
+    f->b1 = (float)(-(1.0 + c) / a0);
+    f->b2 = f->b0;
+    f->a1 = (float)(-2.0 * c / a0);
+    f->a2 = (float)((1.0 - alpha) / a0);
+    f->z1 = f->z2 = 0.0f;
+}
+
+static float biquad_run(struct le_voice_aec_biquad *f, float x)
+{
+    float y = f->b0 * x + f->z1;
+
+    f->z1 = f->b1 * x - f->a1 * y + f->z2;
+    f->z2 = f->b2 * x - f->a2 * y;
+    return y;
+}
+
+static void low_cut_reset(struct le_voice_aec *aec)
+{
+    /* Two sections with the 4th-order Butterworth Qs. */
+    biquad_high_pass(&aec->low_cut[0], LE_VOICE_AEC_LOW_CUT_HZ, 0.5411961f);
+    biquad_high_pass(&aec->low_cut[1], LE_VOICE_AEC_LOW_CUT_HZ, 1.3065630f);
+}
+
+static void *suppress_create(struct le_voice_aec *aec)
+{
+    SpeexPreprocessState *pp =
+        speex_preprocess_state_init((int)aec->frame_samples, LE_VOICE_AEC_RATE);
+    int off = 0, value;
+
+    if (!pp)
+        return NULL;
+    value = LE_VOICE_AEC_NOISE_SUPPRESS_DB;
+    if (speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_STATE,
+                             aec->echo_state) != 0 ||
+        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_AGC, &off) != 0 ||
+        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_DEREVERB, &off) != 0 ||
+        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_NOISE_SUPPRESS,
+                             &value) != 0) {
+        speex_preprocess_state_destroy(pp);
+        return NULL;
+    }
+    value = LE_VOICE_AEC_SUPPRESS_DB;
+    (void)speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS, &value);
+    value = LE_VOICE_AEC_SUPPRESS_ACTIVE_DB;
+    (void)speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS_ACTIVE,
+                               &value);
+    return pp;
+}
+
+int le_voice_aec_set_post(struct le_voice_aec *aec, unsigned int post)
+{
+    int rc = 0;
+
+    if (!aec || !aec->echo_state)
+        return -1;
+    post &= LE_VOICE_AEC_POST_ALL;
+    if ((post & LE_VOICE_AEC_POST_SUPPRESS) && !aec->suppress_state) {
+        aec->suppress_state = suppress_create(aec);
+        if (!aec->suppress_state) {
+            post &= ~(unsigned int)LE_VOICE_AEC_POST_SUPPRESS;
+            rc = -1;
+        }
+    }
+    if (post != aec->post)
+        aec->post_running = 0;
+    aec->post = post;
+    return rc;
+}
+
+void le_voice_aec_post(struct le_voice_aec *aec, int16_t *frame)
+{
+    unsigned int i;
+
+    if (!aec || !frame)
+        return;
+    if (!aec->post_running)
+        low_cut_reset(aec);
+    aec->post_running = 1;
+    if ((aec->post & LE_VOICE_AEC_POST_SUPPRESS) && aec->suppress_state)
+        (void)speex_preprocess_run(
+            (SpeexPreprocessState *)aec->suppress_state, frame);
+    if (!(aec->post & LE_VOICE_AEC_POST_LOW_CUT))
+        return;
+    for (i = 0; i < aec->frame_samples; ++i) {
+        float y = biquad_run(&aec->low_cut[1],
+                             biquad_run(&aec->low_cut[0], (float)frame[i]));
+
+        frame[i] = y > 32767.0f ? 32767 : y < -32768.0f ? -32768
+                                                        : (int16_t)lrintf(y);
+    }
+}
+
+void le_voice_aec_post_idle(struct le_voice_aec *aec)
+{
+    if (aec)
+        aec->post_running = 0;
 }
 
 void le_voice_aec_reset(struct le_voice_aec *aec)
@@ -92,6 +205,9 @@ void le_voice_aec_destroy(struct le_voice_aec *aec)
         return;
     free(aec->impulse);
     aec->impulse = NULL;
+    if (aec->suppress_state)
+        speex_preprocess_state_destroy(
+            (SpeexPreprocessState *)aec->suppress_state);
     if (aec->echo_state)
         speex_echo_state_destroy((SpeexEchoState *)aec->echo_state);
     memset(aec, 0, sizeof(*aec));

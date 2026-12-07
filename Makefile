@@ -924,10 +924,17 @@ $(BUILD)/test-voice-ns: tests/test_voice_ns.c src/adapter/voice_ns.c src/adapter
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc -Isrc/adapter $(filter %.c,$^) -lm -o $@
 
-$(BUILD)/test-voice-aec: tests/test_voice_aec.c src/adapter/voice_aec.c
+$(BUILD)/test-voice-aec: tests/test_voice_aec.c src/adapter/voice_aec.c \
+		src/adapter/voice_aec.h
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc -I$(SPEEX_PREFIX)/include \
-		$^ $(SPEEX_PREFIX)/lib/libspeexdsp.a -lm -o $@
+		$(filter %.c,$^) $(SPEEX_PREFIX)/lib/libspeexdsp.a -lm -o $@
+
+$(BUILD)/test-voice-aec-post: tests/test_voice_aec_post.c src/adapter/voice_aec.c \
+		src/adapter/voice_aec.h
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
+		-Wpedantic -Werror -Isrc -I$(SPEEX_PREFIX)/include \
+		$(filter %.c,$^) $(SPEEX_PREFIX)/lib/libspeexdsp.a -lm -o $@
 
 $(BUILD)/test-sbc-codec: tests/test_sbc_codec.c $(BUILD)/adapter/bt-sbc/sbc.o \
 		$(BUILD)/adapter/bt-sbc/sbc_primitives.o \
@@ -1322,7 +1329,7 @@ clean:
 	rm -f $(BUILD)/libreecho-waked $(BUILD)/libreecho-waked-arm32 \
 		$(BUILD)/libreecho-waked-mww-arm32 \
 		$(BUILD)/test-voice-aec $(BUILD)/test-voice-reference \
-		$(BUILD)/test-voice-aec-guard \
+		$(BUILD)/test-voice-aec-guard $(BUILD)/test-voice-aec-post \
 		$(BUILD)/test-voice-ns \
 		$(BUILD)/test-network-health $(BUILD)/test-gateway-probe \
 		$(BUILD)/test-button-settings $(BUILD)/test-buttond-privacy \
