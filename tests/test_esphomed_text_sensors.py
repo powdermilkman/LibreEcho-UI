@@ -7,6 +7,7 @@ from test_esphomed_buttons import parse,key_of
 
 WAKE,TRANSCRIPT,REPLY=70,71,72
 ROOM_EQ_TEXT=85  # Room EQ filters (diagnostic), listed after the last-turn sensors
+INTERCOM=184  # Intercom call state, listed last; its own test is test_esphomed_intercom.py
 BASE={'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':''}
 
 class TextSensors(Daemon):
@@ -18,13 +19,13 @@ class TextSensors(Daemon):
    if t==18:keys.append(key_of(parse(b)[2][0]))
    if t==19:return keys
  def texts(self,count,seconds=5):
-  # TextSensorStateResponse (type 27) as (key, value, missing); other traffic is drained.
+  # TextSensorStateResponse (type 27) as (key, value, missing); other traffic (and the intercom state) is drained.
   got=[];end=time.monotonic()+seconds
   while len(got)<count and time.monotonic()<end:
    self.s.settimeout(.05)
    try:t,b=receive(self.s)
    except TimeoutError:continue
-   if t==27:p=parse(b);got.append((key_of(p[1][0]),p[2][0].decode() if 2 in p else '',3 in p))
+   if t==27 and key_of(parse(b)[1][0])!=INTERCOM:p=parse(b);got.append((key_of(p[1][0]),p[2][0].decode() if 2 in p else '',3 in p))
   self.s.settimeout(3);return got
  def turn(self):
   # Opens a voice turn as Home Assistant does: voice subscription, then a wake word on the wake stream.
@@ -35,7 +36,7 @@ class TextSensors(Daemon):
 
 class WakeWordOnly(TextSensors):
  def test_only_wake_word_is_listed_and_published_by_default(self):
-  self.assertEqual(self.listing(),[WAKE,ROOM_EQ_TEXT])
+  self.assertEqual(self.listing(),[WAKE,ROOM_EQ_TEXT,INTERCOM])
   self.s.sendall(frame(20));self.assertEqual(self.texts(1),[(WAKE,'',True)])
   self.adapters['wake'].wait_streams();self.adapters['wake'].wake(100)
   self.assertEqual(self.texts(1),[(WAKE,'Alexa',False)])
@@ -51,7 +52,7 @@ class SpeechText(TextSensors):
  config_fields=dict(BASE,esphome_speech_text_sensors=True)
 
  def test_speech_sensors_are_listed_and_follow_the_turn(self):
-  self.assertEqual(self.listing(),[WAKE,TRANSCRIPT,REPLY,ROOM_EQ_TEXT])
+  self.assertEqual(self.listing(),[WAKE,TRANSCRIPT,REPLY,ROOM_EQ_TEXT,INTERCOM])
   self.s.sendall(frame(20));self.assertEqual(self.texts(3),[(WAKE,'',True),(TRANSCRIPT,'',True),(REPLY,'',True)])
   self.turn();self.assertEqual(self.texts(1),[(WAKE,'Alexa',False)])
   self.s.sendall(frame(92,num(1,4)+text(2,text(1,'text')+text(2,'turn on the lamp'))))
