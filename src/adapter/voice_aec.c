@@ -1,4 +1,7 @@
 #include "voice_aec.h"
+#ifdef LE_VOICE_AEC3
+#include "voice_aec3.h"
+#endif
 
 #include <speex/speex_echo.h>
 #include <speex/speex_preprocess.h>
@@ -34,10 +37,9 @@ int le_voice_aec_init(struct le_voice_aec *aec,
     aec->echo_state = state;
     aec->frame_samples = frame_samples;
     aec->filter_samples = filter_samples;
-    if (le_voice_aec_set_post(aec, LE_VOICE_AEC_POST_ALL) < 0) {
-        le_voice_aec_destroy(aec);
-        return -1;
-    }
+    /* The post-filter is an extra: without the suppressor the canceller
+     * still runs, with the low cut alone. */
+    (void)le_voice_aec_set_post(aec, LE_VOICE_AEC_POST_ALL);
     return 0;
 }
 
@@ -80,16 +82,17 @@ static void *suppress_create(struct le_voice_aec *aec)
 
     if (!pp)
         return NULL;
-    value = LE_VOICE_AEC_NOISE_SUPPRESS_DB;
+    /* Only the echo link is required.  The rest tune it, and a speexdsp
+     * built for fixed point (the device's) rejects some requests, such as
+     * AGC, which it does not have and which is off by default anyway. */
     if (speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_STATE,
-                             aec->echo_state) != 0 ||
-        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_AGC, &off) != 0 ||
-        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_DEREVERB, &off) != 0 ||
-        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_NOISE_SUPPRESS,
-                             &value) != 0) {
+                             aec->echo_state) != 0) {
         speex_preprocess_state_destroy(pp);
         return NULL;
     }
+    (void)speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_DEREVERB, &off);
+    value = LE_VOICE_AEC_NOISE_SUPPRESS_DB;
+    (void)speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_NOISE_SUPPRESS, &value);
     value = LE_VOICE_AEC_SUPPRESS_DB;
     (void)speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS, &value);
     value = LE_VOICE_AEC_SUPPRESS_ACTIVE_DB;
@@ -115,6 +118,13 @@ int le_voice_aec_set_post(struct le_voice_aec *aec, unsigned int post)
     if (post != aec->post)
         aec->post_running = 0;
     aec->post = post;
+#ifdef LE_VOICE_AEC3
+    if (aec->aec3) {
+        le_voice_aec3_set_noise_suppression(
+            aec->aec3, (post & LE_VOICE_AEC_POST_SUPPRESS) != 0);
+        rc = 0;
+    }
+#endif
     return rc;
 }
 
@@ -127,7 +137,8 @@ void le_voice_aec_post(struct le_voice_aec *aec, int16_t *frame)
     if (!aec->post_running)
         low_cut_reset(aec);
     aec->post_running = 1;
-    if ((aec->post & LE_VOICE_AEC_POST_SUPPRESS) && aec->suppress_state)
+    if ((aec->post & LE_VOICE_AEC_POST_SUPPRESS) && aec->suppress_state &&
+        aec->engine == LE_VOICE_AEC_ENGINE_SPEEX)
         (void)speex_preprocess_run(
             (SpeexPreprocessState *)aec->suppress_state, frame);
     if (!(aec->post & LE_VOICE_AEC_POST_LOW_CUT))
@@ -147,9 +158,57 @@ void le_voice_aec_post_idle(struct le_voice_aec *aec)
         aec->post_running = 0;
 }
 
+int le_voice_aec3_available(void)
+{
+#ifdef LE_VOICE_AEC3
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+int le_voice_aec_set_engine(struct le_voice_aec *aec, int engine)
+{
+    if (!aec || !aec->echo_state)
+        return -1;
+    if (engine == aec->engine)
+        return 0;
+    if (engine == LE_VOICE_AEC_ENGINE_SPEEX) {
+#ifdef LE_VOICE_AEC3
+        le_voice_aec3_destroy(aec->aec3);
+#endif
+        aec->aec3 = NULL;
+        aec->engine = engine;
+        speex_echo_state_reset((SpeexEchoState *)aec->echo_state);
+        aec->post_running = 0;
+        return 0;
+    }
+#ifdef LE_VOICE_AEC3
+    if (engine == LE_VOICE_AEC_ENGINE_AEC3) {
+        void *state = le_voice_aec3_create();
+
+        if (!state)
+            return -1;
+        le_voice_aec3_set_noise_suppression(
+            state, (aec->post & LE_VOICE_AEC_POST_SUPPRESS) != 0);
+        aec->aec3 = state;
+        aec->engine = engine;
+        aec->post_running = 0;
+        return 0;
+    }
+#endif
+    return -1;
+}
+
+const char *le_voice_aec_engine_name(const struct le_voice_aec *aec)
+{
+    return aec && aec->engine == LE_VOICE_AEC_ENGINE_AEC3 ? "aec3" : "speex";
+}
+
 void le_voice_aec_reset(struct le_voice_aec *aec)
 {
-    if (aec && aec->echo_state)
+    /* AEC3 follows delay changes and restarts on its own. */
+    if (aec && aec->echo_state && aec->engine == LE_VOICE_AEC_ENGINE_SPEEX)
         speex_echo_state_reset((SpeexEchoState *)aec->echo_state);
 }
 
@@ -160,6 +219,14 @@ void le_voice_aec_process(struct le_voice_aec *aec,
 {
     if (!aec || !aec->echo_state || !microphone || !reference || !output)
         return;
+#ifdef LE_VOICE_AEC3
+    if (aec->engine == LE_VOICE_AEC_ENGINE_AEC3) {
+        if (le_voice_aec3_process(aec->aec3, microphone, reference,
+                                  output) < 0)
+            memcpy(output, microphone, aec->frame_samples * sizeof(*output));
+        return;
+    }
+#endif
     speex_echo_cancellation((SpeexEchoState *)aec->echo_state,
                             microphone, reference, output);
 }
@@ -175,7 +242,7 @@ int le_voice_aec_impulse_peak(struct le_voice_aec *aec,
     int best_index = 0;
 
     if (!aec || !aec->echo_state || !aec->impulse || !peak_sample ||
-        !peak_ratio)
+        !peak_ratio || aec->engine != LE_VOICE_AEC_ENGINE_SPEEX)
         return -1;
     if (speex_echo_ctl((SpeexEchoState *)aec->echo_state,
                        SPEEX_ECHO_GET_IMPULSE_RESPONSE_SIZE, &size) != 0 ||
@@ -203,6 +270,10 @@ void le_voice_aec_destroy(struct le_voice_aec *aec)
 {
     if (!aec)
         return;
+#ifdef LE_VOICE_AEC3
+    le_voice_aec3_destroy(aec->aec3);
+#endif
+    aec->aec3 = NULL;
     free(aec->impulse);
     aec->impulse = NULL;
     if (aec->suppress_state)

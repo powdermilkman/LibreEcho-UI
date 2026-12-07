@@ -64,6 +64,11 @@
  * a reboot returns to the default.
  */
 #define AEC_POST_OVERRIDE "/run/libreecho-audio/aec-post"
+/*
+ * Canceller override, also tmpfs: "speex" or "aec3".  Absent means AEC3 when
+ * this daemon was built with it, else Speex.
+ */
+#define AEC_ENGINE_OVERRIDE "/run/libreecho-audio/aec-engine"
 #define AEC_CAPTURE_DEFAULT_SECONDS 20U
 #define AEC_CAPTURE_MAX_SECONDS 60U
 #define AEC_CAPTURE_CHANNELS 4U
@@ -220,6 +225,36 @@ static void aec_post_poll(struct le_voice_aec *aec) {
           aec->post ? "" : "off",
           (aec->post & LE_VOICE_AEC_POST_SUPPRESS) ? "suppressor " : "",
           (aec->post & LE_VOICE_AEC_POST_LOW_CUT) ? "low-cut" : "");
+}
+
+static void aec_engine_poll(struct le_voice_aec *aec) {
+  char text[8] = {0};
+  int engine = le_voice_aec3_available() ? LE_VOICE_AEC_ENGINE_AEC3
+                                         : LE_VOICE_AEC_ENGINE_SPEEX;
+  int fd = open(AEC_ENGINE_OVERRIDE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+
+  if (fd >= 0) {
+    if (read(fd, text, sizeof(text) - 1U) > 0) {
+      if (!strncmp(text, "speex", 5))
+        engine = LE_VOICE_AEC_ENGINE_SPEEX;
+      else if (!strncmp(text, "aec3", 4))
+        engine = LE_VOICE_AEC_ENGINE_AEC3;
+    }
+    close(fd);
+  }
+  if (engine == aec->engine)
+    return;
+  if (le_voice_aec_set_engine(aec, engine) < 0) {
+    static int warned;
+
+    if (!warned)
+      fprintf(stderr, "waked: echo canceller %s unavailable, keeping %s\n",
+              engine == LE_VOICE_AEC_ENGINE_AEC3 ? "aec3" : "speex",
+              le_voice_aec_engine_name(aec));
+    warned = 1;
+    return;
+  }
+  fprintf(stderr, "waked: echo canceller %s\n", le_voice_aec_engine_name(aec));
 }
 
 static void aec_capture_poll(void) {
@@ -1379,6 +1414,10 @@ static int run_waked(const struct waked_config *config) {
     fprintf(stderr, "waked: unable to initialize AEC\n");
     goto out;
   }
+  /* Pick the canceller now so the first playback starts on it. */
+  aec_engine_poll(&aec);
+  if (aec.engine == LE_VOICE_AEC_ENGINE_SPEEX)
+    fprintf(stderr, "waked: echo canceller speex\n");
   le_voice_vad_init(&vad);
   if (le_voice_vad_set_floor_rms(&vad, config->vad_floor_rms) < 0)
     goto out;
@@ -1479,6 +1518,7 @@ static int run_waked(const struct waked_config *config) {
       next_capture_poll_ms = monotonic_milliseconds() + 1000U;
       aec_capture_poll();
       aec_post_poll(&aec);
+      aec_engine_poll(&aec);
     }
     if (metrics.playback_active != mic_notified_playback ||
         (metrics.playback_active &&

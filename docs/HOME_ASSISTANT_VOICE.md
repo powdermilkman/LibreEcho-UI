@@ -535,6 +535,7 @@ value).
 | 228 | Knock commands | switch | web config `knock_commands` |
 | 229-234 | Sound events, voice heard, room level, sound activity, speech text sensors, Bluetooth proxy | switches | web config (the Home Assistant options) |
 | 237 | Sunrise alarm lead | number 0-30 min (0 off, else 5-30) | timerd (`sunrise_set`) |
+| 238-240 | Auto restart for updates, auto restart when, auto restart idle time | switch (on), select When idle / During Do not disturb (Do not disturb), number 5-240 min (30) | web config `auto_restart_updates`, `auto_restart_window`, `auto_restart_idle_minutes` |
 | 241 | Music style | select Lively / Tide / Breathe / Drift (Lively) | ledd `set_music_style` |
 
 Keys 201, 235 and 236 are not used: Home Assistant's own wake word select
@@ -546,6 +547,27 @@ Home Assistant options changes which entities exist, so the connection
 restarts once and Home Assistant lists the entities again. The web daemon
 reads the button and noise suppression keys back from the file before each
 request, so a change from Home Assistant is not undone by a later web save.
+
+### Restart to finish an update
+
+An update installed from Home Assistant's firmware update entity (or the
+control centre) is written to the other slot and waits for a restart. With
+**Auto restart for updates** on (the default) esphomed restarts the Echo by
+itself once it has been idle for **Auto restart idle time** (30 minutes by
+default) without a break, and with **Auto restart when** set to *During Do not
+disturb* (the default) only while Do not disturb is on. Idle means: the audio
+engine is idle (no music, reply, announcement or ringing timer), no voice turn
+or intercom call, no sleep timer, no update being written, and timerd (`next`)
+reports no countdown, no Home Assistant timer and no alarm or reminder due in
+the next 15 minutes. Anything that cannot be read counts as busy. It never
+restarts in the first 10 minutes after boot.
+
+The restart is the supervised request networkd also uses (`reboot` published
+at `/tmp/reboot.request`). Each installed update gets one automatic restart:
+the pending record's transaction id is saved to
+`/data/libreecho/config/auto-restart-update` first, and an update that is
+still pending after its automatic restart is left for a manual restart, so a
+failed activation never loops.
 
 ### New wake word versions from a trainer
 

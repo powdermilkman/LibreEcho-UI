@@ -30,6 +30,7 @@
 
 static float far_end[T], echo[T], talker[T], out_with[T], out_without[T];
 static int16_t plain[T];
+static int engine = LE_VOICE_AEC_ENGINE_SPEEX;
 static uint32_t seed = 0x4c45504fU;
 
 static float noise(void)
@@ -131,7 +132,8 @@ static int run(int post, int with_talker, float *out, int16_t *raw)
 
     seed = 0x12345678U;
     if (le_voice_aec_init(&aec, N, LE_VOICE_AEC_DEFAULT_FILTER_SAMPLES) < 0 ||
-        le_voice_aec_set_post(&aec, post < 0 ? 0U : (unsigned int)post) < 0)
+        le_voice_aec_set_post(&aec, post < 0 ? 0U : (unsigned int)post) < 0 ||
+        le_voice_aec_set_engine(&aec, engine) < 0)
         return -1;
     for (f = 0; f < T; f += N) {
         int16_t mic[N], ref[N], clean[N];
@@ -239,5 +241,30 @@ int main(void)
         fprintf(stderr, "post-filter cut the talker by %.1f dB\n", kept0 - kept3);
         return 1;
     }
+#ifdef LE_TEST_AEC3
+    /* The same audio through AEC3 with its noise suppressor and the low cut. */
+    {
+        double low_a, high_a, kept_a;
+
+        if (!le_voice_aec3_available()) {
+            fprintf(stderr, "built without AEC3\n");
+            return 1;
+        }
+        engine = LE_VOICE_AEC_ENGINE_AEC3;
+        if (run(LE_VOICE_AEC_POST_ALL, 0, out_without, NULL) < 0) {
+            fprintf(stderr, "AEC3 did not start\n");
+            return 1;
+        }
+        erle(out_without, &low_a, &high_a);
+        kept_a = talker_kept(LE_VOICE_AEC_POST_ALL);
+        printf("voice_aec3: echo removed <250 Hz %.1f dB, >250 Hz %.1f dB "
+               "(Speex + post-filter %.1f / %.1f); talker >300 Hz %.1f dB\n",
+               low_a, high_a, low3, high3, kept_a);
+        if (low_a < 15.0 || high_a < 10.0) {
+            fprintf(stderr, "AEC3 removed too little echo\n");
+            return 1;
+        }
+    }
+#endif
     return 0;
 }

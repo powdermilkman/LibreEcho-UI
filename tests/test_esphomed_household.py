@@ -1,4 +1,4 @@
-"""Household settings as Home Assistant entities (keys 200-237 and 241, esphomed_household.inc).
+"""Household settings as Home Assistant entities (keys 200-237 and 238-241, esphomed_household.inc).
 ha-libreecho syncs these across every Echo, so each one must be listed in the config
 category, read back from where the device keeps it (web config, audiod, ledd, waked,
 timerd, dnd.json), written through the same command or file the web API uses, and
@@ -7,7 +7,7 @@ import json,os,struct,tempfile,time,unittest
 from test_esphomed import Daemon,frame,num,receive,text
 from test_esphomed_led_light import all_fields,float_of,flt,fixed
 
-KEYS=[200]+list(range(202,235))+[237,241]
+KEYS=[200]+list(range(202,235))+[237,238,239,240,241]
 STOP,NOISE,WHISPER_VOL,FOLLOWUP,LISTEN_TONE,END_TONE=200,202,203,204,205,207
 DUCK,LEVELING,EQ,EQ_BASS,BOOST=210,211,212,213,217
 IDLE,IDLE_OFF,VISUALIZER,STYLE,RING_AIM=218,219,220,222,223

@@ -42,8 +42,22 @@ struct le_voice_aec_biquad {
     float b0, b1, b2, a1, a2, z1, z2;
 };
 
+/*
+ * Which canceller runs.  Speex is always built; AEC3 only when the daemon
+ * links webrtc-audio-processing (LE_VOICE_AEC3).  With AEC3 the post-filter's
+ * suppressor bit selects AEC3's own noise suppressor instead of Speex's
+ * residual suppressor, and the low cut stays the same.
+ */
+enum {
+    LE_VOICE_AEC_ENGINE_SPEEX = 0,
+    LE_VOICE_AEC_ENGINE_AEC3 = 1
+};
+
 struct le_voice_aec {
     void *echo_state;
+    /* LE_VOICE_AEC_ENGINE_*; aec3 is its state while that engine runs. */
+    int engine;
+    void *aec3;
     void *suppress_state;
     unsigned int frame_samples;
     unsigned int filter_samples;
@@ -70,6 +84,14 @@ void le_voice_aec_process(struct le_voice_aec *aec,
  * real echo has one clear peak; an unconverged one is flat.  Returns -1
  * before the filter exists.
  */
+/* Whether this build has AEC3. */
+int le_voice_aec3_available(void);
+/*
+ * Switch canceller.  Returns -1 (and keeps the current one) if the engine is
+ * not built in or cannot start.  Switching starts the new one from scratch.
+ */
+int le_voice_aec_set_engine(struct le_voice_aec *aec, int engine);
+const char *le_voice_aec_engine_name(const struct le_voice_aec *aec);
 /*
  * Choose the playback post-filter stages (LE_VOICE_AEC_POST_* bits).
  * le_voice_aec_init turns all of them on.  Returns -1 if the suppressor
