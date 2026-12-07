@@ -53,5 +53,9 @@ build_and_run test-led-night-review tests/test_led_night_review.c $LEDD_DEPS
 build_and_run test-wake-led-profile tests/test_wake_led_profile.c $LEDD_DEPS
 build_and_run test-led-output-pacing tests/test_led_output_pacing.c $LEDD_DEPS
 build_and_run test-sunrise-led tests/test_sunrise_led.c $LEDD_DEPS
+build_and_run test-led-speech-pattern tests/test_led_speech_pattern.c $LEDD_DEPS
+build_and_run test-led-ring-aim tests/test_led_ring_aim.c $LEDD_DEPS
+build_and_run test-timer-led tests/test_timer_led.c $LEDD_DEPS
+build_and_run test-ambient-led tests/test_ambient_led.c $LEDD_DEPS
 
 echo "LED focused suite: ok"

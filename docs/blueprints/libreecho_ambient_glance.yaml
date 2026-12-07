@@ -1,0 +1,79 @@
+blueprint:
+  name: LibreEcho ambient glance
+  description: >-
+    Show a quiet colour on a LibreEcho light ring while an entity is in a
+    chosen state (rain expected, a door unlocked, trash day), and clear it
+    otherwise. Re-applied when Home Assistant starts and every 10 minutes,
+    since glances do not survive a restart of the Echo.
+  domain: automation
+  input:
+    echo:
+      name: Echo node name
+      description: >-
+        The ESPHome node name of the Echo, as in its actions
+        (esphome.<node>_set_ambient), for example kitchen_echo.
+      selector:
+        text:
+    watched:
+      name: Entity
+      selector:
+        entity:
+    shown_state:
+      name: Show while the entity is
+      description: The state that shows the glance, for example "on" or "unlocked".
+      selector:
+        text:
+    glance:
+      name: Glance name
+      description: 1-15 lowercase letters, digits, _ or -. Unique per Echo.
+      selector:
+        text:
+    colour:
+      name: Colour
+      default: [0, 90, 255]
+      selector:
+        color_rgb:
+    effect:
+      name: Effect
+      default: Solid
+      selector:
+        select:
+          options: [Solid, Breathe]
+    brightness:
+      name: Brightness
+      default: 25
+      selector:
+        number:
+          min: 1
+          max: 100
+
+mode: queued
+triggers:
+  - trigger: state
+    entity_id: !input watched
+  - trigger: homeassistant
+    event: start
+  - trigger: time_pattern
+    minutes: /10
+variables:
+  echo: !input echo
+  watched: !input watched
+  shown_state: !input shown_state
+  glance: !input glance
+  colour: !input colour
+  effect: !input effect
+  brightness: !input brightness
+actions:
+  - if: "{{ is_state(watched, shown_state) }}"
+    then:
+      - action: "esphome.{{ echo }}_set_ambient"
+        data:
+          name: "{{ glance }}"
+          colour: "{{ '#%02x%02x%02x' % (colour[0] | int, colour[1] | int, colour[2] | int) }}"
+          effect: "{{ effect }}"
+          brightness: "{{ brightness | int }}"
+          minutes: 0
+    else:
+      - action: "esphome.{{ echo }}_clear_ambient"
+        data:
+          name: "{{ glance }}"

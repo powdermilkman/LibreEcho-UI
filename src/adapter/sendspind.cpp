@@ -42,6 +42,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sendspin/config.h>
+#include <sendspin/controller_role.h>
 #include <sendspin/player_role.h>
 
 #include "sendspin/control_server.h"
@@ -49,6 +50,7 @@
 #include "sendspin/lead_policy.h"
 #include "sendspin/sdk_persistence.h"
 #include "sendspin/sdk_player_listener.h"
+#include "sendspin/transport.h"
 #endif
 
 namespace {
@@ -319,6 +321,32 @@ struct HostNetworkProvider : ::sendspin::SendspinNetworkProvider {
     }
 };
 
+// The server's latest controller state: which transport commands it supports.
+// Delivered on the main loop thread, where the control socket also runs.
+struct ControllerState : ::sendspin::ControllerRoleListener {
+    bool known = false;
+    libreecho::sendspin::TransportSupport support;
+    void on_controller_state(const ::sendspin::ServerStateControllerObject& state) override {
+        libreecho::sendspin::TransportSupport next;
+        for (const auto command : state.supported_commands) {
+            switch (command) {
+            case ::sendspin::SendspinControllerCommand::PLAY: next.play = true; break;
+            case ::sendspin::SendspinControllerCommand::PAUSE: next.pause = true; break;
+            case ::sendspin::SendspinControllerCommand::STOP: next.stop = true; break;
+            case ::sendspin::SendspinControllerCommand::NEXT: next.next = true; break;
+            case ::sendspin::SendspinControllerCommand::PREVIOUS: next.previous = true; break;
+            default: break;
+            }
+        }
+        support = next;
+        known = true;
+    }
+    void on_controller_state_clear() override {
+        known = false;
+        support = {};
+    }
+};
+
 int run_companion(const Options& opts) {
     EngineSinkSession session(opts.session);
     if (session.connect() != SinkResult::Ok) {
@@ -408,6 +436,22 @@ int run_companion(const Options& opts) {
     ::sendspin::PlayerRole& player = client.add_player(player_cfg);
     player.set_listener(&listener);
     listener.set_role(&player);
+    // The controller role lets the Action button, the Web daemon and Home
+    // Assistant ask the server to play, pause, stop or skip this speaker's
+    // queue. The server says which of those it supports.
+    ControllerState controller_state;
+    ::sendspin::ControllerRole& controller = client.add_controller();
+    controller.set_listener(&controller_state);
+    const auto transport_state = [&]() {
+        libreecho::sendspin::TransportState state;
+        state.connected = client.is_connected();
+        state.controller = state.connected && controller_state.known;
+        state.support = controller_state.support;
+        const auto playback = client.get_group_state().playback_state;
+        state.playing = state.connected && playback &&
+                        *playback == ::sendspin::SendspinPlaybackState::PLAYING;
+        return state;
+    };
     // Short lead while the engine output is warm (streaming, or within its
     // post-stream hold): seeks and resumes then restart in ~0.2 s, not ~1.7 s.
     libreecho::sendspin::LeadPolicy lead_policy(
@@ -445,7 +489,7 @@ int run_companion(const Options& opts) {
     if (!opts.control_socket.empty() && !control.open(opts.control_socket))
         std::fprintf(stderr, "sendspind: control socket %s unavailable\n",
                      opts.control_socket.c_str());
-    const auto handle_control = [&](const std::string& command, const char*,
+    const auto handle_control = [&](const std::string& command, const char* args,
                                     std::string* error) -> std::optional<std::string> {
         using libreecho::sendspin::json_string;
         if (command == "status") {
@@ -475,7 +519,39 @@ int run_companion(const Options& opts) {
             data += ",\"muted\":";
             data += player.get_muted() ? "true" : "false";
             data += ",\"client_id\":" + json_string(client.client_id());
+            const libreecho::sendspin::TransportState transport = transport_state();
+            data += ",\"playback\":";
+            data += !transport.connected ? "null" : transport.playing ? "\"playing\"" : "\"stopped\"";
+            data += ",\"controls\":" + libreecho::sendspin::transport_controls_json(transport);
             return data + "}";
+        }
+        if (command == "transport") {
+            const auto action = libreecho::sendspin::parse_transport_action(args);
+            if (!action) {
+                *error = "action must be play, pause, toggle, stop, next or previous";
+                return std::nullopt;
+            }
+            const auto decision = libreecho::sendspin::decide_transport(*action, transport_state());
+            if (!decision.command) {
+                *error = decision.error;
+                return std::nullopt;
+            }
+            ::sendspin::ClientCommandControllerObject request;
+            switch (*decision.command) {
+            case libreecho::sendspin::TransportCommand::Play:
+                request.command = ::sendspin::SendspinControllerCommand::PLAY; break;
+            case libreecho::sendspin::TransportCommand::Pause:
+                request.command = ::sendspin::SendspinControllerCommand::PAUSE; break;
+            case libreecho::sendspin::TransportCommand::Stop:
+                request.command = ::sendspin::SendspinControllerCommand::STOP; break;
+            case libreecho::sendspin::TransportCommand::Next:
+                request.command = ::sendspin::SendspinControllerCommand::NEXT; break;
+            case libreecho::sendspin::TransportCommand::Previous:
+                request.command = ::sendspin::SendspinControllerCommand::PREVIOUS; break;
+            }
+            controller.send_command(request);
+            return std::string("{\"sent\":\"") +
+                   libreecho::sendspin::transport_command_name(*decision.command) + "\"}";
         }
         if (command == "pairing_token") {
             const auto token = client.pairing_token();

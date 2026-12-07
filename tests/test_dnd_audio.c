@@ -11,8 +11,10 @@
  */
 static char sound_directory[128];
 static char dnd_path[256];
+static char dnd_settings_path[256];
 #define LE_SOUND_DIR sound_directory
 #define LE_DND_PATH dnd_path
+#define LE_DND_SETTINGS_PATH dnd_settings_path
 #ifndef LE_AUDIOD_SOURCE
 #define LE_AUDIOD_SOURCE "../src/adapter/audiod.c"
 #endif
@@ -72,6 +74,7 @@ int main(void)
         return 1;
     snprintf(sound_directory, sizeof(sound_directory), "%s", directory);
     snprintf(dnd_path, sizeof(dnd_path), "%s/do-not-disturb", directory);
+    snprintf(dnd_settings_path, sizeof(dnd_settings_path), "%s/dnd.json", directory);
     snprintf(fifo_path, sizeof(fifo_path), "%s/system.fifo", directory);
     snprintf(sample_path, sizeof(sample_path), "%s/action-1.raw", directory);
     sample_fd = open(sample_path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
@@ -90,7 +93,7 @@ int main(void)
     snprintf(audio.system_audio_bus, sizeof(audio.system_audio_bus), "%s", fifo_path);
 
     /* 1. Switch off: a chime plays as before. */
-    if (flag_file_load(dnd_path) != 0 || audio.do_not_disturb != 0)
+    if (audiod_dnd_active())
         goto done;
     if (dnd_call(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"cue\",\"args\":{\"first_hz\":660,\"second_hz\":990,\"ms\":90}}",
              "\"ok\":true", "suppressed") < 0)
@@ -103,8 +106,13 @@ int main(void)
     if (dnd_call(&audio, "{\"v\":1,\"id\":2,\"cmd\":\"set_do_not_disturb\",\"args\":{\"enabled\":true}}",
              "\"ok\":true", NULL) < 0)
         goto done;
-    if (!audio.do_not_disturb || flag_file_load(dnd_path) != 1)
-        goto done;
+    {
+        struct le_dnd saved;
+
+        if (!audiod_dnd_active() || le_dnd_load(dnd_settings_path, &saved) != 1 ||
+            saved.manual != 1 || saved.manual_until != 0)
+            goto done;
+    }
     if (dnd_call(&audio, "{\"v\":1,\"id\":3,\"cmd\":\"set_do_not_disturb\",\"args\":{\"enabled\":\"maybe\"}}",
              "\"ok\":false", NULL) < 0)
         goto done;
@@ -132,7 +140,7 @@ int main(void)
     if (dnd_call(&audio, "{\"v\":1,\"id\":8,\"cmd\":\"set_do_not_disturb\",\"args\":{\"enabled\":false}}",
              "\"ok\":true", NULL) < 0)
         goto done;
-    if (audio.do_not_disturb || flag_file_load(dnd_path) != 0)
+    if (audiod_dnd_active())
         goto done;
     if (dnd_call(&audio, "{\"v\":1,\"id\":9,\"cmd\":\"cue\",\"args\":{\"first_hz\":660,\"second_hz\":990,\"ms\":90}}",
              "\"ok\":true", "suppressed") < 0)
@@ -145,14 +153,56 @@ int main(void)
              "\"do_not_disturb\":false", NULL) < 0)
         goto done;
 
+    /* 6. The schedule turns the mode on by itself: a window around now. */
+    {
+        struct le_dnd d;
+        time_t now = time(NULL);
+        struct tm local;
+
+        if (!localtime_r(&now, &local))
+            goto done;
+        le_dnd_defaults(&d);
+        d.schedule = 1;
+        d.start_minute = (local.tm_hour * 60 + local.tm_min + 1439) % 1440;
+        d.end_minute = (local.tm_hour * 60 + local.tm_min + 2) % 1440;
+        if (le_dnd_save(dnd_settings_path, &d) < 0)
+            goto done;
+        le_dnd_follow_invalidate();
+        settle();
+        if (dnd_call(&audio, "{\"v\":1,\"id\":11,\"cmd\":\"wake_chirp\"}",
+                 "\"suppressed\":true", NULL) < 0)
+            goto done;
+        /* Switching off inside the window holds until the window ends. */
+        if (dnd_call(&audio, "{\"v\":1,\"id\":12,\"cmd\":\"set_do_not_disturb\",\"args\":{\"enabled\":false}}",
+                 "\"ok\":true", NULL) < 0)
+            goto done;
+        if (le_dnd_load(dnd_settings_path, &d) != 1 || d.manual != 0 ||
+            d.manual_until <= (long long)now || audiod_dnd_active())
+            goto done;
+    }
+
+    /* 7. Before migration the old flag file still keeps a device quiet. */
+    unlink(dnd_settings_path);
+    {
+        int fd = open(dnd_path, O_CREAT | O_WRONLY | O_TRUNC, 0600);
+
+        if (fd < 0 || write(fd, "on\n", 3) != 3)
+            goto done;
+        close(fd);
+    }
+    le_dnd_follow_invalidate();
+    if (!audiod_dnd_active())
+        goto done;
+
     status = 0;
-    puts("do not disturb: chimes, wake chirps and samples dropped, priority cues ring, switch persisted: ok");
+    puts("do not disturb: chimes, wake chirps and samples dropped, priority cues ring, switch persisted, schedule and old flag honoured: ok");
 done:
     if (fifo_fd >= 0)
         close(fifo_fd);
     if (sample_fd >= 0)
         close(sample_fd);
     unlink(dnd_path);
+    unlink(dnd_settings_path);
     unlink(sample_path);
     unlink(fifo_path);
     rmdir(directory);

@@ -88,6 +88,22 @@ int le_peer_key_from_code(struct le_peer_key *key, const char *code)
     return rc;
 }
 
+int le_peer_key_from_phrase(struct le_peer_key *key, const char *phrase)
+{
+    static const char label[] = "LibreEcho house code v1";
+    unsigned char secret[LE_PEER_KEY_BYTES];
+    size_t length, i;
+    int rc;
+    if (!key || !phrase) return -1;
+    length = strlen(phrase);
+    if (length < LE_HOUSE_CODE_MIN || length > LE_HOUSE_CODE_MAX || phrase[0] == ' ' || phrase[length - 1] == ' ') return -1;
+    for (i = 0; i < length; i++) if ((unsigned char)phrase[i] < 0x20 || (unsigned char)phrase[i] > 0x7e) return -1;
+    le_peer_hmac_sha256((const unsigned char *)label, sizeof(label) - 1, (const unsigned char *)phrase, length, secret);
+    rc = le_peer_key_from_secret(key, secret);
+    wipe(secret, sizeof(secret));
+    return rc;
+}
+
 int le_peer_key_code(const struct le_peer_key *key, char *out, size_t capacity)
 {
     size_t i, used = 0;

@@ -28,14 +28,12 @@ file build/libreecho-*
 /etc/init.d/libreecho-web start
 ```
 
-The full voice loop additionally requires the services to remain warm in this
-order:
+Voice additionally requires these services, in this order:
 
 ```sh
 /etc/init.d/libreecho-waked start
-/etc/init.d/libreecho-sttd start
 /etc/init.d/libreecho-ttsd start
-/etc/init.d/libreecho-agentd start
+/etc/init.d/libreecho-esphomed start
 ```
 
 ### Access
@@ -47,35 +45,14 @@ http://127.0.0.1:8080          # Local only (default)
 
 ## Configuration
 
-### ChatGPT subscription voice setup
+### Home Assistant voice setup
 
-1. Open **Integrations → Voice assistant**.
-2. Select **Connect ChatGPT**.
-3. Open the displayed verification URL on a trusted browser and enter the
-   device code.
-4. Return to LibreEcho and wait for the status to become **Connected**.
-5. Enable **wake-to-reply voice loop** and save.
-
-This path uses the user's ChatGPT subscription through device OAuth. LibreEcho
-does not accept an OpenAI API key and does not silently switch to metered API
-billing. Microphone audio and speech recognition remain local; only the final
-transcript and configured instruction prompt are sent to the selected response
-provider.
-
-Persistent non-secret settings are stored in
-`/data/libreecho/config/agent.json`. OAuth credentials are stored separately
-in `/data/libreecho/secrets/openai-codex.json` with mode `0600`.
-
-Assistant status and latency telemetry are available from:
-
-```sh
-curl http://127.0.0.1:8080/api/v1/assistant
-```
-
-The measured target is at most 3000 ms from estimated speech end to the first
-PCM sent to the announcement bus. Check `last_stt_processing_ms`,
-`last_first_text_ms`, `last_first_announce_dispatch_ms`, and
-`last_speech_end_to_first_pcm_ms` to locate a regression.
+Home Assistant is the only voice pipeline and is on by default. Open
+**Integrations → Home Assistant** on the device for the ESPHome encryption
+key, then add the device in Home Assistant as an ESPHome device. Wake-word
+detection stays on the device; after the wake word, microphone audio is
+streamed to Home Assistant. Turning the integration off leaves the device
+without a voice assistant.
 
 ### Central Config
 
@@ -105,7 +82,7 @@ All services read from `/etc/libreecho/config.json`:
   },
   "wake_word": {
     "enabled": true,
-    "sensitivity": 68
+    "sensitivity": 50
   },
   "privacy": {
     "local_only": true,
@@ -121,20 +98,28 @@ Each service reads its section at startup. To change:
 1. Edit `/etc/libreecho/config.json` (or use web UI)
 2. Reload: `killall -HUP libreecho-networkd libreecho-audiod libreecho-ledd libreecho-web`
 
-### Wake Word Model and Threshold
+### Wake Word Model and Sensitivity
 
 These persist in `/data`, so they survive reboot and OTA.
 
-- **Threshold**: set `wake_sensitivity` (0-100) in the web UI or with
-  `PUT /api/v1/wake-word`. It is saved and reapplied at every boot, and maps
-  to a detector threshold of `0.85 - 0.0044 * sensitivity` (0.85 at 0,
-  0.41 at 100).
-- **Owner-staged model**: put a model in `/data/libreecho/wakeword-models/<name>/`
-  holding `melspectrogram.onnx`, `embedding_model.onnx` and the classifier
-  named `alexa_v0.1.onnx` (regular files, not symlinks), then write `<name>` to
-  `/data/libreecho/config/wake-model` and run
+- **Sensitivity**: set `wake_sensitivity` (0-100) in the web UI or with
+  `PUT /api/v1/wake-word`. It is saved and reapplied at every boot. Each word
+  keeps the probability cutoff its model was trained with in its manifest
+  (`micro.probability_cutoff`), and sensitivity moves that cutoff:
+  `cutoff + (50 - sensitivity) * 0.004`, clamped to 0.01-0.99. 50 runs the
+  trained cutoff unchanged, 100 is 0.2 lower (more sensitive), 0 is 0.2
+  higher. A wake needs the word's sliding-window mean to reach the cutoff
+  and the shared vad model's window mean to reach 0.5; after a wake the word
+  is ignored for one second and until its mean falls below the cutoff.
+- **Owner-staged model**: put a microWakeWord folder in
+  `/data/libreecho/wakeword-models/<name>/` holding exactly `<name>.tflite`
+  and `<name>.json` (the manifest; regular files, not symlinks), then write
+  `<name>` to `/data/libreecho/config/wake-model` and run
   `/etc/init.d/libreecho-waked.init restart`. Names may use only letters,
-  digits, `.`, `_` and `-`, and may not start with `.`.
+  digits, `.`, `_` and `-`, and may not start with `.`; `alexa` and `vad` are
+  reserved. The init script copies the bundled `vad` folder to
+  `/data/libreecho/wakeword-models/vad/` before the first owner model starts.
+  The web upload endpoint stages and checks the pair for you.
   Only the model is replaceable. The detector is always the signed one from
   the wakeword feature payload; nothing under `/data` is executed. An invalid
   or incomplete selection, or a model the detector cannot load, falls back to

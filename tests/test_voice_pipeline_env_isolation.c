@@ -5,10 +5,8 @@
  * ARGS/DAEMON/PIDFILE/LOGFILE. Changing the voice pipeline from the Web UI
  * makes it stop and start the other services through their init scripts, and
  * those scripts resolve their settings with `VAR=${VAR:-default}`. Before the
- * environment boundary existed the inherited values won: libreecho-sttd,
- * libreecho-ttsd and libreecho-agentd were launched with the Web daemon's
- * argv (usage on stderr, exit, no /run/libreecho/agent.sock, so the API
- * answered 503 "Voice assistant service is unavailable"), and
+ * environment boundary existed the inherited values won: libreecho-ttsd was
+ * launched with the Web daemon's argv (usage on stderr, exit), and
  * libreecho-esphomed failed the same way in Home Assistant mode (issue #249).
  *
  * This runs the real api.c transition for both modes against fixture init
@@ -19,8 +17,6 @@
  * a test of itself.
  */
 #define _POSIX_C_SOURCE 200809L
-#define LE_INIT_AGENTD   "build/libreecho-249-agentd.init"
-#define LE_INIT_STTD     "build/libreecho-249-sttd.init"
 #define LE_INIT_TTSD     "build/libreecho-249-ttsd.init"
 #define LE_INIT_MDNSD "build/test-control-no-mdns.init"
 #define LE_INIT_ESPHOMED "build/libreecho-249-esphomed.init"
@@ -37,17 +33,13 @@
 #define WEB_ARGS "--backend linux --config /data/libreecho/config/web-config.json --web-root /usr/local/share/libreecho/web --listen 0.0.0.0:8080 --allow-insecure-lan"
 
 /* The shipped defaults each fixture resolves, fully expanded. */
-#define AGENTD_DAEMON "/run/libreecho/features/assistant/root/usr/local/sbin/libreecho-agentd"
-#define AGENTD_ARGS "--socket /run/libreecho/agent.sock --curl /run/libreecho/features/assistant/root/usr/local/libexec/libreecho-curl"
-#define STTD_DAEMON "/run/libreecho/features/stt/root/usr/local/sbin/libreecho-sttd"
-#define STTD_ARGS "--socket /run/libreecho/stt.sock --model-dir /run/libreecho/features/stt/root/usr/local/share/libreecho/stt --threads 2"
 #define TTSD_DAEMON "/run/libreecho/features/tts/root/usr/local/sbin/libreecho-ttsd"
 #define TTSD_ARGS "--foreground --socket /run/libreecho/tts.sock --model-dir /run/libreecho/features/tts/root/usr/local/share/libreecho/tts/models --voice northern-male"
 #define ESPHOMED_DAEMON "/usr/local/sbin/libreecho-esphomed"
 #define ESPHOMED_ARGS "--config /etc/libreecho/web-config.json --status-file /run/libreecho/esphome-status.json --port 6053 --bind 0.0.0.0 --wake-socket /run/libreecho/wakeword.sock --audio-socket /run/libreecho/audio.sock --audio-bus /run/libreecho-audio/system.pcm --mdns-socket /run/libreecho/mdns.sock --tls-ca /etc/ssl/certs/ca-certificates.crt --radio-socket /run/libreecho/radio.sock --timer-socket /run/libreecho/timer.sock --led-socket /run/libreecho/led.sock --privacy-state /sys/devices/platform/amz_privacy/privacy_state --idme-root /sys/firmware/devicetree/base/idme"
 
 static const char *const fixture_paths[] = {
-    LE_INIT_AGENTD, LE_INIT_STTD, LE_INIT_TTSD, LE_INIT_ESPHOMED
+    LE_INIT_TTSD, LE_INIT_ESPHOMED
 };
 static char record[8192];
 static int failures;
@@ -97,12 +89,6 @@ static void write_fixtures(void)
 
     for (i = 0; i < sizeof(fixture_paths) / sizeof(fixture_paths[0]); ++i)
         unlink(fixture_paths[i]);
-    write_fixture(LE_INIT_AGENTD, "agentd", AGENTD_DAEMON,
-                  "/var/run/libreecho-agentd.pid", "/var/log/libreecho-agentd.log",
-                  AGENTD_ARGS);
-    write_fixture(LE_INIT_STTD, "sttd", STTD_DAEMON,
-                  "/var/run/libreecho-sttd.pid", "/var/log/libreecho-sttd.log",
-                  STTD_ARGS);
     write_fixture(LE_INIT_TTSD, "ttsd", TTSD_DAEMON,
                   "/var/run/libreecho-ttsd.pid", "/var/log/libreecho-ttsd.log",
                   TTSD_ARGS);
@@ -182,17 +168,13 @@ int main(void)
     setenv("PIDFILE", "/var/run/libreecho-web.pid", 1);
     setenv("LOGFILE", "/var/log/libreecho-web.log", 1);
 
-    printf("local mode: every service keeps its own argv\n");
-    check(apply_voice_pipeline_mode("local") == LE_BUSY, "local restart accepted");
+    printf("off mode: ttsd keeps its own argv\n");
+    check(apply_voice_pipeline_mode("off") == LE_BUSY, "off restart accepted");
     wait_for_restart();
-    check(!strcmp(voice_pipeline_restart_state(), "ready"), "local restart completed");
+    check(!strcmp(voice_pipeline_restart_state(), "ready"), "off restart completed");
     load_record();
-    expect_service("sttd", STTD_DAEMON, "/var/run/libreecho-sttd.pid",
-                   "/var/log/libreecho-sttd.log", STTD_ARGS);
     expect_service("ttsd", TTSD_DAEMON, "/var/run/libreecho-ttsd.pid",
                    "/var/log/libreecho-ttsd.log", TTSD_ARGS);
-    expect_service("agentd", AGENTD_DAEMON, "/var/run/libreecho-agentd.pid",
-                   "/var/log/libreecho-agentd.log", AGENTD_ARGS);
     expect_no_caller_leak();
 
     printf("home-assistant mode: esphomed keeps its own argv\n");

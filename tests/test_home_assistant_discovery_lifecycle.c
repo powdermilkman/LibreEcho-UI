@@ -3,7 +3,7 @@
  * Two review findings shaped this test:
  *   1. the AirPlay controller restart sat inside the `||` pipeline chain, so
  *      an install without the optional AirPlay squashfs payload left
- *      sttd/ttsd/agentd stopped; and
+ *      the voice daemons stopped; and
  *   2. discovery is owned by the shared libreecho-mdnsd supervisor, so the
  *      refresh must call its init/status path instead of restarting AirPlay.
  *
@@ -13,8 +13,6 @@
  * controller, and that a failed refresh never fails the transition.
  */
 #define _POSIX_C_SOURCE 200809L
-#define LE_INIT_AGENTD    "build/libreecho-ha-agentd.init"
-#define LE_INIT_STTD      "build/libreecho-ha-sttd.init"
 #define LE_INIT_TTSD      "build/libreecho-ha-ttsd.init"
 #define LE_INIT_ESPHOMED  "build/libreecho-ha-esphomed.init"
 #define LE_INIT_AIRPLAYD  "build/libreecho-ha-airplayd.init"
@@ -30,7 +28,7 @@
 #define LOG_PATH "build/libreecho-ha-lifecycle.log"
 
 static const char *const all_paths[] = {
-    LE_INIT_AGENTD, LE_INIT_STTD, LE_INIT_TTSD, LE_INIT_ESPHOMED,
+    LE_INIT_TTSD, LE_INIT_ESPHOMED,
     LE_INIT_AIRPLAYD, LE_INIT_MDNSD
 };
 
@@ -176,32 +174,30 @@ int main(void)
         return 1;
 
     /* Disable while the shared supervisor is unavailable: the refresh fails,
-     * but every local daemon must still be restored and AirPlay untouched. */
+     * but ttsd must still be restored and AirPlay untouched. */
     rewrite_all(1, 1, 1);
     reset_log();
-    rc = voice_pipeline_restart("local");
+    rc = voice_pipeline_restart("off");
     if (rc != LE_OK) {
         fprintf(stderr, "disable returned %d, expected LE_OK\n", rc);
         return 1;
     }
     expect_invoked("libreecho-ha-esphomed.init", "stop");
-    expect_invoked("libreecho-ha-sttd.init", "start");
     expect_invoked("libreecho-ha-ttsd.init", "start");
-    expect_invoked("libreecho-ha-agentd.init", "start");
     expect_invoked("libreecho-ha-mdnsd.init", "status");
     expect_invoked("libreecho-ha-mdnsd.init", "start");
     expect_not_invoked("libreecho-ha-airplayd.init");
-    if (log_position("libreecho-ha-sttd.init start") >
+    if (log_position("libreecho-ha-ttsd.init start") >
         log_position("libreecho-ha-mdnsd.init status")) {
         fprintf(stderr, "pipeline restore must not wait on the discovery refresh\n");
         return 1;
     }
-    if (log_count() != 9) {
-        fprintf(stderr, "disable ran %d commands, expected 9\n", log_count());
+    if (log_count() != 5) {
+        fprintf(stderr, "disable ran %d commands, expected 5\n", log_count());
         return 1;
     }
 
-    /* Enable while the discovery refresh fails: the local pipeline is stopped,
+    /* Enable while the discovery refresh fails: ttsd is restarted,
      * ESPHome is started, and the transition still succeeds. The failed
      * discovery refresh remains best-effort. */
     reset_log();
@@ -210,41 +206,30 @@ int main(void)
         fprintf(stderr, "enable returned %d, expected LE_OK\n", rc);
         return 1;
     }
-    expect_invoked("libreecho-ha-agentd.init", "stop");
-    expect_invoked("libreecho-ha-sttd.init", "stop");
     expect_invoked("libreecho-ha-ttsd.init", "stop");
     expect_invoked("libreecho-ha-esphomed.init", "start");
     /* ttsd stays up in HA mode: reminders and the announce action speak
      * through it. It is restarted after the satellite so its engine follows
      * the saved mode. */
     expect_invoked("libreecho-ha-ttsd.init", "start");
-    if (log_position("libreecho-ha-sttd.init start") >= 0 ||
-        log_position("libreecho-ha-agentd.init start") >= 0) {
-        fprintf(stderr, "sttd and agentd must stay stopped in HA mode\n");
-        return 1;
-    }
     if (log_position("libreecho-ha-ttsd.init start") <=
         log_position("libreecho-ha-esphomed.init start")) {
         fprintf(stderr, "ttsd start must follow the HA satellite start\n");
         return 1;
     }
-    if (log_position("libreecho-ha-agentd.init stop") >=
-            log_position("libreecho-ha-esphomed.init start") ||
-        log_position("libreecho-ha-sttd.init stop") >=
-            log_position("libreecho-ha-esphomed.init start") ||
-        log_position("libreecho-ha-ttsd.init stop") >=
+    if (log_position("libreecho-ha-ttsd.init stop") >=
             log_position("libreecho-ha-esphomed.init start") ||
         log_position("libreecho-ha-esphomed.init start") >=
             log_position("libreecho-ha-mdnsd.init status")) {
-        fprintf(stderr, "local stops must precede HA start, then discovery\n");
+        fprintf(stderr, "the ttsd stop must precede HA start, then discovery\n");
         return 1;
     }
 
     expect_invoked("libreecho-ha-mdnsd.init", "status");
     expect_invoked("libreecho-ha-mdnsd.init", "start");
     expect_not_invoked("libreecho-ha-airplayd.init");
-    if (log_count() != 8) {
-        fprintf(stderr, "enable ran %d commands, expected 8\n", log_count());
+    if (log_count() != 6) {
+        fprintf(stderr, "enable ran %d commands, expected 6\n", log_count());
         return 1;
     }
 
@@ -259,8 +244,8 @@ int main(void)
     }
     expect_invoked("libreecho-ha-mdnsd.init", "status");
     expect_not_invoked("libreecho-ha-airplayd.init");
-    if (log_count() != 7) {
-        fprintf(stderr, "healthy probe ran %d commands, expected 7\n", log_count());
+    if (log_count() != 5) {
+        fprintf(stderr, "healthy probe ran %d commands, expected 5\n", log_count());
         return 1;
     }
 
@@ -269,16 +254,14 @@ int main(void)
      * advertisement; enabling cannot advertise. */
     unlink(LE_INIT_MDNSD);
     reset_log();
-    rc = voice_pipeline_restart("local");
+    rc = voice_pipeline_restart("off");
     if (rc != LE_OK) {
         fprintf(stderr, "disable without supervisor returned %d, expected LE_OK\n", rc);
         return 1;
     }
-    expect_invoked("libreecho-ha-agentd.init", "start");
-    expect_invoked("libreecho-ha-sttd.init", "start");
     expect_invoked("libreecho-ha-ttsd.init", "start");
-    if (log_count() != 7) {
-        fprintf(stderr, "skipped refresh ran %d commands, expected 7\n", log_count());
+    if (log_count() != 3) {
+        fprintf(stderr, "skipped refresh ran %d commands, expected 3\n", log_count());
         return 1;
     }
     if (voice_pipeline_restart("home-assistant") != LE_OK) {
@@ -286,24 +269,13 @@ int main(void)
         return 1;
     }
 
-    /* HA must release audio ownership before any local owner can start. */
+    /* A satellite that will not stop is reported, never hidden. */
     rewrite_all(1, 1, 1);
     write_script(LE_INIT_ESPHOMED, 0, 1);
     reset_log();
-    if (voice_pipeline_restart("local") != LE_IO || log_count() != 4 ||
-        log_position("libreecho-ha-sttd.init start") >= 0 ||
-        log_position("libreecho-ha-ttsd.init start") >= 0 ||
-        log_position("libreecho-ha-agentd.init start") >= 0) {
-        fprintf(stderr, "failed HA stop must prevent local activation and discovery\n");
-        return 1;
-    }
-
-    /* A genuine pipeline failure must still be reported. */
-    rewrite_all(1, 1, 1);
-    write_script(LE_INIT_STTD, 1, 1);
-    reset_log();
-    if (voice_pipeline_restart("local") != LE_IO) {
-        fprintf(stderr, "a failing pipeline command must report LE_IO\n");
+    if (voice_pipeline_restart("off") != LE_IO ||
+        log_position("libreecho-ha-esphomed.init start") >= 0) {
+        fprintf(stderr, "a failed HA stop must be reported and never restart the satellite\n");
         return 1;
     }
 
@@ -352,8 +324,8 @@ int main(void)
 
     rewrite_all(1, 0, 0);
     reset_log();
-    if (voice_pipeline_restart("local") != LE_OK) {
-        fprintf(stderr, "local voice pipeline restart must succeed\n");
+    if (voice_pipeline_restart("off") != LE_OK) {
+        fprintf(stderr, "off voice pipeline restart must succeed\n");
         return 1;
     }
     expect_invoked("libreecho-ha-mdnsd.init", "status");
@@ -373,19 +345,16 @@ int main(void)
             fprintf(stderr, "home-assistant mode must set the HA integration bit\n");
             return 1;
         }
-        if (voice_pipeline_update(&context, "{\"mode\":\"local\"}") != LE_OK ||
+        if (voice_pipeline_update(&context, "{\"mode\":\"off\"}") != LE_OK ||
             (context.integrations & 1u) != 0) {
-            fprintf(stderr, "a local pipeline must clear the HA integration bit\n");
+            fprintf(stderr, "turning voice off must clear the HA integration bit\n");
             return 1;
         }
-        context.integrations |= 1u;
-        if (voice_pipeline_update(&context,
-                "{\"mode\":\"custom\",\"stt_wyoming_uri\":\"tcp://127.0.0.1:10300\","
-                "\"stt_model\":\"whisper-small\","
-                "\"tts_wyoming_uri\":\"tcp://127.0.0.1:10200\","
-                "\"tts_voice\":\"en_GB-alan-medium\"}") != LE_OK ||
-            (context.integrations & 1u) != 0) {
-            fprintf(stderr, "a custom pipeline must clear the HA integration bit\n");
+        /* The modes of builds that carried an on-device assistant are gone. */
+        if (voice_pipeline_update(&context, "{\"mode\":\"local\"}") != LE_INVALID ||
+            voice_pipeline_update(&context, "{\"mode\":\"custom\"}") != LE_INVALID ||
+            strcmp(context.voice_pipeline_mode, "off")) {
+            fprintf(stderr, "the removed local and custom modes must be rejected\n");
             return 1;
         }
     }

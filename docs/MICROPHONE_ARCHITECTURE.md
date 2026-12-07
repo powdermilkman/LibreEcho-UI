@@ -46,12 +46,6 @@ line protocol:
 
 Only one capture stream is admitted at a time.
 
-The baby-monitor HTTP endpoint is a consumer of `micd`; it does not launch or
-own `tinycap`. When `libreecho-waked` is running, the endpoint subscribes to its
-shared, already-captured mono stream instead of opening a second ALSA capture.
-The raw `pcm_s24_3le` lane path remains available only when the wake service is
-absent.
-
 ## Geometry
 
 Measured on a Radar by scratching each port in turn (each port lit exactly one
@@ -86,7 +80,7 @@ unity, one per ALSA lane: the stock `libasp.so` applies `miccal.N` to lane N.
   -> fixed-beam beamformer (lanes 0, 1, 3, 4 by default)
   -> 80 Hz high-pass
   -> mono S16_LE at 16 kHz
-  -> consumers: wake word, baby monitor, voice assistant
+  -> consumers: wake word, voice assistant
 ```
 
 The beamformer (`src/adapter/mic_beamformer.c`) follows the shape of the stock
@@ -168,29 +162,44 @@ while the selected beam follows talkers. The two can therefore differ.
 - The UI/API authentication and privacy policy remain in front of browser
   streaming and the beam view.
 
-## Clap detection (experimental, off by default)
+## Knock detection (off by default)
 
-`libreecho-waked` can screen its cleaned mono frames for claps. The detector
-(`src/adapter/clap_detector.c`) is off at start-up and is switched on only by
-the adapter control socket:
+`libreecho-waked` can screen its cleaned mono frames for knocks: a knuckle on
+the table the device stands on, or a tap on its top. Both reach the microphones
+mostly through the body of the device, so a knock is a sudden, impulsive,
+short thump whose energy sits mostly under ~600 Hz. The detector
+(`src/adapter/knock_detector.c`) is off at start-up; buttond switches it on
+when the owner turns on knock commands (`knock_commands`, see the Buttons
+section of the API):
 
 ```text
-{"v":1,"id":1,"cmd":"set_clap","args":{"enabled":true}}
+{"v":1,"id":1,"cmd":"set_knock","args":{"enabled":true}}
 ```
 
-`status` reports `clap_enabled` and `clap_count`. While enabled, a clap is a
-10 ms frame whose energy jumps well above a slowly tracked noise floor, whose
-peak is impulsive, whose spectrum is broadband (spectral flatness over eight
-Goertzel bands) and whose energy falls back by about 6 dB within 40 ms. Frames
-that fail the energy test never reach the spectral check, so silence and steady
-sound cost almost nothing.
+The same command takes optional integer tuning fields, for setting the
+thresholds on a real device without a rebuild: `onset_ratio` (frame energy over
+the noise floor, default 12), `min_energy` (mean square, default 10000),
+`crest_tenths` (peak over RMS in tenths, default 20), `low_ratio_tenths` (power
+in the 100-500 Hz bands over the 1.5-6 kHz bands, in tenths, default 40),
+`decay_percent` (the energy must fall to this share of its peak, default 25),
+`watch_frames` (within this many 10 ms frames, default 6), and `gap_min_ms` /
+`gap_max_ms` (spacing between knocks, default 120 / 600). A request with any
+malformed or out-of-range value changes nothing. Tuning lasts until waked
+restarts. The reply echoes the values in effect.
 
-Results go to the wake subscriber stream as `clap_detected` with
-`{"detection_sample":N,"claps":1}` for a single clap or `"claps":2` for two
-claps 150-800 ms apart. A single is reported once the double window has passed
-without a second clap. Existing subscribers select on `wake_detected`, so a
-clap does not start a voice turn. The setting is not persisted, not exposed in
-the HTTP API and not forwarded to Home Assistant yet.
+`status` reports `knock_enabled`, `knock_count` and `knock_held_frames`. Knocks are counted in a
+sequence; once no knock follows within `gap_max_ms`, a sequence of two or more
+is reported on the wake subscriber stream as `knock_detected` with
+`{"detection_sample":N,"knocks":2}` (or `3` for three or more). A single knock
+is never reported: a dropped object, a door or a footstep is one thump. A clap
+is broadband, so it fails the low-band test; speech and music are sustained, so
+they fail the decay test, and a sound that stays loud raises the noise floor to
+its own level. While the device itself plays (the echo canceller's reference
+stream is active), knocks are not screened at all and a half-counted sequence
+is dropped, because a bass note or a chime reaches the microphones through the
+same body a knuckle does; `status` counts those frames as `knock_held_frames`.
+A knock never starts a voice turn. The defaults are
+bench guesses from synthetic signals and need a real device.
 
 ## Smoke alarm detection (experimental, off by default)
 
@@ -215,10 +224,36 @@ The detector costs three 160-sample Goertzel passes per frame that passes the
 energy gate.
 
 Results go to the wake subscriber stream as `smoke_alarm_detected` with
-`{"detection_sample":N,"pulses":3}`. Like claps, it never starts a voice turn.
+`{"detection_sample":N,"pulses":3}`. Like a knock, it never starts a voice turn.
+`libreecho-buttond` switches it on while the Sound events setting is on and
+relays each detection to Home Assistant through the Sound event entity as
+`smoke_alarm`.
 The timing windows, the tonal threshold and the energy gate are tuned
 constants, not a measured standard: they must be checked against the alarm
 standard and a real alarm before any conformance claim. Only the T3 pattern is
 covered; the CO (T4) pattern has short pulses that do not fit these windows.
 The setting is not persisted, not exposed in the HTTP API and not forwarded to
 Home Assistant yet.
+
+### Stop word
+
+With the microWakeWord engine, an optional `stop` model folder beside `vad`
+gives a bare "stop". It runs only while an owner holds it:
+
+```text
+{"v":1,"id":1,"cmd":"set_stop","args":{"owner":"esphome","active":true}}
+```
+
+The owners are `esphome` (a reply or announcement is playing) and `timer` (a
+timer or alarm is ringing); either one arms the model, and both must release it
+to disarm. A hold lapses after 60 s unless renewed, so an owner that dies cannot
+leave the model running; `esphomed` and `timerd` renew every 20 s. Arming
+starts a fresh score window. The model uses its manifest cutoff (the owner's
+wake sensitivity does not move it), the same vad veto and one-second refractory
+as a wake word, and never produces a wake, a near miss or a training clip.
+
+A detection goes to the wake subscriber stream as `stop_detected` with
+`{"detection_sample":N,"score":S,"cutoff":C}`, without nearest-device
+arbitration (only the device that is sounding holds it). `esphomed` ends the
+reply quietly and sends `dismiss_all` to `timerd`. `status` reports
+`stop_word` (`available` or `missing`), `stop_armed` and `stop_count`.

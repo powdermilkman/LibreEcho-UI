@@ -9,7 +9,10 @@
 #define LE_SOUND_DIR "/tmp/libreecho-audiod-review-sounds"
 #define LE_VOLUME_LEVELING_PATH "/tmp/libreecho-audiod-review-volume-leveling"
 #define LE_REPLY_VOLUME_PATH "/tmp/libreecho-audiod-review-reply-volume"
+#define LE_VOLUME_SAVE_PATH "/tmp/libreecho-audiod-review-volume"
 #define LE_REPLY_VOLUME_RUNTIME_PATH LE_MASTER_VOLUME_DIR "/reply.volume"
+#define LE_DUCK_PERCENT_PATH "/tmp/libreecho-audiod-review-duck-percent"
+#define LE_DUCK_PERCENT_RUNTIME_PATH LE_MASTER_VOLUME_DIR "/duck.volume"
 #define LE_TONE_PATH "/tmp/libreecho-audiod-review-tone"
 #define LE_BOOST_PATH "/tmp/libreecho-audiod-review-speaker-boost"
 #define LE_TONE_RUNTIME_PATH LE_MASTER_VOLUME_DIR "/tone.conf"
@@ -140,6 +143,102 @@ static void test_startup_runtime_and_reference(void)
     assert_published(40, "already-unity PCM publishes logical gain");
 }
 
+static int saved_volume_file(void)
+{
+    char text[8] = "";
+    FILE *f = fopen(LE_VOLUME_SAVE_PATH, "r");
+    int value = -1;
+    if (!f) return -1;
+    if (fgets(text, sizeof(text), f) && parse_level_text(text, &value) < 0) value = -2;
+    fclose(f);
+    return value;
+}
+
+/* Volume across reboots: settle delay, one write per ramp, no 0, not while an
+ * AirPlay sender owns the level, flush on exit, and boot precedence. */
+static void test_volume_survives_reboot(void)
+{
+    struct audio_hw audio;
+    long long now;
+    FILE *f;
+    memset(&audio, 0, sizeof(audio)); fixture_codec(&audio);
+    audio.have_card_info = 1;
+    unlink(LE_VOLUME_SAVE_PATH); unlink(LE_AIRPLAY_ACTIVE_PATH);
+    unsetenv("LE_AUDIO_VOLUME");
+    require_condition(audio_set_volume(&audio, 30) == 0 && audio.volume_save_at_ms > 0,
+                      "a new level schedules a save");
+    now = monotonic_millis();
+    volume_save_poll(&audio, now, 0);
+    require_condition(saved_volume_file() == -1, "level saved before it settled");
+    require_condition(audio_set_volume(&audio, 35) == 0 && audio_set_volume(&audio, 40) == 0,
+                      "ramp fixture");
+    require_condition(audio.volume_save_at_ms >= now + LE_VOLUME_SAVE_DELAY_MS,
+                      "each change restarts the settle delay");
+    volume_save_poll(&audio, audio.volume_save_at_ms - 1, 0);
+    require_condition(saved_volume_file() == -1, "ramp saved early");
+    volume_save_poll(&audio, audio.volume_save_at_ms, 0);
+    require_condition(saved_volume_file() == 40 && audio.volume_saved == 40 &&
+                      audio.volume_save_at_ms == 0, "settled level was not saved once");
+    /* Back at the saved level, or at 0: nothing to write. */
+    require_condition(audio_set_volume(&audio, 45) == 0 && audio_set_volume(&audio, 40) == 0 &&
+                      audio.volume_save_at_ms == 0, "returning to the saved level still schedules");
+    require_condition(audio_set_volume(&audio, 0) == 0 && audio.volume_save_at_ms == 0,
+                      "volume 0 schedules a save");
+    volume_save_poll(&audio, monotonic_millis() + 60000, 1);
+    require_condition(saved_volume_file() == 40, "volume 0 was saved");
+    /* An AirPlay sender's level is not saved; the owner's is, afterwards. */
+    require_condition(audio_set_volume(&audio, 80) == 0, "sender level fixture");
+    f = fopen(LE_AIRPLAY_ACTIVE_PATH, "w"); require_condition(f != NULL, "active fixture"); fclose(f);
+    now = audio.volume_save_at_ms;
+    volume_save_poll(&audio, now, 0);
+    require_condition(saved_volume_file() == 40 && audio.volume_save_at_ms == now + LE_VOLUME_SAVE_DELAY_MS,
+                      "level saved during an AirPlay session");
+    volume_save_poll(&audio, now, 1);
+    require_condition(saved_volume_file() == 40, "exit saved an AirPlay sender level");
+    unlink(LE_AIRPLAY_ACTIVE_PATH);
+    require_condition(audio_set_volume(&audio, 55) == 0, "owner level fixture");
+    /* Exit writes a pending level without waiting. */
+    volume_save_poll(&audio, 0, 1);
+    require_condition(saved_volume_file() == 55, "pending level lost at exit");
+    /* Boot: runtime file gone, saved level outranks the web config's. */
+    require_condition(setenv("LE_AUDIO_VOLUME", "70", 1) == 0, "config fixture");
+    unlink(LE_MASTER_VOLUME_PATH);
+    memset(&audio, 0, sizeof(audio)); fixture_codec(&audio);
+    audio.have_card_info = 1; audio.volume = 50;
+    apply_persisted_levels(&audio);
+    require_condition(audio.volume == 55 && audio.volume_saved == 55,
+                      "saved level not restored at boot");
+    /* Restart: the runtime file still outranks both. */
+    require_condition(audio_set_volume(&audio, 20) == 0, "runtime fixture");
+    audio.volume = 50; audio.volume_saved = 0;
+    apply_persisted_levels(&audio);
+    require_condition(audio.volume == 20 && audio.volume_saved == 55,
+                      "runtime level lost to the saved one on restart");
+    /* Malformed, zero or symlinked saves are ignored. */
+    unlink(LE_MASTER_VOLUME_PATH);
+    {
+        static const char *const bad[] = { "0\n", "101\n", "abc\n", "", "5 5\n" };
+        size_t k;
+        for (k = 0; k < sizeof(bad) / sizeof(bad[0]); ++k) {
+            f = fopen(LE_VOLUME_SAVE_PATH, "w"); require_condition(f != NULL, "bad fixture");
+            fputs(bad[k], f); fclose(f);
+            memset(&audio, 0, sizeof(audio)); fixture_codec(&audio);
+            audio.have_card_info = 1; audio.volume = 50;
+            apply_persisted_levels(&audio);
+            require_condition(audio.volume == 70 && audio.volume_saved == 0,
+                              "malformed saved volume was used");
+        }
+    }
+    unlink(LE_VOLUME_SAVE_PATH);
+    require_condition(symlink(LE_MASTER_VOLUME_DIR "/elsewhere", LE_VOLUME_SAVE_PATH) == 0, "symlink fixture");
+    f = fopen(LE_MASTER_VOLUME_DIR "/elsewhere", "w"); require_condition(f != NULL, "target fixture");
+    fputs("33\n", f); fclose(f);
+    audio.volume = 50; apply_persisted_levels(&audio);
+    require_condition(audio.volume == 70, "symlinked saved volume was followed");
+    unlink(LE_VOLUME_SAVE_PATH); unlink(LE_MASTER_VOLUME_DIR "/elsewhere");
+    unlink(LE_MASTER_VOLUME_PATH); unsetenv("LE_AUDIO_VOLUME");
+}
+
 static void test_restart_precedence(void)
 {
     struct audio_hw audio;
@@ -208,18 +307,6 @@ static void test_startup_retry_cadence(void)
     retry_startup_volume(&audio, 1250);
     require_condition(!audio.volume_publish_pending, "retry recovers after runtime returns");
     assert_published(39, "retry publishes startup selection");
-}
-
-static void wait_for_exit(pid_t pid)
-{
-    int i;
-
-    for (i = 0; i < 100; i++) {
-        if (kill(pid, 0) < 0 && errno == ESRCH)
-            return;
-        usleep(1000);
-    }
-    require_condition(0, "child did not exit");
 }
 
 struct marker_fixture { char label[96], identity[96]; };
@@ -859,6 +946,75 @@ static void test_reply_volume(void)
     unlink(LE_REPLY_VOLUME_PATH); unlink(LE_REPLY_VOLUME_RUNTIME_PATH);
 }
 
+/* Residual media duck level: persisted owner percent drives duck.volume. */
+static void test_duck_percent(void)
+{
+    struct audio_hw audio;
+    struct stat st;
+    char response[1024], text[16];
+    int level = -1;
+
+    unlink(LE_DUCK_PERCENT_PATH); unlink(LE_DUCK_PERCENT_RUNTIME_PATH);
+    require_condition(duck_percent_load(&level) < 0, "missing choice means the engine default");
+    require_condition(duck_percent_publish(0, 0) == 0 && access(LE_DUCK_PERCENT_RUNTIME_PATH, F_OK) != 0,
+                      "default publishes no duck.volume");
+    memset(&audio, 0, sizeof(audio)); audio.volume = 40; audio.notification_volume = 40;
+    mock_audiod_ipc(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"status\"}", response, sizeof(response));
+    require_condition(strstr(response, "\"duck_percent\":25,\"duck_percent_custom\":false") != NULL,
+                      "status reports the engine default while following");
+
+    mock_audiod_ipc(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"set_duck_percent\",\"args\":{\"percent\":7}}",
+                    response, sizeof(response));
+    require_condition(strstr(response, "\"ok\":true") != NULL && audio.duck_percent_custom == 1 &&
+                      audio.duck_percent == 7, "duck percent set");
+    require_condition(read_small(LE_DUCK_PERCENT_RUNTIME_PATH, text, sizeof(text)) == 2 && !strcmp(text, "7\n"),
+                      "duck.volume published for the engine");
+    require_condition(stat(LE_DUCK_PERCENT_PATH, &st) == 0 && (st.st_mode & 0777) == 0600,
+                      "duck percent persisted 0600");
+    require_condition(duck_percent_load(&level) == 0 && level == 7,
+                      "persisted duck percent survives a restart");
+    mock_audiod_ipc(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"status\"}", response, sizeof(response));
+    require_condition(strstr(response, "\"duck_percent\":7,\"duck_percent_custom\":true") != NULL,
+                      "status reports the owner duck level");
+
+    /* A cleared /run or a stray edit is corrected at the poll cadence. */
+    unlink(LE_DUCK_PERCENT_RUNTIME_PATH);
+    audio.last_duck_check_ms = 0;
+    duck_percent_reconcile(&audio, 1000);
+    require_condition(read_small(LE_DUCK_PERCENT_RUNTIME_PATH, text, sizeof(text)) == 2 && !strcmp(text, "7\n"),
+                      "missing duck.volume re-published");
+    { int fd = open(LE_DUCK_PERCENT_RUNTIME_PATH, O_WRONLY | O_TRUNC); require_condition(fd >= 0 && write(fd, "9\n", 2) == 2, "stale write"); close(fd); }
+    duck_percent_reconcile(&audio, 1000 + VOLUME_GUARD_POLL_MS);
+    require_condition(read_small(LE_DUCK_PERCENT_RUNTIME_PATH, text, sizeof(text)) == 2 && !strcmp(text, "7\n"),
+                      "stale duck.volume corrected");
+
+    {
+        static const char *const bad[] = {
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_duck_percent\",\"args\":{\"percent\":101}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_duck_percent\",\"args\":{\"percent\":-1}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_duck_percent\",\"args\":{}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"set_duck_percent\",\"args\":{\"custom\":true}}"
+        };
+        size_t k;
+        for (k = 0; k < sizeof(bad) / sizeof(bad[0]); ++k) {
+            mock_audiod_ipc(&audio, bad[k], response, sizeof(response));
+            require_condition(strstr(response, "\"ok\":false") != NULL && audio.duck_percent == 7 &&
+                              audio.duck_percent_custom == 1, "invalid duck level rejected without change");
+        }
+    }
+
+    mock_audiod_ipc(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"set_duck_percent\",\"args\":{\"custom\":false}}",
+                    response, sizeof(response));
+    require_condition(strstr(response, "\"ok\":true") != NULL && audio.duck_percent_custom == 0,
+                      "duck returns to the engine default");
+    require_condition(access(LE_DUCK_PERCENT_RUNTIME_PATH, F_OK) != 0 && access(LE_DUCK_PERCENT_PATH, F_OK) != 0,
+                      "default removes duck.volume and the persisted choice");
+    { int fd = open(LE_DUCK_PERCENT_RUNTIME_PATH, O_WRONLY | O_CREAT, 0640); require_condition(fd >= 0 && write(fd, "50\n", 3) == 3, "stray write"); close(fd); }
+    duck_percent_reconcile(&audio, 1000 + 2 * VOLUME_GUARD_POLL_MS);
+    require_condition(access(LE_DUCK_PERCENT_RUNTIME_PATH, F_OK) != 0, "a stray duck.volume is removed while following");
+    unlink(LE_DUCK_PERCENT_PATH); unlink(LE_DUCK_PERCENT_RUNTIME_PATH);
+}
+
 
 /* Exact file content, or a failure naming what differed. */
 static void require_file(const char *path, const char *expected, int mode, const char *message)
@@ -1180,6 +1336,87 @@ static void test_room_eq(void)
         require_condition(fabs(first) < 1.0 && fabs(room_sweep_sample(n - 1)) < 50.0, "sweep fades in and out");
         require_condition(peak <= limit + 0.5 && peak > limit * 0.99, "sweep peaks at the published level");
     }
+
+    /* Identifying chord: combs never collide, the request is validated, and
+     * the written chord holds exactly this slot's tones under the level. */
+    {
+        int slots, slot, k, j, t;
+        for (slots = 1; slots <= LE_ROOM_IDENT_SLOTS_MAX; ++slots) {
+            int hz[LE_ROOM_IDENT_SLOTS_MAX * LE_ROOM_IDENT_TONES], n = 0;
+            for (slot = 0; slot < slots; ++slot)
+                for (k = 0; k < LE_ROOM_IDENT_TONES; ++k)
+                    hz[n++] = le_room_ident_hz(slot, slots, k);
+            for (j = 0; j < n; ++j)
+                for (t = j + 1; t < n; ++t)
+                    require_condition(abs(hz[j] - hz[t]) >= 40, "identifying tones are at least 40 Hz apart");
+            require_condition(hz[0] == LE_ROOM_IDENT_LOW_HZ && le_room_ident_hz(slots - 1, slots, LE_ROOM_IDENT_TONES - 1) <
+                              LE_ROOM_IDENT_LOW_HZ + LE_ROOM_IDENT_SPAN_HZ, "identifying tones span the published band");
+        }
+        {
+            static const int want[2][8] = { { 1250, 1625, 2000, 2375, 2750, 3125, 3500, 3875 },
+                                            { 1214, 1589, 1964, 2339, 2714, 3089, 3464, 3839 } };
+            for (k = 0; k < LE_ROOM_IDENT_TONES; ++k)
+                require_condition(le_room_ident_hz(2, 3, k) == want[0][k] && le_room_ident_hz(4, 7, k) == want[1][k],
+                                  "identifying tones match web/js/room-eq-dsp.js");
+        }
+        require_condition(!le_room_ident_valid(0, 0) && !le_room_ident_valid(2, 2) && !le_room_ident_valid(-1, 3) &&
+                          !le_room_ident_valid(0, 9) && le_room_ident_valid(7, 8), "ident slot validation");
+    }
+    {
+        static const char *const bad_ident[] = {
+            "{\"v\":1,\"id\":1,\"cmd\":\"room_ident\",\"args\":{\"slot\":2,\"slots\":2}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"room_ident\",\"args\":{\"slot\":0,\"slots\":9}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"room_ident\",\"args\":{\"slot\":-1,\"slots\":2}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"room_ident\",\"args\":{\"slots\":2}}",
+            "{\"v\":1,\"id\":1,\"cmd\":\"room_ident\",\"args\":{}}"
+        };
+        size_t k;
+        memset(&audio, 0, sizeof(audio));
+        for (k = 0; k < sizeof(bad_ident) / sizeof(bad_ident[0]); ++k) {
+            mock_audiod_ipc(&audio, bad_ident[k], response, sizeof(response));
+            require_condition(strstr(response, "slot must be 0 to slots-1") != NULL && audio.sweep_pid == 0,
+                              "invalid ident request rejected");
+        }
+        mock_audiod_ipc(&audio, "{\"v\":1,\"id\":1,\"cmd\":\"room_ident\",\"args\":{\"slot\":1,\"slots\":3}}",
+                        response, sizeof(response));
+        require_condition(strstr(response, "audio output unavailable") != NULL, "ident without output fails cleanly");
+    }
+    {
+        char path[] = "/tmp/le-room-ident-XXXXXX";
+        int fd = mkstemp(path), k, other;
+        const size_t frames = (size_t)LE_PCM_RATE * LE_ROOM_IDENT_MS / 1000U;
+        int16_t *pcm = calloc(frames * 2, sizeof(int16_t));
+        double limit = pow(10.0, LE_ROOM_IDENT_LEVEL_DBFS / 20.0) * 32767.0, peak = 0.0;
+        size_t i;
+
+        require_condition(fd >= 0 && pcm != NULL, "ident scratch file");
+        require_condition(write_room_ident_fd(fd, 1, 3) == 0, "ident chord written");
+        require_condition(lseek(fd, 0, SEEK_SET) == 0 &&
+                          read(fd, pcm, frames * 4) == (ssize_t)(frames * 4), "ident chord is LE_ROOM_IDENT_MS long");
+        for (i = 0; i < frames; ++i) {
+            double v = fabs((double)pcm[i * 2]);
+            require_condition(pcm[i * 2] == pcm[i * 2 + 1], "ident chord is the same on both channels");
+            if (v > peak) peak = v;
+        }
+        require_condition(peak <= limit + 1.0 && abs(pcm[0]) <= 1, "ident chord stays under its level and fades in");
+        /* Goertzel at each comb's tones: slot 1's are strong, slots 0 and 2 silent. */
+        for (other = 0; other < 3; ++other) {
+            for (k = 0; k < LE_ROOM_IDENT_TONES; ++k) {
+                double w = 2.0 * 3.14159265358979323846 * le_room_ident_hz(other, 3, k) / LE_PCM_RATE;
+                double s0 = 0.0, s1 = 0.0, s2, mag;
+                for (i = 0; i < frames; ++i) {
+                    s2 = s1; s1 = s0;
+                    s0 = pcm[i * 2] + 2.0 * cos(w) * s1 - s2;
+                }
+                mag = sqrt(s0 * s0 + s1 * s1 - 2.0 * cos(w) * s0 * s1) / ((double)frames / 2.0);
+                if (other == 1)
+                    require_condition(mag > limit / LE_ROOM_IDENT_TONES * 0.8, "slot tone present");
+                else
+                    require_condition(mag < limit / LE_ROOM_IDENT_TONES * 0.01, "other slots' tones absent");
+            }
+        }
+        free(pcm); close(fd); unlink(path);
+    }
     unlink(LE_ROOM_PATH); unlink(LE_ROOM_RUNTIME_PATH);
 }
 
@@ -1251,7 +1488,6 @@ int main(void)
     int fd;
     int i;
     pid_t pid;
-    int status;
     FILE *sample;
 
     (void)unlink(LE_AIRPLAY_ACTIVE_PATH);
@@ -1305,48 +1541,28 @@ int main(void)
                       "could not remove AirPlay marker fixture");
 
     memset(&audio, 0, sizeof(audio));
-    audio.noise_pid = 0;
     pid = fork();
     require_condition(pid >= 0, "fork for reaper fixture failed");
     if (pid == 0)
         _exit(0);
-    audio.noise_pid = pid;
-    audio.noise_seconds = 60;
-    audio.noise_level = 40;
-    for (i = 0; i < 100 && audio.noise_pid != 0; i++) {
+    audio.sample_pid = pid;
+    for (i = 0; i < 100 && audio.sample_pid != 0; i++) {
         reap_children(&audio);
         usleep(1000);
     }
-    require_condition(audio.noise_pid == 0,
-                      "generic reaper left tracked noise PID set");
-    require_condition(audio.noise_seconds == 0 && audio.noise_level == 0,
-                      "generic reaper left stale noise state");
-
-    memset(&audio, 0, sizeof(audio));
-    audio.ctl_fd = -1;
-    pid = fork();
-    require_condition(pid >= 0, "fork for shutdown fixture failed");
-    if (pid == 0)
-        pause();
-    audio.noise_pid = pid;
-    audio.noise_seconds = 60;
-    audio.noise_level = 40;
-    audio.noise_started = 1;
-    audio_destroy(&audio);
-    require_condition(audio.noise_pid == 0,
-                      "audio_destroy left noise PID set");
-    require_condition(waitpid(pid, &status, WNOHANG) < 0 && errno == ECHILD,
-                      "audio_destroy did not reap noise child");
-    wait_for_exit(pid);
+    require_condition(audio.sample_pid == 0,
+                      "generic reaper left tracked sample PID set");
 
     test_physical_reference_range();
     test_startup_runtime_and_reference();
     test_startup_retry_cadence();
     test_restart_precedence();
+    test_volume_survives_reboot();
     test_logical_restart_input();
     test_logical_master_status();
     test_volume_leveling();
     test_reply_volume();
+    test_duck_percent();
     test_owner_eq();
     test_room_eq();
     test_airplay_restore();

@@ -39,6 +39,8 @@
   if(prefs.color_mode==='light'||prefs.color_mode==='dark'){applyMode(prefs.color_mode);store('libreecho-theme',prefs.color_mode)}
  };
  applyTheme(hint('libreecho-ui-theme')||'classic');
+ /* No saved choice yet: follow the system's light or dark setting rather than always starting dark. */
+ if(!hint('libreecho-theme')&&window.matchMedia&&window.matchMedia('(prefers-color-scheme: light)').matches)applyMode('light');
  if(document.addEventListener)document.addEventListener('DOMContentLoaded',setThemeColor);
  if(window.fetch)fetch('/api/v1/config',{credentials:'same-origin'}).then(function(r){return r.json()}).then(function(body){
   if(body&&body.ok&&body.data)window.leApplyAppearance(body.data);

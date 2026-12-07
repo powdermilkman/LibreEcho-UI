@@ -36,6 +36,8 @@
 .room-filters th{color:var(--auth-muted);font-weight:600}
 .room-check{display:flex;align-items:center;gap:10px;margin:14px 0 4px;font-weight:600}
 .room-check input{width:20px;height:20px;accent-color:var(--auth-green)}
+.room-pick{display:flex;align-items:center;gap:10px;margin:16px 0 4px;font-weight:650}
+.room-pick select{flex:1 1 auto;min-width:0;padding:11px 12px;border:1px solid var(--auth-line);border-radius:12px;background:var(--auth-panel-2);color:var(--auth-text);font:inherit}
 .room-current{margin-top:22px;padding-top:18px;border-top:1px solid var(--auth-line)}
 .room-about p{color:var(--auth-muted)}
 @media(prefers-color-scheme:light){

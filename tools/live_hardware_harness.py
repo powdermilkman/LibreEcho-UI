@@ -54,7 +54,9 @@ DESTRUCTIVE_PATHS = {
     "/api/v1/system/shutdown",
     "/api/v1/system/factory-reset",
 }
-CAPTURE_PATHS = {"/api/v1/baby-monitor/stream"}
+# No route streams the microphone to an HTTP client any more; the capture gate
+# stays so a future one cannot be read without --capture.
+CAPTURE_PATHS: set[str] = set()
 CAPTURE_QUERY = "?source=0%3A24&channel=0"
 STATIC_PATHS = ["/", "/swagger.html", "/assets/favicon.svg", "/assets/mark.svg"]
 
@@ -351,7 +353,7 @@ uname -a
 awk '$1 ~ /^(MemTotal|MemAvailable|SwapTotal|SwapFree):/ {print}' /proc/meminfo
 ip addr show 2>&1
 ip route 2>&1
-for p in /dev/wmt /dev/wmtWifi /dev/stpbt /dev/snd /sys/class/net/wlan0 /sys/class/bluetooth/hci0 /run/libreecho/audio.sock /run/libreecho/mic.sock /run/libreecho/bluetooth.sock /run/libreecho/agent.sock /run/libreecho/tts.sock /run/libreecho/stt.sock; do
+for p in /dev/wmt /dev/wmtWifi /dev/stpbt /dev/snd /sys/class/net/wlan0 /sys/class/bluetooth/hci0 /run/libreecho/audio.sock /run/libreecho/mic.sock /run/libreecho/bluetooth.sock /run/libreecho/tts.sock; do
   if [ -e "$p" ]; then printf 'present %s\n' "$p"; else printf 'absent %s\n' "$p"; fi
 done
 printf '%s\n' '=== processes ==='

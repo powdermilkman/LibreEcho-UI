@@ -5,6 +5,16 @@
  * so a page served elsewhere (Home Assistant) can reuse everything here by
  * setting window.RoomEqTransport before this script runs. The default talks to
  * the Echo's own HTTP API with the control centre's session.
+ *
+ * A transport that knows several Echos adds three optional methods, and the
+ * page then asks "Which Echo?" before measuring:
+ *   listEchos()     -> [{ id, name }]
+ *   identify(list)  makes every Echo in list (at most 8) play its identifying
+ *                   chord at once: list[i] gets slot i of list.length
+ *                   (POST /api/v1/audio/room/ident or the ESPHome room_ident
+ *                   action); resolves once all have been asked
+ *   select(id)      points getState/startSweep/stopSweep/apply at that Echo
+ * and optionally current() -> id of an Echo already chosen.
  */
 (function () {
   'use strict';
@@ -73,6 +83,81 @@
     describeCurrent();
   }
 
+  /* ---- Which Echo? ---- */
+  const multi = () => page.echos && page.echos.length > 1;
+  const echoName = id => { const e = (page.echos || []).find(x => x.id === id); return e ? e.name : 'this Echo'; };
+  function whichNote(text) { $('#room-which-note').textContent = text || ''; }
+  function setReady(ready) {
+    $('#room-measure').disabled = !ready;
+    if (!ready) setStatus('Pick the Echo to tune first', '');
+  }
+
+  async function selectEcho(id) {
+    $('#room-echo').value = id;
+    await transport.select(id);
+    page.selected = id;
+    page.rounds = []; page.result = null;
+    $('#room-result').hidden = true; progress('');
+    await refresh();
+    setStatus((page.state.sweep && page.state.sweep.playing ? 'A sweep is already playing on ' : 'Ready to tune ') + echoName(id), 'ok');
+    setReady(true);
+  }
+
+  async function find() {
+    const ident = (page.state && page.state.ident) || D.IDENT, all = page.echos, scores = [];
+    let mic;
+    $('#room-find').disabled = true; $('#room-measure').disabled = true;
+    try {
+      whichNote('Starting the microphone…');
+      mic = await openMic();
+      page.recording = mic;
+      /* Up to eight Echos chime together; more take turns in groups. */
+      for (let at = 0; at < all.length; at += ident.slots_max) {
+        const group = all.slice(at, at + ident.slots_max);
+        whichNote('Listening for ' + (all.length > ident.slots_max ? 'Echos ' + (at + 1) + '-' + (at + group.length) : 'the Echos') + '…');
+        const from = mic.mark();
+        await transport.identify(group);
+        await sleep(ident.tone_ms + 1200);
+        const heard = D.identScores(mic.since(from), mic.rate, group.length, ident);
+        heard.forEach(h => scores.push({ id: group[h.slot].id, db: h.db }));
+      }
+      mic.stop(); page.recording = null;
+      scores.sort((a, b) => b.db - a.db);
+      const best = scores[0], next = scores[1];
+      if (!best || best.db < 15) { whichNote('No Echo was heard clearly. Turn them up a little or move closer, then try again, or choose one below.'); return; }
+      await selectEcho(best.id);
+      whichNote(next && best.db - next.db < 6
+        ? echoName(best.id) + ' was loudest, but ' + echoName(next.id) + ' was close behind. Check it is the one you mean.'
+        : 'Found ' + echoName(best.id) + '.');
+    } catch (e) {
+      if (page.recording) { page.recording.stop(); page.recording = null; }
+      whichNote(e.name === 'NotAllowedError' ? 'Allow this page to use the microphone, then try again.' : e.message);
+    } finally {
+      $('#room-find').disabled = false;
+      $('#room-measure').disabled = !page.selected;
+    }
+  }
+
+  async function setupWhich() {
+    page.echos = transport.listEchos ? await transport.listEchos() : null;
+    if (!multi()) {
+      if (page.echos && page.echos.length === 1 && transport.select) { await transport.select(page.echos[0].id); page.selected = page.echos[0].id; }
+      return true;
+    }
+    const sel = $('#room-echo');
+    sel.textContent = '';
+    const none = document.createElement('option');
+    none.value = ''; none.textContent = 'Choose an Echo';
+    sel.appendChild(none);
+    for (const e of page.echos) { const o = document.createElement('option'); o.value = e.id; o.textContent = e.name; sel.appendChild(o); }
+    sel.onchange = () => sel.value && selectEcho(sel.value).catch(e => whichNote(e.message));
+    $('#room-find').onclick = find;
+    $('#room-which').hidden = false;
+    const current = transport.current ? transport.current() : '';
+    if (current && page.echos.some(e => e.id === current)) { await selectEcho(current); return false; }
+    return false;
+  }
+
   /* Record from the microphone with the browser's voice processing off. */
   async function openMic() {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
@@ -94,8 +179,21 @@
     const sink = ctx.createGain();
     sink.gain.value = 0;
     src.connect(node); node.connect(sink); sink.connect(ctx.destination);
+    const total = () => chunks.reduce((s, c) => s + c.length, 0);
     return {
       rate: ctx.sampleRate,
+      /* Sample count so far, and everything recorded since such a mark. */
+      mark: total,
+      since(from) {
+        const out = new Float32Array(Math.max(0, total() - from));
+        let at = 0, o = 0;
+        for (const c of chunks) {
+          const a = Math.max(0, from - at), b = c.length;
+          if (a < b) { out.set(c.subarray(a, b), o); o += b - a; }
+          at += c.length;
+        }
+        return out;
+      },
       processed: settings.echoCancellation === true || settings.noiseSuppression === true || settings.autoGainControl === true,
       peak: () => peak,
       clipped: () => clipped,
@@ -227,9 +325,11 @@
       $('#room-insecure').hidden = false;
       return;
     }
+    let ready;
     try {
       if (transport.init) await transport.init();
-      await refresh();
+      ready = await setupWhich();
+      if (ready) await refresh();
     } catch (e) {
       if (e.signin) { $('#room-signin').hidden = false; return; }
       $('#room-main').hidden = false;
@@ -238,7 +338,8 @@
       return;
     }
     $('#room-main').hidden = false;
-    setStatus(page.state.sweep.playing ? 'A sweep is already playing' : 'Ready', 'ok');
+    if (ready) setStatus(page.state.sweep.playing ? 'A sweep is already playing' : 'Ready', 'ok');
+    else if (!page.selected) setReady(false);
     $('#room-measure').onclick = measure;
     $('#room-again').onclick = measure;
     $('#room-cancel').onclick = () => { page.cancelled = true; transport.stopSweep().catch(() => {}); };

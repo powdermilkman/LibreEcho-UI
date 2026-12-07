@@ -29,7 +29,7 @@ CFLAGS ?= -O2
 BUILD = build
 TARGET = $(BUILD)/libreecho-web
 LOGD_TARGET = $(BUILD)/libreecho-logd
-ADAPTER_TARGETS = $(BUILD)/libreecho-networkd $(BUILD)/libreecho-timed $(BUILD)/libreecho-audiod $(BUILD)/libreecho-micd $(BUILD)/libreecho-ledd $(BUILD)/libreecho-buttond $(BUILD)/libreecho-watchdogd $(BUILD)/libreecho-timerd $(BUILD)/libreecho-capture-mux $(BUILD)/libreecho-radiod $(BUILD)/libreecho-btd $(BUILD)/libreecho-airplayd $(BUILD)/libreecho-ttsd $(BUILD)/libreecho-sttd $(BUILD)/libreecho-agentd $(BUILD)/libreecho-esphomed $(BUILD)/libreecho-lived $(BUILD)/libreecho-sttd-wyoming $(BUILD)/libreecho-ttsd-wyoming $(BUILD)/libreecho-mdnsd
+ADAPTER_TARGETS = $(BUILD)/libreecho-networkd $(BUILD)/libreecho-timed $(BUILD)/libreecho-audiod $(BUILD)/libreecho-micd $(BUILD)/libreecho-ledd $(BUILD)/libreecho-buttond $(BUILD)/libreecho-watchdogd $(BUILD)/libreecho-timerd $(BUILD)/libreecho-capture-mux $(BUILD)/libreecho-radiod $(BUILD)/libreecho-btd $(BUILD)/libreecho-airplayd $(BUILD)/libreecho-ttsd $(BUILD)/libreecho-esphomed $(BUILD)/libreecho-mdnsd
 NETWORKD_SOURCES = src/adapter/networkd.c src/adapter/network_health.c \
 	src/adapter/gateway_probe.c src/adapter/network_recovery.c \
 	src/adapter/adapter_server.c src/log.c
@@ -58,18 +58,6 @@ AIRPLAYD_SOURCES = src/adapter/airplayd.c src/adapter/mdns_client.c src/adapter/
 TIMERD_SOURCES = src/adapter/timerd.c src/adapter/timer_schedule.c src/adapter/adapter_client.c src/adapter/adapter_server.c src/json.c src/log.c
 TTSD_SOURCES = src/adapter/ttsd.c src/adapter/tts_engine_mock.c src/adapter/adapter_server.c src/log.c
 TTSD_SHERPA_CXX_SOURCES = src/adapter/tts_engine_sherpa.cpp
-STTD_SOURCES = src/adapter/sttd.c src/adapter/stt_engine_mock.c src/adapter/adapter_server.c src/log.c
-STTD_SHERPA_CXX_SOURCES = src/adapter/stt_engine_sherpa.cpp
-AGENTD_SOURCES = src/adapter/agentd.c src/adapter/stop_intent.c src/adapter/timer_intent.c src/adapter/timer_schedule.c src/adapter/llm_provider.c \
-	src/adapter/llm_codex.c src/adapter/llm_openai.c src/adapter/llm_http.c src/adapter/llm_store.c \
-	src/adapter/voice_reply.c src/adapter/voice_playback.c \
-	src/adapter/voice_pipeline.c src/adapter/voice_stream.c src/adapter/voice_ns.c \
-	src/adapter/voice_whisper.c \
-	src/adapter/voice_history.c \
-	src/adapter/voice_listening_led.c \
-	src/adapter/spoken_time.c \
-	src/adapter/adapter_client.c src/adapter/adapter_server.c \
-	src/config_store.c src/json.c src/log.c
 # ESPHome Noise is mandatory in every shipped build. Host developers may use
 # system mbedTLS 3.6 headers/libraries, or an already-staged static prefix:
 #   make ESPHOMED_TLS_PREFIX=/path/to/mbedtls all
@@ -81,26 +69,19 @@ ESPHOMED_TLS_LIBS ?= $(if $(strip $(ESPHOMED_TLS_PREFIX)),$(ESPHOMED_TLS_PREFIX)
 ifneq ($(strip $(ESPHOMED_TLS_PREFIX)),)
 override CPPFLAGS += -I$(ESPHOMED_TLS_PREFIX)/include
 endif
-ESPHOMED_SOURCES = src/adapter/esphomed.c src/adapter/esphome_proto.c src/adapter/esphome_ble_proxy.c \
+ESPHOMED_SOURCES = src/adapter/esphomed.c src/adapter/intercom.c src/adapter/esphome_proto.c src/adapter/esphome_ble_proxy.c \
 	src/adapter/esphome_frame.c src/adapter/esphome_noise.c src/adapter/esphome_playback.c \
 	src/adapter/radio_resample.c src/adapter/mdns_client.c src/adapter/mdns_lease.c \
-	src/adapter/voice_ns.c src/config_store.c src/json.c
+	src/adapter/voice_ns.c src/adapter/voice_whisper.c src/adapter/sound_activity.c src/config_store.c src/json.c src/wake_model.c src/wake_model_store.c src/service_env.c
 ESPHOMED_TEST_TLS_PREFIX ?= $(ESPHOMED_TLS_PREFIX)
 ESPHOMED_CRYPTO_PYTHON ?= python3
 ESPHOMED_AIO_PYTHON ?= python3
 # The real-HA gate is separate from native-client interoperability.
 ESPHOME_HA_PYTHON ?=
-LIVED_SOURCES = src/adapter/lived.c src/adapter/live_session.c \
-	src/adapter/live_ring.c src/adapter/live_transport_mock.c \
-	src/adapter/live_transport_realtime.c src/adapter/live_audio_out.c \
-	src/adapter/live_tools.c src/adapter/timer_intent.c src/adapter/radio_resample.c \
-	src/adapter/live_b64.c src/adapter/ws_client.c src/adapter/live_dns.c \
-	src/adapter/llm_store.c src/adapter/live_ha.c \
-	src/adapter/adapter_client.c src/adapter/adapter_server.c src/json.c src/log.c
 LOGD_SOURCES = src/logd.c src/log.c
 TLS_SOURCES = $(if $(and $(strip $(WEB_TLS_LIBS)),$(strip $(RADIOD_TLS_LIBS))),src/tls.c,src/tls_stub.c)
 TLS_AVAILABLE = $(if $(and $(strip $(WEB_TLS_LIBS)),$(strip $(RADIOD_TLS_LIBS))),1,0)
-SOURCES = src/main.c src/http_server.c src/inherited_fds.c $(TLS_SOURCES) src/api.c src/sound_store.c src/news.c src/provision.c src/update_identity.c src/diagnostic_export.c src/boot_control.c src/feature_provenance.c src/authority_provenance.c src/factory_reset.c src/auth.c src/backend.c src/backend_mock.c src/backend_linux.c src/config_store.c src/event_bus.c src/json.c src/log.c src/service_env.c src/adapter/adapter_client.c src/adapter/adapter_server.c src/adapter/wyoming_client.c src/adapter/voice_stream.c src/wake_model.c src/wake_model_store.c src/peers.c src/adapter/mdns_client.c src/adapter/mdns_lease.c src/peer_auth.c src/peer_link.c src/peer_group.c src/peer_settings.c src/peer_announce.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
+SOURCES = src/main.c src/http_server.c src/inherited_fds.c $(TLS_SOURCES) src/api.c src/sound_store.c src/provision.c src/update_identity.c src/diagnostic_export.c src/boot_control.c src/feature_provenance.c src/authority_provenance.c src/factory_reset.c src/auth.c src/backend.c src/backend_mock.c src/backend_linux.c src/config_store.c src/event_bus.c src/json.c src/log.c src/service_env.c src/adapter/adapter_client.c src/adapter/adapter_server.c src/wake_model.c src/wake_model_store.c src/adapter/mdns_client.c src/adapter/mdns_lease.c src/peer_auth.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c
 OBJECTS = $(SOURCES:src/%.c=$(BUILD)/%.o)
 NETWORKD_OBJECTS = $(NETWORKD_SOURCES:src/%.c=$(BUILD)/%.o)
 TIMED_OBJECTS = $(TIMED_SOURCES:src/%.c=$(BUILD)/%.o)
@@ -123,15 +104,12 @@ HELIX_AAC_OBJECTS = $(HELIX_AAC_SOURCES:third-party/helix-aac/%.c=$(BUILD)/helix
 BTD_OBJECTS = $(BTD_SOURCES:src/%.c=$(BUILD)/%.o)
 AIRPLAYD_OBJECTS = $(AIRPLAYD_SOURCES:src/%.c=$(BUILD)/%.o)
 TTSD_OBJECTS = $(TTSD_SOURCES:src/%.c=$(BUILD)/%.o)
-STTD_OBJECTS = $(STTD_SOURCES:src/%.c=$(BUILD)/%.o)
-AGENTD_OBJECTS = $(AGENTD_SOURCES:src/%.c=$(BUILD)/%.o)
 ESPHOMED_OBJECTS = $(ESPHOMED_SOURCES:src/%.c=$(BUILD)/%.o)
-LIVED_OBJECTS = $(LIVED_SOURCES:src/%.c=$(BUILD)/%.o)
 LOGD_OBJECTS = $(LOGD_SOURCES:src/%.c=$(BUILD)/%.o)
 comma := ,
 GC_LDFLAGS ?= $(if $(filter Darwin,$(shell uname -s)),-Wl$(comma)-dead_strip,-Wl$(comma)--gc-sections)
 
-.PHONY: all adapters clean release provenance test install test-wyoming-protocol test-esphome check-esphomed-crypto test-voice-listening-feedback
+.PHONY: all adapters clean release provenance test install test-esphome check-esphomed-crypto
 all: CPPFLAGS += -DLE_DEV_CONTROLS=1
 all: $(TARGET) $(LOGD_TARGET) adapters
 
@@ -148,6 +126,7 @@ $(BUILD)/libreecho-networkd: $(NETWORKD_OBJECTS)
 $(BUILD)/libreecho-timed: $(TIMED_OBJECTS)
 	$(CROSS_COMPILE)$(CC) $(CFLAGS) $(TIMED_OBJECTS) $(LDFLAGS) -o $@
 
+$(BUILD)/adapter/audiod.o: src/adapter/earcon.h
 $(BUILD)/libreecho-audiod: $(AUDIOD_OBJECTS)
 	$(CROSS_COMPILE)$(CC) $(CFLAGS) $(AUDIOD_OBJECTS) $(LDFLAGS) -lm -o $@
 
@@ -183,13 +162,6 @@ $(BUILD)/libreecho-airplayd: $(AIRPLAYD_OBJECTS)
 $(BUILD)/libreecho-ttsd: $(TTSD_OBJECTS)
 	$(CROSS_COMPILE)$(CC) $(CFLAGS) $(TTSD_OBJECTS) $(LDFLAGS) -lpthread -lm -o $@
 
-$(BUILD)/libreecho-sttd: $(STTD_OBJECTS)
-	$(CROSS_COMPILE)$(CC) $(CFLAGS) $(STTD_OBJECTS) $(LDFLAGS) -o $@
-
-$(BUILD)/libreecho-agentd: $(AGENTD_OBJECTS)
-	$(CROSS_COMPILE)$(CC) $(CFLAGS) $(AGENTD_OBJECTS) $(LDFLAGS) \
-		-lpthread -lm -o $@
-
 # The shared supervisor ships in the image like the other daemons, so it is
 # built with the same language level, warnings and feature macros rather than a
 # one-off command line.
@@ -209,15 +181,13 @@ test-mdns:
 	python3 tests/test_mdns_esphome.py
 	python3 tests/test_mdns_sendspin.py
 	python3 tests/test_mdns_libreecho.py
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_peers.c src/peers.c -o $(BUILD)/test-peers
-	./$(BUILD)/test-peers
 
 # Signed device-to-device messages (#450): HMAC, pairing code, key file,
-# forged/replayed packets refused, device-list proof.
+# forged/replayed packets refused.
 .PHONY: test-peer-auth
 test-peer-auth:
 	mkdir -p $(BUILD)
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_peer_auth.c src/peer_auth.c src/peer_link.c src/json.c -o $(BUILD)/test-peer-auth
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_peer_auth.c src/peer_auth.c -o $(BUILD)/test-peer-auth
 	./$(BUILD)/test-peer-auth
 
 # Only the nearest device answers (#408): claim format, ranking, timing,
@@ -228,26 +198,12 @@ test-wake-arbiter:
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_wake_arbiter.c src/adapter/wake_arbiter.c src/peer_auth.c src/json.c -lm -o $(BUILD)/test-wake-arbiter
 	./$(BUILD)/test-wake-arbiter
 
-# Device groups (#448): store, malformed files, the action names.
-.PHONY: test-peer-group
-test-peer-group:
+# Echo intercom transport: audio both ways, jitter buffer, tokens, endings, over loopback UDP.
+.PHONY: test-intercom
+test-intercom:
 	mkdir -p $(BUILD)
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_peer_group.c src/peer_group.c -o $(BUILD)/test-peer-group
-	./$(BUILD)/test-peer-group
-
-# Broadcast announcements (#412): the body rules for the spoken text.
-.PHONY: test-peer-announce
-test-peer-announce:
-	mkdir -p $(BUILD)
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_peer_announce.c src/peer_announce.c -o $(BUILD)/test-peer-announce
-	./$(BUILD)/test-peer-announce
-
-# Settings copy (#449): the copy list and its boundary (no identity, network or secrets).
-.PHONY: test-peer-settings
-test-peer-settings:
-	mkdir -p $(BUILD)
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_peer_settings.c src/peer_settings.c -o $(BUILD)/test-peer-settings
-	./$(BUILD)/test-peer-settings
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror -Isrc tests/test_intercom.c src/adapter/intercom.c -lm -o $(BUILD)/test-intercom
+	./$(BUILD)/test-intercom
 
 # Sendspin adapter contract: dependency-free, safe for the default suite. It pins
 # the offline/player-only CMake shape and that the heavy SDK lane stays opt-in.
@@ -271,6 +227,14 @@ test-sendspin-sdk:
 .PHONY: test-sendspin-interop
 test-sendspin-interop:
 	SENDSPIN_PLATFORM_DIR="$(SENDSPIN_PLATFORM_DIR)" SENDSPIN_ARCHIVE_DIR="$(SENDSPIN_ARCHIVE_DIR)" SENDSPIN_SERVER_PYTHON="$(SENDSPIN_SERVER_PYTHON)" python3 -B tests/test_sendspin_interop.py
+
+# One player (real engine + sendspind) against the pinned aiosendspin server:
+# the companion's transport control command reaches the server as controller
+# commands, and its status follows the group's playback state. Opt-in, with the
+# same requirements as test-sendspin-interop.
+.PHONY: test-sendspin-transport
+test-sendspin-transport:
+	SENDSPIN_PLATFORM_DIR="$(SENDSPIN_PLATFORM_DIR)" SENDSPIN_ARCHIVE_DIR="$(SENDSPIN_ARCHIVE_DIR)" SENDSPIN_SERVER_PYTHON="$(SENDSPIN_SERVER_PYTHON)" python3 -B tests/test_sendspin_transport_interop.py
 
 .PHONY: test-sendspin-host test-sendspin-host-sanitize
 test-sendspin-host:
@@ -324,6 +288,8 @@ test-sendspin-sink:
 	$(BUILD)/test-sendspin-control
 	$(CROSS_COMPILE)$(CXX) $(SENDPIN_CXXFLAGS) -Isrc/adapter/sendspin tests/test_sendspin_lead_policy.cpp $(SENDPIN_LDLIBS) -o $(BUILD)/test-sendspin-lead-policy
 	$(BUILD)/test-sendspin-lead-policy
+	$(CROSS_COMPILE)$(CXX) $(SENDPIN_CXXFLAGS) -Isrc/adapter/sendspin tests/test_sendspin_transport.cpp $(SENDPIN_LDLIBS) -o $(BUILD)/test-sendspin-transport
+	$(BUILD)/test-sendspin-transport
 	$(BUILD)/test-sendspin-late-credit
 	$(BUILD)/test-sendspin-sink
 	$(BUILD)/test-sendspin-lifecycle
@@ -421,78 +387,7 @@ $(BUILD)/test-esphome-remote-timer: tests/test_esphome_remote_timer.c src/adapte
 		-ffunction-sections -fdata-sections $(GC_LDFLAGS) -Isrc -Isrc/adapter $< \
 		src/adapter/timer_schedule.c src/adapter/adapter_server.c src/json.c src/log.c -o $@
 
-$(BUILD)/libreecho-lived: $(LIVED_OBJECTS) $(TLS_SOURCES:src/%.c=$(BUILD)/%.o)
-	$(CROSS_COMPILE)$(CC) $(CFLAGS) $(LIVED_OBJECTS) \
-		$(TLS_SOURCES:src/%.c=$(BUILD)/%.o) $(LDFLAGS) $(WEB_TLS_LIBS) -o $@
 
-LIVE_TEST_CFLAGS = $(CPPFLAGS) $(CSTD) $(WARN) $(CFLAGS) -Isrc -Isrc/adapter
-
-$(BUILD)/test-live-ring: tests/test_live_ring.c src/adapter/live_ring.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-
-$(BUILD)/test-live-session: tests/test_live_session.c src/adapter/live_session.c \
-		src/adapter/live_ring.c src/adapter/live_transport_mock.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-
-$(BUILD)/test-live-tools: tests/test_live_tools.c src/adapter/live_tools.c \
-		src/adapter/timer_intent.c src/adapter/adapter_client.c src/adapter/adapter_server.c \
-		src/adapter/live_ha.c src/adapter/live_dns.c \
-		src/json.c src/log.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-
-$(BUILD)/test-live-ha: tests/test_live_ha.c src/adapter/live_tools.c src/adapter/live_ha.c \
-		src/adapter/live_dns.c src/adapter/timer_intent.c src/adapter/adapter_client.c \
-		src/adapter/adapter_server.c src/json.c src/log.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-$(BUILD)/test-live-audio-out: tests/test_live_audio_out.c \
-		src/adapter/live_audio_out.c src/adapter/radio_resample.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-
-$(BUILD)/test-ws-client: tests/test_ws_client.c src/adapter/ws_client.c \
-		src/adapter/live_b64.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-
-$(BUILD)/test-live-dns: tests/test_live_dns.c src/adapter/live_dns.c
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) $^ -o $@
-
-
-$(BUILD)/test-lived: tests/test_lived.c $(BUILD)/libreecho-lived
-	@mkdir -p $(BUILD)
-	$(CC) $(LIVE_TEST_CFLAGS) tests/test_lived.c -o $@
-
-test-lived: $(BUILD)/test-live-ring $(BUILD)/test-live-session \
-		$(BUILD)/test-live-tools $(BUILD)/test-live-ha $(BUILD)/test-live-audio-out \
-		$(BUILD)/test-ws-client $(BUILD)/test-live-dns $(BUILD)/test-lived
-	./$(BUILD)/test-live-ring
-	./$(BUILD)/test-live-session
-	./$(BUILD)/test-live-tools
-	./$(BUILD)/test-live-ha
-	./$(BUILD)/test-live-audio-out
-	./$(BUILD)/test-ws-client
-	./$(BUILD)/test-live-dns
-	./$(BUILD)/test-lived
-	sh tests/run_live_transport_e2e.sh
-
-$(BUILD)/libreecho-sttd-wyoming: src/adapter/sttd.c \
-		src/adapter/stt_engine_wyoming.c src/adapter/wyoming_client.c \
-		src/adapter/wyoming_protocol.c src/adapter/adapter_server.c \
-		src/adapter/voice_dsp.c src/json.c src/log.c
-	$(CROSS_COMPILE)$(CC) $(CPPFLAGS) $(CSTD) $(WARN) $(CFLAGS) -Isrc \
-		$^ $(LDFLAGS) -lm -o $@
-
-$(BUILD)/libreecho-ttsd-wyoming: src/adapter/ttsd.c \
-		src/adapter/tts_engine_wyoming.c src/adapter/wyoming_client.c \
-		src/adapter/wyoming_protocol.c src/adapter/adapter_server.c \
-		src/json.c src/log.c
-	$(CROSS_COMPILE)$(CC) $(CPPFLAGS) $(CSTD) $(WARN) $(CFLAGS) -Isrc \
-		-DLE_TTSD_ENGINE_WYOMING $^ $(LDFLAGS) -lpthread -lm -o $@
 
 $(BUILD)/test-button-settings: tests/test_button_settings.c \
 	$(filter-out $(BUILD)/main.o $(BUILD)/http_server.o,$(OBJECTS))
@@ -530,6 +425,14 @@ $(BUILD)/test-buttond-actions: tests/test_buttond_actions.c \
 		-Isrc -Isrc/adapter $< src/adapter/buttond_timing.c src/adapter/buttond_gesture.c \
 		src/adapter/adapter_client.c src/json.c src/log.c -o $@
 
+$(BUILD)/test-buttond-knock: tests/test_buttond_knock.c \
+	tests/buttond_fixture.h src/adapter/buttond.c src/adapter/buttond_timing.c src/adapter/buttond_gesture.c \
+	src/adapter/adapter_client.c src/json.c src/log.c
+	@mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror \
+		-Isrc -Isrc/adapter $< src/adapter/buttond_timing.c src/adapter/buttond_gesture.c \
+		src/adapter/adapter_client.c src/json.c src/log.c -o $@
+
 $(BUILD)/test-action-sample: tests/test_action_sample.c \
 	src/adapter/audiod.c src/adapter/adapter_client.c \
 	src/adapter/adapter_server.c src/log.c
@@ -551,6 +454,14 @@ $(BUILD)/test-event-sound: tests/test_event_sound.c \
 		-lm -o $@
 
 $(BUILD)/test-dnd-audio: tests/test_dnd_audio.c \
+	src/adapter/audiod.c src/adapter/adapter_client.c \
+	src/adapter/adapter_server.c src/log.c
+	@mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< \
+		src/adapter/adapter_client.c src/adapter/adapter_server.c src/log.c \
+		-lm -o $@
+
+$(BUILD)/test-earcon: tests/test_earcon.c src/adapter/earcon.h \
 	src/adapter/audiod.c src/adapter/adapter_client.c \
 	src/adapter/adapter_server.c src/log.c
 	@mkdir -p $(BUILD)
@@ -592,16 +503,21 @@ $(BUILD)/test-service-cancel-linux: tests/test_service_cancel_linux.c \
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc $^ -o $@
 
 # Drives the real worker, queue, thread and decoder against scripted score
-# sequences; the test supplies its own le_wake_engine, so no ONNX runtime or
+# sequences; the test supplies its own le_wake_engine, so no engine library or
 # model is needed to exercise the decoding rules.
+$(BUILD)/test-tuner-trace: tests/test_tuner_trace.c src/adapter/tuner_trace.c src/json.c src/adapter/tuner_trace.h
+	@mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter \
+		$(filter %.c,$^) -o $@
+
 $(BUILD)/test-voice-clip-store: tests/test_voice_clip_store.c \
 	src/adapter/voice_clip_store.c
 	@mkdir -p $(BUILD)
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter \
 		$^ -o $@
 
-$(BUILD)/test-wake-decode: tests/test_wake_decode.c \
-	src/adapter/wake_worker.c src/wake_model.c
+$(BUILD)/test-wake-decode: tests/test_wake_decode.c src/adapter/tuner_trace.c \
+	src/adapter/wake_worker.c src/wake_model.c src/json.c
 	@mkdir -p $(BUILD)
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter \
 		$^ -lpthread -lm -o $@
@@ -617,12 +533,6 @@ $(BUILD)/test-wake-health: tests/test_wake_health.c src/json.c src/log.c src/ser
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror \
 		-ffunction-sections -fdata-sections -Wl,--gc-sections \
 		-Isrc -Isrc/adapter $^ -o $@
-
-$(BUILD)/test-noise-playback: tests/test_noise_playback.c src/api.c src/wake_model.c src/wake_model_store.c src/json.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
-	@mkdir -p $(BUILD)
-	$(CC) $(CPPFLAGS) $(CSTD) $(WARN) \
-		-ffunction-sections -fdata-sections -Wl,--gc-sections \
-		-Isrc -Isrc/adapter tests/test_noise_playback.c src/json.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c -lm -o $@
 
 $(BUILD)/test-wake-health-api: tests/test_wake_health_api.c \
 	$(filter-out $(BUILD)/main.o $(BUILD)/http_server.o,$(OBJECTS))
@@ -647,11 +557,6 @@ $(BUILD)/test-adapter-client-events: tests/test_adapter_client_events.c \
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror \
 		-Isrc -Isrc/adapter $^ -o $@
 
-$(BUILD)/test-timer-intent: tests/test_timer_intent.c \
-		src/adapter/timer_intent.c
-	@mkdir -p $(BUILD)
-	$(CC) $(CSTD) $(WARN) -Werror -Isrc $^ -o $@
-
 $(BUILD)/test-timer-schedule: tests/test_timer_schedule.c \
 		src/adapter/timer_schedule.c
 	@mkdir -p $(BUILD)
@@ -665,7 +570,7 @@ $(BUILD)/test-timer-json: tests/test_timer_json.c \
 		-Isrc -Isrc/adapter $^ -o $@
 
 $(BUILD)/test-backend-mock-timers: tests/test_backend_mock_timers.c \
-	src/backend_mock.c src/adapter/timer_schedule.c src/config_store.c src/json.c src/log.c
+	src/backend_mock.c src/adapter/tuner_trace.c src/adapter/timer_schedule.c src/config_store.c src/json.c src/log.c
 	@mkdir -p $(BUILD)
 	$(CC) -D_POSIX_C_SOURCE=200809L -DLE_DEV_CONTROLS -DLE_MOCK_TESTING $(CSTD) $(WARN) \
 		-Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -866,13 +771,6 @@ $(BUILD)/test-update-identity: tests/test_update_identity.c src/update_identity.
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc \
 		-Wl,--wrap=fopen $^ -o $@
 
-$(BUILD)/test-wyoming-protocol: tests/test_wyoming_protocol.c \
-		src/adapter/wyoming_protocol.c src/json.c
-	$(CC) $(CSTD) $(WARN) -Werror -Isrc $^ -o $@
-
-test-wyoming-protocol: $(BUILD)/test-wyoming-protocol
-	./$(BUILD)/test-wyoming-protocol
-
 $(BUILD)/test-audiod-review: tests/test_audiod_review.c src/owner_eq.h src/room_eq.h \
 		src/adapter/audiod.c src/adapter/adapter_client.c \
 		src/adapter/adapter_server.c src/log.c
@@ -911,30 +809,15 @@ ESPEAK_SRC ?=
 FLITE_SRC ?=
 SPEEX_PREFIX ?=
 ARM_SPEEX_PREFIX ?=
-WAKE_ORT_BUILD ?= $(ORT_BUILD)
-WAKE_ORT_SOURCE ?=
+# build_micro_wake_word.sh exports these three paths.  The same variables
+# carry the host archives for test-wake-engine-mww.
+WAKE_TFLM_INCLUDE ?=
+WAKE_TFLM_LIB ?=
+WAKE_TFLM_FRONTEND_LIB ?=
 WAKE_ARM_CXXFLAGS = -march=armv7-a -mfpu=neon-vfpv4 \
 	-mfloat-abi=hard -std=c++17 -O3 -ffunction-sections \
 	-fdata-sections -Wall -Wextra -Wpedantic -Werror \
-	-Isrc -Isrc/adapter -I$(WAKE_ORT_SOURCE)/include
-WAKE_ORT_ARCHIVES = \
-	$(WAKE_ORT_BUILD)/libonnxruntime_session.a \
-	$(WAKE_ORT_BUILD)/libonnxruntime_optimizer.a \
-	$(WAKE_ORT_BUILD)/libonnxruntime_providers.a \
-	$(WAKE_ORT_BUILD)/libonnxruntime_graph.a \
-	$(WAKE_ORT_BUILD)/libonnxruntime_framework.a \
-	$(WAKE_ORT_BUILD)/libonnxruntime_common.a \
-	$(WAKE_ORT_BUILD)/libonnxruntime_mlas.a \
-	$(WAKE_ORT_BUILD)/libonnxruntime_util.a \
-	$(WAKE_ORT_BUILD)/libonnxruntime_flatbuffers.a \
-	$(WAKE_ORT_BUILD)/libonnxruntime_lora.a \
-	$(WAKE_ORT_BUILD)/_deps/onnx-build/libonnx.a \
-	$(WAKE_ORT_BUILD)/_deps/onnx-build/libonnx_proto.a \
-	$(WAKE_ORT_BUILD)/_deps/protobuf-build/libprotobuf-lite.a \
-	$(WAKE_ORT_BUILD)/_deps/flatbuffers-build/libflatbuffers.a \
-	$(RE2_ARCHIVE)
-WAKE_ORT_ABSEIL = $$(find $(WAKE_ORT_BUILD)/_deps/abseil_cpp-build \
-	-name '*.a')
+	-Isrc -Isrc/adapter
 ORT_ARCHIVES = \
 	$(ORT_BUILD)/libonnxruntime_session.a \
 	$(ORT_BUILD)/libonnxruntime_optimizer.a \
@@ -962,16 +845,9 @@ SHERPA_LDFLAGS = -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard \
 $(BUILD)/tts_engine_sherpa.arm.o: $(TTSD_SHERPA_CXX_SOURCES)
 	$(CROSS_COMPILE)g++ $(SHERPA_CXXFLAGS) -c $< -o $@
 
-$(BUILD)/stt_engine_sherpa.arm.o: $(STTD_SHERPA_CXX_SOURCES)
-	$(CROSS_COMPILE)g++ $(SHERPA_CXXFLAGS) -c $< -o $@
-
 $(BUILD)/ttsd.arm.o: src/adapter/ttsd.c
 	$(CROSS_COMPILE)$(CC) -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard \
 		-D_POSIX_C_SOURCE=200809L -DLE_TTSD_ENGINE_SHERPA -std=c99 -O2 -Isrc -Isrc/adapter -c $< -o $@
-
-$(BUILD)/sttd.arm.o: src/adapter/sttd.c
-	$(CROSS_COMPILE)$(CC) -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard \
-		-D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Isrc -Isrc/adapter -c $< -o $@
 
 $(BUILD)/adapter_server.arm.o: src/adapter/adapter_server.c
 	$(CROSS_COMPILE)$(CC) -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard \
@@ -999,16 +875,47 @@ $(BUILD)/libreecho-ttsd-sherpa: $(BUILD)/ttsd.arm.o $(BUILD)/tts_engine_sherpa.a
 		-Wl,--start-group $(ORT_ARCHIVES) $(ORT_ABSEIL) -Wl,--end-group \
 		-lpthread -ldl -lm -o $@
 
-$(BUILD)/libreecho-sttd-sherpa-arm32: $(BUILD)/sttd.arm.o \
-		$(BUILD)/stt_engine_sherpa.arm.o $(BUILD)/adapter_server.arm.o
-	$(CROSS_COMPILE)g++ $(SHERPA_LDFLAGS) \
-		$(BUILD)/sttd.arm.o $(BUILD)/stt_engine_sherpa.arm.o \
-		$(BUILD)/adapter_server.arm.o \
-		-lsherpa-onnx-c-api -lsherpa-onnx-core -lsherpa-onnx-cxx-api \
-		-lkaldi-native-fbank-core -lkissfft-float \
-		-lsherpa-onnx-fst -lsherpa-onnx-fstfar \
-		-lsherpa-onnx-kaldifst-core -lkaldi-decoder-core \
-		-lespeak-ng -lpiper_phonemize -lssentencepiece_core -lucd \
+# Sound events (soundd). The host build links a deterministic fake classifier
+# so the daemon is testable without a model; the device build links YAMNet on
+# the full ONNX Runtime the Piper voice already builds (ORT_BUILD).
+SOUNDD_C_SOURCES = src/adapter/soundd.c src/adapter/sound_events.c \
+	src/adapter/voice_stream.c src/json.c
+$(BUILD)/libreecho-soundd: $(SOUNDD_C_SOURCES) src/adapter/sound_classifier_fake.c \
+		src/adapter/sound_events.h src/adapter/sound_classifier.h \
+		src/adapter/voice_stream.h src/json.h
+	@mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror \
+		-Isrc -Isrc/adapter $(filter %.c,$^) -lm -o $@
+
+$(BUILD)/test-sound-events: tests/test_sound_events.c src/adapter/sound_events.c \
+		src/adapter/sound_events.h
+	@mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror \
+		-Isrc -Isrc/adapter $(filter %.c,$^) -lm -o $@
+
+$(BUILD)/sound_classifier_onnx.arm.o: src/adapter/sound_classifier_onnx.cpp \
+		src/adapter/sound_classifier.h src/adapter/sound_events.h
+	@mkdir -p $(BUILD)
+	$(CROSS_COMPILE)g++ -march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard -std=c++17 -O2 \
+		-Wall -Wextra -Werror -Isrc -Isrc/adapter -I$(ORT_PREFIX)/include \
+		$(if $(WAKE_ORT_SOURCE),-I$(WAKE_ORT_SOURCE)/include) -c $< -o $@
+
+$(BUILD)/libreecho-soundd-onnx-arm32: $(SOUNDD_C_SOURCES) $(BUILD)/sound_classifier_onnx.arm.o \
+		src/adapter/sound_events.h src/adapter/sound_classifier.h
+	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -march=armv7-a \
+		-mfpu=neon-vfpv4 -mfloat-abi=hard -Wall -Wextra -Wpedantic -Werror \
+		-Isrc -Isrc/adapter -c src/adapter/soundd.c -o $(BUILD)/soundd.arm.o
+	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -march=armv7-a \
+		-mfpu=neon-vfpv4 -mfloat-abi=hard -Isrc -Isrc/adapter \
+		-c src/adapter/sound_events.c -o $(BUILD)/sound_events.arm.o
+	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -march=armv7-a \
+		-mfpu=neon-vfpv4 -mfloat-abi=hard -Isrc -Isrc/adapter \
+		-c src/adapter/voice_stream.c -o $(BUILD)/voice_stream.sound.arm.o
+	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -march=armv7-a \
+		-mfpu=neon-vfpv4 -mfloat-abi=hard -Isrc -c src/json.c -o $(BUILD)/json.sound.arm.o
+	$(CROSS_COMPILE)g++ $(SHERPA_LDFLAGS) $(BUILD)/soundd.arm.o $(BUILD)/sound_events.arm.o \
+		$(BUILD)/voice_stream.sound.arm.o $(BUILD)/json.sound.arm.o \
+		$(BUILD)/sound_classifier_onnx.arm.o \
 		-Wl,--start-group $(ORT_ARCHIVES) $(ORT_ABSEIL) -Wl,--end-group \
 		-lpthread -ldl -lm -o $@
 
@@ -1016,15 +923,6 @@ $(BUILD)/test-voice-ns: tests/test_voice_ns.c src/adapter/voice_ns.c src/adapter
 	@mkdir -p $(BUILD)
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc -Isrc/adapter $(filter %.c,$^) -lm -o $@
-
-$(BUILD)/test-voice-pipeline-noise: tests/test_voice_pipeline_noise.c \
-		src/adapter/voice_pipeline.c src/adapter/voice_stream.c \
-		src/adapter/voice_ns.c src/adapter/voice_whisper.c src/adapter/voice_listening_led.c \
-		src/adapter/adapter_client.c src/adapter/adapter_server.c \
-		src/json.c src/log.c
-	@mkdir -p $(BUILD)
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc -Isrc/adapter $^ -lpthread -lm -o $@
 
 $(BUILD)/test-voice-aec: tests/test_voice_aec.c src/adapter/voice_aec.c
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
@@ -1104,16 +1002,15 @@ $(BUILD)/test-voice-aec-guard: tests/test_voice_aec_guard.c \
 		-Wpedantic -Werror -Isrc -Isrc/adapter -I$(SPEEX_PREFIX)/include \
 		$^ $(SPEEX_PREFIX)/lib/libspeexdsp.a -lm -o $@
 
-$(BUILD)/test-spoken-time: tests/test_spoken_time.c src/adapter/spoken_time.c
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc $^ -o $@
-
 $(BUILD)/test-timezone: tests/test_timezone.c src/timezone.h
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc tests/test_timezone.c -o $@
 
-$(BUILD)/test-clap-detector: tests/test_clap_detector.c src/adapter/clap_detector.c src/adapter/clap_detector.h
-	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/clap_detector.c -lm -o $@
+
+$(BUILD)/test-sound-activity: tests/test_sound_activity.c src/adapter/sound_activity.c src/adapter/sound_activity.h
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/sound_activity.c -lm -o $@
+$(BUILD)/test-knock-detector: tests/test_knock_detector.c src/adapter/knock_detector.c src/adapter/knock_detector.h
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/knock_detector.c -lm -o $@
 
 $(BUILD)/test-smoke-alarm-detector: tests/test_smoke_alarm_detector.c src/adapter/smoke_alarm_detector.c src/adapter/smoke_alarm_detector.h
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/smoke_alarm_detector.c -lm -o $@
@@ -1128,98 +1025,15 @@ $(BUILD)/test-voice-stream: tests/test_voice_stream.c \
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc $^ -o $@
 
-$(BUILD)/test-sttd: tests/test_sttd.c src/adapter/adapter_client.c \
-		src/log.c $(BUILD)/libreecho-sttd
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc tests/test_sttd.c \
-		src/adapter/adapter_client.c src/log.c -o $@
-
-$(BUILD)/test-llm-provider: tests/test_llm_provider.c \
-		src/adapter/llm_provider.c src/adapter/llm_codex.c \
-		src/adapter/llm_openai.c
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc $^ -o $@
-
-$(BUILD)/mock-llm-curl: tests/mock_llm_curl.c
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror $< -o $@
-
 $(BUILD)/mock-audio-adapter: tests/mock_audio_adapter.c \
 		src/adapter/adapter_server.c
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc $^ -o $@
 
-$(BUILD)/test-llm-http: tests/test_llm_http.c src/adapter/llm_http.c \
-		$(BUILD)/mock-llm-curl
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc tests/test_llm_http.c \
-		src/adapter/llm_http.c -o $@
-
-$(BUILD)/test-llm-store: tests/test_llm_store.c src/adapter/llm_store.c
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc $^ -o $@
-
-$(BUILD)/test-agentd: tests/test_agentd.c src/adapter/adapter_client.c \
-		src/log.c $(BUILD)/libreecho-agentd $(BUILD)/mock-llm-curl \
-		$(BUILD)/mock-audio-adapter $(BUILD)/libreecho-sttd \
-		$(BUILD)/mock-voice-source
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc tests/test_agentd.c \
-		src/adapter/adapter_client.c src/log.c -lpthread -o $@
-
-$(BUILD)/test-agentd-voice-history-race: \
-		tests/test_agentd_voice_history_race.c \
-		src/adapter/adapter_client.c src/adapter/adapter_server.c \
-		src/log.c $(BUILD)/libreecho-agentd $(BUILD)/mock-llm-curl
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc tests/test_agentd_voice_history_race.c \
-		src/adapter/adapter_client.c src/adapter/adapter_server.c \
-		src/log.c -lpthread -o $@
-
-$(BUILD)/test-stop-intent: tests/test_stop_intent.c src/adapter/stop_intent.c
-	@mkdir -p $(BUILD)
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra -Wpedantic -Werror -Isrc $^ -o $@
-
-$(BUILD)/test-voice-reply: tests/test_voice_reply.c \
-		src/adapter/voice_reply.c
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc $^ -o $@
-
-$(BUILD)/test-voice-playback: tests/test_voice_playback.c \
-		src/adapter/voice_playback.c
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc $^ -lpthread -o $@
-
 $(BUILD)/mock-voice-source: tests/mock_voice_source.c \
 		src/adapter/voice_stream.c src/adapter/adapter_server.c
 	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -Werror -Isrc $^ -o $@
-
-$(BUILD)/test-voice-pipeline: tests/test_voice_pipeline.c \
-		src/adapter/voice_pipeline.c src/adapter/voice_stream.c \
-		src/adapter/voice_ns.c \
-		src/adapter/voice_whisper.c \
-		src/adapter/voice_listening_led.c src/adapter/adapter_client.c \
-		src/json.c $(BUILD)/libreecho-sttd $(BUILD)/mock-voice-source
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc tests/test_voice_pipeline.c \
-		src/adapter/voice_pipeline.c src/adapter/voice_stream.c \
-		src/adapter/voice_ns.c \
-		src/adapter/voice_whisper.c \
-		src/adapter/voice_listening_led.c src/adapter/adapter_client.c \
-		src/json.c src/log.c -lpthread -lm -o $@
-
-$(BUILD)/test-voice-pipeline-stop-window: tests/test_voice_pipeline_stop_window.c \
-		src/adapter/voice_pipeline.c src/adapter/voice_stream.c \
-		src/adapter/voice_ns.c src/adapter/voice_whisper.c \
-		src/adapter/voice_listening_led.c src/adapter/adapter_client.c \
-		src/adapter/adapter_server.c src/json.c $(BUILD)/libreecho-sttd
-	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
-		-Wpedantic -Werror -Isrc tests/test_voice_pipeline_stop_window.c \
-		src/adapter/voice_pipeline.c src/adapter/voice_stream.c \
-		src/adapter/voice_ns.c src/adapter/voice_whisper.c \
-		src/adapter/voice_listening_led.c src/adapter/adapter_client.c \
-		src/adapter/adapter_server.c src/json.c src/log.c -lpthread -lm -o $@
 
 $(BUILD)/test-voice-whisper: tests/test_voice_whisper.c \
 		src/adapter/voice_whisper.c
@@ -1229,41 +1043,31 @@ $(BUILD)/test-voice-whisper: tests/test_voice_whisper.c \
 		src/adapter/voice_whisper.c -o $@
 
 $(BUILD)/test-voice-pipeline-restart: tests/test_voice_pipeline_restart.c \
-	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/adapter/wyoming_client.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
+	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c
 	@mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -ffunction-sections -fdata-sections -Wl,--gc-sections \
-		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c src/adapter/wyoming_client.c src/service_env.c src/adapter/voice_clip_store.c -o $@
+		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c -o $@
 
 $(BUILD)/test-voice-pipeline-env-isolation: tests/test_voice_pipeline_env_isolation.c \
-	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/adapter/wyoming_client.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c
+	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/timer_schedule.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c
 	@mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -ffunction-sections -fdata-sections -Wl,--gc-sections \
-		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c src/adapter/wyoming_client.c src/service_env.c src/adapter/voice_clip_store.c -o $@
+		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c src/service_env.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c -o $@
 
 $(BUILD)/test-home-assistant-discovery: tests/test_home_assistant_discovery_lifecycle.c \
-	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c src/adapter/wyoming_client.c \
+	src/api.c src/wake_model.c src/wake_model_store.c src/backend.c src/json.c src/config_store.c \
 	src/service_env.c src/adapter/timer_schedule.c
 	@mkdir -p $(BUILD)
 	$(CC) $(CPPFLAGS) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
 		-Wpedantic -ffunction-sections -fdata-sections -Wl,--gc-sections \
 		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c \
-		src/service_env.c src/adapter/wyoming_client.c src/adapter/voice_clip_store.c -o $@
-
-$(BUILD)/test-voice-listening-feedback: \
-		tests/test_voice_listening_feedback.c \
-		src/adapter/voice_listening_led.c
-	@mkdir -p $(BUILD)
-	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc $^ -o $@
-
-test-voice-listening-feedback: $(BUILD)/test-voice-listening-feedback $(BUILD)/libreecho-esphomed
-	./$(BUILD)/test-voice-listening-feedback
-	python3 tests/test_voice_listening_callers.py
+		src/service_env.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c -o $@
 
 $(BUILD)/libreecho-waked: src/adapter/waked.c src/adapter/voice_aec.c \
 		src/adapter/voice_aec_guard.c src/adapter/voice_reference.c src/adapter/voice_dsp.c \
-		src/adapter/voice_stream.c src/adapter/clap_detector.c src/adapter/wake_arbiter.c \
+		src/adapter/voice_stream.c src/adapter/knock_detector.c src/adapter/wake_arbiter.c \
 		src/adapter/smoke_alarm_detector.c \
 		src/adapter/wake_led.c src/adapter/adapter_client.c \
 		src/adapter/adapter_server.c src/log.c src/json.c src/wake_model.c src/peer_auth.c src/adapter/voice_clip_store.c
@@ -1273,7 +1077,7 @@ $(BUILD)/libreecho-waked: src/adapter/waked.c src/adapter/voice_aec.c \
 
 $(BUILD)/libreecho-waked-arm32: src/adapter/waked.c src/adapter/voice_aec.c \
 		src/adapter/voice_aec_guard.c src/adapter/voice_reference.c src/adapter/voice_dsp.c \
-		src/adapter/voice_stream.c src/adapter/clap_detector.c src/adapter/wake_arbiter.c \
+		src/adapter/voice_stream.c src/adapter/knock_detector.c src/adapter/wake_arbiter.c \
 		src/adapter/smoke_alarm_detector.c \
 		src/adapter/wake_led.c src/adapter/adapter_client.c src/adapter/adapter_server.c src/log.c src/json.c src/wake_model.c src/peer_auth.c src/adapter/voice_clip_store.c
 	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O3 \
@@ -1283,21 +1087,42 @@ $(BUILD)/libreecho-waked-arm32: src/adapter/waked.c src/adapter/voice_aec.c \
 		$(filter %.c,$^) $(ARM_SPEEX_PREFIX)/lib/libspeexdsp.a \
 		-static -Wl,--gc-sections -lm -o $@
 
-$(BUILD)/wake_engine_onnx.arm.o: src/adapter/wake_engine_onnx.cpp
+$(BUILD)/wake_engine_mww.arm.o: src/adapter/wake_engine_mww.cpp
 	@mkdir -p $(BUILD)
-	$(CROSS_COMPILE)g++ $(WAKE_ARM_CXXFLAGS) -c $< -o $@
+	$(CROSS_COMPILE)g++ $(WAKE_ARM_CXXFLAGS) \
+		$(if $(strip $(WAKE_TFLM_INCLUDE)),-isystem $(WAKE_TFLM_INCLUDE)) \
+		-c $< -o $@
 
-$(BUILD)/test_wake_engine.arm.o: tests/test_wake_engine.cpp
+# Host engine test.  WAKE_TEST_MODELS must name the models/v2 directory from
+# esphome/micro-wake-word-models at the pinned commit
+# 40ff33f57f8fc6ad71a75ef085abbf742495b225; the recipe stages the per-word
+# folders the engine expects.
+WAKE_TEST_MODELS ?=
+$(BUILD)/test-wake-engine-mww: tests/test_wake_engine_mww.cpp \
+		src/adapter/wake_engine_mww.cpp
 	@mkdir -p $(BUILD)
-	$(CROSS_COMPILE)g++ $(WAKE_ARM_CXXFLAGS) -c $< -o $@
+	$(CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror \
+		-Isrc -Isrc/adapter \
+		$(if $(strip $(WAKE_TFLM_INCLUDE)),-isystem $(WAKE_TFLM_INCLUDE)) \
+		$(filter %.cpp,$^) $(WAKE_TFLM_LIB) $(WAKE_TFLM_FRONTEND_LIB) \
+		-lpthread -lm -o $@
 
-$(BUILD)/test-wake-engine-arm32: $(BUILD)/wake_engine_onnx.arm.o \
-		$(BUILD)/test_wake_engine.arm.o
-	$(CROSS_COMPILE)g++ -march=armv7-a -mfpu=neon-vfpv4 \
-		-mfloat-abi=hard -static -static-libstdc++ -static-libgcc \
-		-Wl,--gc-sections -o $@ $^ -Wl,--start-group \
-		$(WAKE_ORT_ARCHIVES) $(WAKE_ORT_ABSEIL) -Wl,--end-group \
-		-lpthread -ldl -lm
+test-wake-engine-mww: $(BUILD)/test-wake-engine-mww
+	@test -d "$(WAKE_TEST_MODELS)" || { \
+		echo "error: WAKE_TEST_MODELS is required; set it to models/v2 from" \
+			"esphome/micro-wake-word-models commit" \
+			"40ff33f57f8fc6ad71a75ef085abbf742495b225" >&2; exit 1; }
+	@rm -rf $(BUILD)/mww-models
+	@mkdir -p $(BUILD)/mww-models/alexa $(BUILD)/mww-models/okay_nabu \
+		$(BUILD)/mww-models/vad
+	@cp $(WAKE_TEST_MODELS)/alexa.json $(WAKE_TEST_MODELS)/alexa.tflite \
+		$(BUILD)/mww-models/alexa/
+	@cp $(WAKE_TEST_MODELS)/okay_nabu.json \
+		$(WAKE_TEST_MODELS)/okay_nabu.tflite $(BUILD)/mww-models/okay_nabu/
+	@cp $(WAKE_TEST_MODELS)/vad.json $(WAKE_TEST_MODELS)/vad.tflite \
+		$(BUILD)/mww-models/vad/
+	./$(BUILD)/test-wake-engine-mww $(BUILD)/mww-models \
+		tests tests/fixtures/wake_engine_mww_expected.txt
 
 $(BUILD)/wake-adapter-client-arm32: tests/wake_adapter_client.c \
 		src/adapter/adapter_client.c src/log.c
@@ -1307,98 +1132,102 @@ $(BUILD)/wake-adapter-client-arm32: tests/wake_adapter_client.c \
 		-Wpedantic -Werror -Isrc $^ -static \
 		-Wl,--gc-sections -o $@
 
-$(BUILD)/stt-stream-file-client-arm32: tests/stt_stream_file_client.c
-	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -Os \
-		-march=armv7-a -mfpu=neon-vfpv4 -mfloat-abi=hard \
-		-ffunction-sections -fdata-sections -Wall -Wextra \
-		-Wpedantic -Werror $< -static -Wl,--gc-sections -o $@
+$(BUILD)/wake_engine_mww.arm.o: src/adapter/wake_engine.h
 
-$(BUILD)/%.wake.arm.o: src/adapter/%.c
+$(BUILD)/waked.mww.arm.o: src/adapter/adapter.h \
+	src/adapter/voice_aec.h src/adapter/voice_aec_guard.h src/adapter/voice_dsp.h \
+	src/adapter/voice_reference.h src/adapter/voice_stream.h \
+	src/adapter/knock_detector.h src/adapter/wake_arbiter.h \
+	src/adapter/smoke_alarm_detector.h \
+	src/adapter/wake_led.h \
+	src/adapter/wake_worker.h src/json.h
+$(BUILD)/wake_arbiter.mww.arm.o: src/adapter/wake_arbiter.h src/peer_auth.h
+$(BUILD)/voice_aec.mww.arm.o: src/adapter/voice_aec.h
+$(BUILD)/voice_aec_guard.mww.arm.o: src/adapter/voice_aec_guard.h \
+	src/adapter/voice_aec.h src/adapter/voice_reference.h
+$(BUILD)/knock_detector.mww.arm.o: src/adapter/knock_detector.h
+$(BUILD)/smoke_alarm_detector.mww.arm.o: src/adapter/smoke_alarm_detector.h
+$(BUILD)/voice_reference.mww.arm.o: src/adapter/voice_reference.h
+$(BUILD)/voice_dsp.mww.arm.o: src/adapter/voice_dsp.h
+$(BUILD)/wake_worker.mww.arm.o: src/adapter/wake_worker.h \
+	src/adapter/wake_engine.h src/adapter/tuner_trace.h
+$(BUILD)/tuner_trace.mww.arm.o: src/adapter/tuner_trace.h
+
+# The microWakeWord daemon compiles the shared sources with
+# LE_WAKE_ENGINE_MWW, which is what makes waked.c select the microWakeWord
+# engine and its status banner.
+$(BUILD)/%.mww.arm.o: src/adapter/%.c
 	@mkdir -p $(BUILD)
 	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L \
-		-DLE_WAKE_ENGINE_ONNX -std=c99 -O3 -march=armv7-a \
+		-DLE_WAKE_ENGINE_MWW \
+		-std=c99 -O3 -march=armv7-a \
 		-mfpu=neon-vfpv4 -mfloat-abi=hard -ffunction-sections \
 		-fdata-sections -Wall -Wextra -Wpedantic -Werror \
 		-Isrc -Isrc/adapter -I$(ARM_SPEEX_PREFIX)/include \
 		-c $< -o $@
 
-$(BUILD)/waked.wake.arm.o: src/adapter/adapter.h \
-	src/adapter/voice_aec.h src/adapter/voice_aec_guard.h src/adapter/voice_dsp.h \
-	src/adapter/voice_reference.h src/adapter/voice_stream.h \
-	src/adapter/clap_detector.h src/adapter/wake_arbiter.h \
-	src/adapter/smoke_alarm_detector.h \
-	src/adapter/wake_led.h \
-	src/adapter/wake_worker.h src/json.h
-$(BUILD)/wake_arbiter.wake.arm.o: src/adapter/wake_arbiter.h src/peer_auth.h
-$(BUILD)/voice_aec.wake.arm.o: src/adapter/voice_aec.h
-$(BUILD)/voice_aec_guard.wake.arm.o: src/adapter/voice_aec_guard.h \
-	src/adapter/voice_aec.h src/adapter/voice_reference.h
-$(BUILD)/clap_detector.wake.arm.o: src/adapter/clap_detector.h
-$(BUILD)/smoke_alarm_detector.wake.arm.o: src/adapter/smoke_alarm_detector.h
-$(BUILD)/voice_reference.wake.arm.o: src/adapter/voice_reference.h
-$(BUILD)/voice_dsp.wake.arm.o: src/adapter/voice_dsp.h
-$(BUILD)/wake_worker.wake.arm.o: src/adapter/wake_worker.h \
-	src/adapter/wake_engine.h
-$(BUILD)/wake_engine_onnx.arm.o: src/adapter/wake_engine.h
-
-$(BUILD)/log.wake.arm.o: src/log.c
+$(BUILD)/log.mww.arm.o: src/log.c
 	@mkdir -p $(BUILD)
 	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L \
-		-DLE_WAKE_ENGINE_ONNX -std=c99 -O3 -march=armv7-a \
+		-std=c99 -O3 -march=armv7-a \
 		-mfpu=neon-vfpv4 -mfloat-abi=hard -ffunction-sections \
 		-fdata-sections -Wall -Wextra -Wpedantic -Werror \
 		-Isrc -Isrc/adapter -c $< -o $@
 
-$(BUILD)/wake_model.wake.arm.o: src/wake_model.c src/wake_model.h
-	@mkdir -p $(BUILD)
-	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O3 -march=armv7-a \
-		-mfpu=neon-vfpv4 -mfloat-abi=hard -ffunction-sections \
-		-fdata-sections -Wall -Wextra -Wpedantic -Werror \
-		-Isrc -Isrc/adapter -c $< -o $@
-
-$(BUILD)/peer_auth.wake.arm.o: src/peer_auth.c src/peer_auth.h src/le_sha256.h
+$(BUILD)/json.mww.arm.o: src/json.c src/json.h
 	@mkdir -p $(BUILD)
 	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L \
-		-DLE_WAKE_ENGINE_ONNX -std=c99 -O3 -march=armv7-a \
+		-std=c99 -O3 -march=armv7-a \
 		-mfpu=neon-vfpv4 -mfloat-abi=hard -ffunction-sections \
 		-fdata-sections -Wall -Wextra -Wpedantic -Werror \
 		-Isrc -Isrc/adapter -c $< -o $@
 
-$(BUILD)/json.wake.arm.o: src/json.c src/json.h
+$(BUILD)/wake_model.mww.arm.o: src/wake_model.c src/wake_model.h
 	@mkdir -p $(BUILD)
 	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L \
-		-DLE_WAKE_ENGINE_ONNX -std=c99 -O3 -march=armv7-a \
+		-std=c99 -O3 -march=armv7-a \
 		-mfpu=neon-vfpv4 -mfloat-abi=hard -ffunction-sections \
 		-fdata-sections -Wall -Wextra -Wpedantic -Werror \
 		-Isrc -Isrc/adapter -c $< -o $@
 
-WAKE_DAEMON_ARM_OBJECTS = $(BUILD)/waked.wake.arm.o \
-	$(BUILD)/clap_detector.wake.arm.o \
-	$(BUILD)/smoke_alarm_detector.wake.arm.o \
-	$(BUILD)/voice_aec.wake.arm.o \
-	$(BUILD)/voice_aec_guard.wake.arm.o \
-	$(BUILD)/voice_reference.wake.arm.o \
-	$(BUILD)/voice_dsp.wake.arm.o \
-	$(BUILD)/voice_stream.wake.arm.o \
-	$(BUILD)/wake_worker.wake.arm.o \
-	$(BUILD)/wake_led.wake.arm.o \
-	$(BUILD)/wake_arbiter.wake.arm.o \
-	$(BUILD)/peer_auth.wake.arm.o \
-	$(BUILD)/voice_clip_store.wake.arm.o \
-	$(BUILD)/adapter_client.wake.arm.o \
-	$(BUILD)/adapter_server.wake.arm.o \
-	$(BUILD)/log.wake.arm.o \
-	$(BUILD)/json.wake.arm.o \
-	$(BUILD)/wake_model.wake.arm.o \
-	$(BUILD)/wake_engine_onnx.arm.o
+$(BUILD)/peer_auth.mww.arm.o: src/peer_auth.c src/peer_auth.h src/le_sha256.h
+	@mkdir -p $(BUILD)
+	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L \
+		-std=c99 -O3 -march=armv7-a \
+		-mfpu=neon-vfpv4 -mfloat-abi=hard -ffunction-sections \
+		-fdata-sections -Wall -Wextra -Wpedantic -Werror \
+		-Isrc -Isrc/adapter -c $< -o $@
 
-$(BUILD)/libreecho-waked-onnx-arm32: $(WAKE_DAEMON_ARM_OBJECTS)
+# The microWakeWord daemon, linked against the engine and the TFLM archives
+# that Platform's feat/micro-wake-word builds.
+WAKE_DAEMON_MWW_ARM_OBJECTS = $(BUILD)/waked.mww.arm.o \
+	$(BUILD)/knock_detector.mww.arm.o \
+	$(BUILD)/smoke_alarm_detector.mww.arm.o \
+	$(BUILD)/voice_aec.mww.arm.o \
+	$(BUILD)/voice_aec_guard.mww.arm.o \
+	$(BUILD)/voice_reference.mww.arm.o \
+	$(BUILD)/voice_dsp.mww.arm.o \
+	$(BUILD)/voice_stream.mww.arm.o \
+	$(BUILD)/wake_worker.mww.arm.o \
+	$(BUILD)/tuner_trace.mww.arm.o \
+	$(BUILD)/wake_led.mww.arm.o \
+	$(BUILD)/wake_arbiter.mww.arm.o \
+	$(BUILD)/peer_auth.mww.arm.o \
+	$(BUILD)/voice_clip_store.mww.arm.o \
+	$(BUILD)/adapter_client.mww.arm.o \
+	$(BUILD)/adapter_server.mww.arm.o \
+	$(BUILD)/log.mww.arm.o \
+	$(BUILD)/json.mww.arm.o \
+	$(BUILD)/wake_model.mww.arm.o \
+	$(BUILD)/wake_engine_mww.arm.o
+
+$(BUILD)/libreecho-waked-mww-arm32: $(WAKE_DAEMON_MWW_ARM_OBJECTS)
 	$(CROSS_COMPILE)g++ -march=armv7-a -mfpu=neon-vfpv4 \
 		-mfloat-abi=hard -static -static-libstdc++ -static-libgcc \
 		-Wl,--gc-sections -o $@ $^ \
 		$(ARM_SPEEX_PREFIX)/lib/libspeexdsp.a \
-		-Wl,--start-group $(WAKE_ORT_ARCHIVES) \
-		$(WAKE_ORT_ABSEIL) -Wl,--end-group -lpthread -ldl -lm
+		-Wl,--start-group $(WAKE_TFLM_LIB) $(WAKE_TFLM_FRONTEND_LIB) \
+		-Wl,--end-group -lpthread -ldl -lm
 
 adapters: $(ADAPTER_TARGETS)
 
@@ -1470,7 +1299,7 @@ install: $(TARGET) $(LOGD_TARGET) adapters
 	install -d $(DESTDIR)$(PREFIX)/share/libreecho/sounds
 	install -m 0644 sounds/*.raw $(DESTDIR)$(PREFIX)/share/libreecho/sounds/
 	install -m 0600 config/defaults.json $(DESTDIR)/etc/libreecho/web-config.json
-	install -m 0755 init/libreecho-web.init init/libreecho-logd.init init/libreecho-networkd.init init/libreecho-timed.init init/libreecho-audiod.init init/libreecho-micd.init init/libreecho-ledd.init init/libreecho-buttond.init init/libreecho-watchdogd.init init/libreecho-timerd.init init/libreecho-radiod.init init/libreecho-btd.init init/libreecho-airplayd.init init/libreecho-ttsd.init init/libreecho-waked.init init/libreecho-sttd.init init/libreecho-agentd.init init/libreecho-esphomed.init init/libreecho-mdnsd.init init/libreecho-lived.init $(DESTDIR)/etc/init.d/
+	install -m 0755 init/libreecho-web.init init/libreecho-logd.init init/libreecho-networkd.init init/libreecho-timed.init init/libreecho-audiod.init init/libreecho-micd.init init/libreecho-ledd.init init/libreecho-buttond.init init/libreecho-watchdogd.init init/libreecho-timerd.init init/libreecho-radiod.init init/libreecho-btd.init init/libreecho-airplayd.init init/libreecho-ttsd.init init/libreecho-waked.init init/libreecho-esphomed.init init/libreecho-mdnsd.init $(DESTDIR)/etc/init.d/
 	install -m 0644 config/ntp.conf $(DESTDIR)/etc/libreecho/ntp.conf
 	install -d $(DESTDIR)/etc/libreecho/avahi-services
 	install -m 0644 config/esphome.service $(DESTDIR)/etc/libreecho/avahi-services/esphome.service
@@ -1479,22 +1308,22 @@ clean:
 	rm -f $(BUILD)/libreecho-wyomingd $(BUILD)/libreecho-wyomingd-test $(BUILD)/test-wyomingd $(BUILD)/adapter/wyomingd.o
 	rm -f $(shell find $(BUILD) -name '*.d' 2>/dev/null)
 	rm -f $(BUILD)/.radiod-opus-flags
-	rm -rf $(BUILD)/opus-host-prefix $(BUILD)/led-core $(BUILD)/voice-history-harness
+	rm -rf $(BUILD)/opus-host-prefix $(BUILD)/led-core
 	rm -f $(BUILD)/tls.o $(BUILD)/tls_stub.o
 	rm -f $(CAPTURE_MUX_OBJECTS) $(RADIOD_OBJECTS) $(OBJECTS) $(NETWORKD_OBJECTS) $(TIMED_OBJECTS) $(AUDIOD_OBJECTS) $(MICD_OBJECTS) $(LEDD_OBJECTS) \
 		$(LOGD_OBJECTS) $(WATCHDOGD_OBJECTS) $(BTD_OBJECTS) $(AIRPLAYD_OBJECTS) $(TTSD_OBJECTS) \
 		$(TIMERD_OBJECTS) \
-		$(STTD_OBJECTS) $(AGENTD_OBJECTS) $(ESPHOMED_OBJECTS) $(LIVED_OBJECTS) \
+		$(ESPHOMED_OBJECTS) \
 		$(ADAPTER_TARGETS) \
 		$(TARGET) $(LOGD_TARGET)
 	rm -f $(BUILD)/libreecho-waked $(BUILD)/libreecho-waked-arm32 \
-		$(BUILD)/libreecho-waked-onnx-arm32 \
+		$(BUILD)/libreecho-waked-mww-arm32 \
 		$(BUILD)/test-voice-aec $(BUILD)/test-voice-reference \
 		$(BUILD)/test-voice-aec-guard \
-		$(BUILD)/test-voice-ns $(BUILD)/test-voice-pipeline-noise \
+		$(BUILD)/test-voice-ns \
 		$(BUILD)/test-network-health $(BUILD)/test-gateway-probe \
 		$(BUILD)/test-button-settings $(BUILD)/test-buttond-privacy \
-		$(BUILD)/test-buttond-events $(BUILD)/test-buttond-actions \
+		$(BUILD)/test-buttond-events $(BUILD)/test-buttond-actions $(BUILD)/test-buttond-knock \
 		$(BUILD)/test-buttond-timing \
 		$(BUILD)/test-action-sample \
 		$(BUILD)/test-dnd-audio \
@@ -1509,36 +1338,20 @@ clean:
 		$(BUILD)/test-radiod-mp3-frames \
 		$(BUILD)/test-http-worker-registry $(BUILD)/test-http-client-state \
 		$(BUILD)/test-wake-decode \
-		$(BUILD)/test-wake-led $(BUILD)/test-clap-detector $(BUILD)/test-smoke-alarm-detector $(BUILD)/test-spoken-time $(BUILD)/test-timezone \
+		$(BUILD)/test-wake-led $(BUILD)/test-knock-detector $(BUILD)/test-sound-activity $(BUILD)/test-smoke-alarm-detector $(BUILD)/test-timezone \
 		$(BUILD)/test-voice-stream \
-		$(BUILD)/test-sttd $(BUILD)/test-llm-provider \
-		$(BUILD)/test-llm-http $(BUILD)/mock-llm-curl \
-		$(BUILD)/test-wyoming-protocol $(BUILD)/test-esphome-radio-controls \
+		$(BUILD)/test-esphome-radio-controls \
 		$(BUILD)/test-esphome-remote-timer \
 		$(BUILD)/test-audiod-review $(BUILD)/test-led-night-review \
 		$(BUILD)/mock-audio-adapter \
-		$(BUILD)/test-llm-store \
-		$(BUILD)/test-agentd \
-		$(BUILD)/test-agentd-voice-history-race \
-		$(BUILD)/test-live-ring $(BUILD)/test-live-session \
-		$(BUILD)/test-live-tools $(BUILD)/test-live-ha $(BUILD)/test-live-audio-out \
-		$(BUILD)/test-ws-client $(BUILD)/test-live-dns $(BUILD)/test-lived \
-		$(BUILD)/test-voice-reply \
-		$(BUILD)/test-voice-playback \
-		$(BUILD)/test-voice-listening-feedback \
 		$(BUILD)/test-voice-pipeline-restart \
 		$(BUILD)/test-voice-whisper \
 		$(BUILD)/test-service-env-isolation \
 		$(BUILD)/test-service-cancel-linux \
 		$(BUILD)/test-voice-pipeline-env-isolation \
-		$(BUILD)/test-voice-pipeline-stop-window \
 		$(BUILD)/test-home-assistant-discovery \
-		$(BUILD)/libreecho-sttd-sherpa-arm32 \
-		$(BUILD)/sttd.arm.o $(BUILD)/stt_engine_sherpa.arm.o \
-		$(BUILD)/test-wake-engine-arm32 $(BUILD)/wake-adapter-client-arm32 \
-		$(BUILD)/stt-stream-file-client-arm32 \
-		$(BUILD)/*.wake.arm.o $(BUILD)/wake_engine_onnx.arm.o \
-		$(BUILD)/test_wake_engine.arm.o
+		$(BUILD)/wake-adapter-client-arm32 \
+		$(BUILD)/*.mww.arm.o $(BUILD)/wake_engine_mww.arm.o
 
 # Runs the real HTTP request processor with isolated mock device operations.
 $(BUILD)/test-setup-workers: tests/test_setup_workers.c src/http_server.c src/http_config_worker.inc $(filter-out $(BUILD)/main.o $(BUILD)/http_server.o,$(OBJECTS))

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bounded host lifecycle regression; ONNX compute alone is scripted.
+"""Bounded host lifecycle regression; engine compute alone is scripted.
 
 Normal runner: python3 tests/test_esphome_wake_reload.py
 Optional staged SpeexDSP: SPEEXDSP_PREFIX=/path/to/prefix
@@ -18,8 +18,9 @@ SOURCES = [
     "src/adapter/adapter_server.c", "src/adapter/adapter_client.c",
     "src/adapter/wake_led.c", "src/adapter/voice_stream.c",
     "src/adapter/voice_aec.c", "src/adapter/voice_aec_guard.c", "src/adapter/voice_reference.c",
-    "src/adapter/voice_dsp.c", "src/adapter/clap_detector.c",
+    "src/adapter/voice_dsp.c",
     "src/adapter/smoke_alarm_detector.c",
+    "src/adapter/knock_detector.c",
     "src/log.c", "src/json.c",
     "src/adapter/wake_arbiter.c", "src/peer_auth.c",
 ]
@@ -42,6 +43,11 @@ def main():
         directory = Path(work)
         models = directory / "models"
         models.mkdir()
+        # The worker reads each model's tuned cutoff from its manifest; 0.69
+        # leaves a 0.2 sensitivity step between "0.8 does not wake" at
+        # sensitivity 0 and "0.9 wakes" at the startup sensitivity.
+        (models / "models.json").write_text(
+            '{"micro":{"probability_cutoff":0.69}}\n')
         for enabled in (True, False):
             binary = directory / ("enabled" if enabled else "disabled")
             cmd = shlex.split(os.environ.get("CC", "cc")) + [
@@ -50,10 +56,11 @@ def main():
                 "-Wl,--gc-sections", "-Isrc", "-Isrc/adapter",
             ]
             if enabled:
-                cmd += ["-DLE_WAKE_ENGINE_ONNX"]
+                cmd += ["-DLE_WAKE_ENGINE_MWW"]
             cmd += SOURCES
             if enabled:
-                cmd += ["src/adapter/wake_worker.c", "src/wake_model.c"]
+                cmd += ["src/adapter/wake_worker.c", "src/adapter/tuner_trace.c",
+                        "src/wake_model.c"]
             cmd += speex + ["-lpthread", "-lm", "-o", str(binary)]
             subprocess.run(cmd, cwd=ROOT, check=True, timeout=30)
             for case in cases if enabled else ["disabled"]:

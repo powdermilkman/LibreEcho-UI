@@ -4,11 +4,14 @@
 const fs = require('fs');
 const vm = require('vm');
 const src = fs.readFileSync(__dirname + '/../web/js/integrations-ui.js', 'utf8');
-const start = src.indexOf('const HOME_ASSISTANT_LOST_AFTER_S');
+const start = src.indexOf('const HOME_ASSISTANT_LOST_NOTICE');
+const app = fs.readFileSync(__dirname + '/../web/js/app.js', 'utf8');
+const haLost = app.match(/function haLost\([^)]*\)\{[^\n]*\}/);
+if (!haLost) throw new Error('haLost not found in app.js');
 const end = src.indexOf('function homeAssistantSetupPanel(');
 if (start < 0 || end < start) throw new Error('reconnect notice not found');
 const ctx = { esc: s => String(s).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';') };
-vm.runInNewContext(src.slice(start, end) + '\nthis.notice=homeAssistantLostNotice;', ctx);
+vm.runInNewContext(haLost[0] + '\n' + src.slice(start, end) + '\nthis.notice=homeAssistantLostNotice;', ctx);
 let failures = 0;
 function check(cond, msg) { console.log((cond ? '  ok: ' : '  FAIL: ') + msg); if (!cond) failures++; }
 const now = 1_800_000_000;

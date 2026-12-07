@@ -43,9 +43,6 @@
    "name": "Privacy"
   },
   {
-   "name": "Assistant"
-  },
-  {
    "name": "Integrations"
   },
   {
@@ -72,414 +69,13 @@
     }
    }
   },
-  "/assistant": {
-   "get": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Read voice-assistant state and latency telemetry",
-    "description": "Reports subscription authentication, wake/STT stream health, measured speech-end-to-first-PCM latency, the configured spoken time format, and stop-without-the-wake-word state (stop_without_wake, stop_listening, stop_windows, stops_heard).",
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   },
-   "put": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Configure the wake-to-reply assistant",
-    "description": "Configures ChatGPT or an OpenAI-compatible local endpoint, model, voice-safe instruction prompt, the spoken time format, and whether wake-to-reply is enabled. API keys are write-only and never returned.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "requestBody": {
-     "required": true,
-     "content": {
-      "application/json": {
-       "schema": {
-        "type": "object",
-        "properties": {
-         "enabled": {
-          "type": "boolean"
-         },
-         "provider": {
-          "type": "string",
-          "enum": [
-           "openai-codex",
-           "openai-compatible"
-          ]
-         },
-         "base_url": {
-          "type": "string",
-          "format": "uri",
-          "description": "Configured OpenAI-compatible endpoint, usually ending in /v1"
-         },
-         "api_key": {
-          "type": "string",
-          "writeOnly": true
-         },
-         "model": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 95
-         },
-         "clock_format": {
-          "type": "string",
-          "enum": [
-           "12",
-           "24"
-          ],
-          "default": "12",
-          "description": "Spoken time format: \"12\" reads times as 1:57 PM, \"24\" as 13:57. Applies to ChatGPT and OpenAI-compatible providers."
-         },
-         "stop_without_wake": {
-          "type": "boolean",
-          "default": false,
-          "description": "While a timer or alarm rings or a reply is playing, a bare \"stop\" (no wake word) ends it. Recognised on the device only; never used with a Wyoming speech server. Off by default."
-         },
-         "prompt": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 2047
-         },
-         "home_location": {
-          "type": "string",
-          "maxLength": 95,
-          "description": "Place name the assistant says back. Not used for lookups; the coordinates are."
-         },
-         "latitude": {
-          "type": "string",
-          "maxLength": 15,
-          "description": "Signed decimal latitude. Omit the field to keep the stored coordinate; an empty or malformed value is rejected with HTTP 400 rather than clearing it."
-         },
-         "longitude": {
-          "type": "string",
-          "maxLength": 15,
-          "description": "Signed decimal longitude. Omit the field to keep the stored coordinate; an empty or malformed value is rejected with HTTP 400 rather than clearing it."
-         },
-         "weather_provider": {
-          "type": "string",
-          "enum": [
-           "open-meteo",
-           "ukmo",
-           "met-no",
-           "off"
-          ],
-          "description": "Weather source for the location: open-meteo (default best-match model), ukmo (UK Met Office UKMO models served through Open-Meteo, keyless), met-no (MET Norway), or off."
-         }
-        }
-       }
-      }
-     }
-    },
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "400": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/live": {
-   "get": {
-    "tags": ["Assistant"],
-    "summary": "Read GPT-Live runtime state",
-    "description": "Returns the live GPT-Live daemon status, including whether the mode is armed, transport metrics, session state, and bounded output counters. session.delegation_failures counts local dispatch failures; session.delegation_delivery_failures separately counts failed result deliveries (saturating at UINT64_MAX). Delivery failure closes the transport with last_end transport_error rather than reporting speaking. Cached results survive close for same-conversation replay; a new wake resets the delegation-id scope. This is runtime state and is not persisted across daemon restarts.",
-    "responses": {
-     "200": {"$ref": "#/components/responses/Success"},
-     "503": {"$ref": "#/components/responses/Error"}
-    }
-   },
-   "put": {
-    "tags": ["Assistant"],
-    "summary": "Arm or disarm GPT-Live",
-    "description": "Arms or disarms the GPT-Live daemon. Arming allows the local wake-word path to start a full-duplex subscription conversation; idle microphone audio is not sent. The request requires X-LibreEcho-CSRF.",
-    "parameters": [{"$ref": "#/components/parameters/Csrf"}],
-    "requestBody": {
-     "required": true,
-     "content": {
-      "application/json": {
-       "schema": {
-        "type": "object",
-        "required": ["enabled"],
-        "properties": {"enabled": {"type": "boolean"}}
-       }
-      }
-     }
-    },
-    "responses": {
-     "200": {"$ref": "#/components/responses/Success"},
-     "400": {"$ref": "#/components/responses/Error"},
-     "503": {"$ref": "#/components/responses/Error"}
-    }
-   }
-  },
-  "/assistant/history": {
-   "get": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Read the bounded voice-turn history collection (voice_history)",
-    "description": "Returns the canonical private voice-turn ring from agentd: at most capacity (10) newest records with history_generation, count and preview_chars, and per-turn id, timestamp, status, transcript_preview, response_preview, truncation flags, stored lengths, timings and a fixed error reason. Transcripts and replies are RAM-only; text is cut on UTF-8 codepoint boundaries. Full text comes from GET /assistant/history/{id}. Clients discard cached rows when history_generation changes.",
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   },
-   "delete": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Clear the canonical voice-turn ring (voice_history_clear)",
-    "description": "Scrubs the canonical RAM ring immediately and bumps history_generation. Requires the CSRF token.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/history/{id}": {
-   "get": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Read one full voice-turn record (voice_history_entry)",
-    "description": "Returns the bounded full transcript and response for one record id from GET /assistant/history. The id must be a positive decimal integer; a non-numeric id or an unknown id is 404. Text is bounded and codepoint-safe and the serialized error reason is always a fixed status reason, never provider text.",
-    "parameters": [
-     {
-      "name": "id",
-      "in": "path",
-      "required": true,
-      "schema": {
-       "type": "integer",
-       "minimum": 1
-      }
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "404": {
-      "$ref": "#/components/responses/Error"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "502": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/latency": {
-   "get": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Read the legacy latency history (unchanged shape, Simulation page)",
-    "description": "Preserved alias for the twelve-record device-measured latency history the Simulation page depends on. Its old shape is kept: history_generation plus timing-only turns (at_ms, first_pcm_ms, and related timings). This legacy timing ring is persisted by agentd and restored after restart; the canonical GET /assistant/history ring is RAM-only. New UI should use GET /assistant/history.",
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/history/clear": {
-   "post": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Clear device-side voice turn history",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/auth/poll": {
-   "post": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Check ChatGPT device-login completion",
-    "description": "Polls at the server-provided interval and stores successful OAuth credentials in the device's private persistent secret store.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "502": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/auth/start": {
-   "post": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Start ChatGPT subscription device login",
-    "description": "Returns a verification URL and user code. LibreEcho does not request an OpenAI API key.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "502": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/logout": {
-   "post": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Disconnect the ChatGPT subscription",
-    "description": "Deletes the locally stored OAuth credentials and disables authenticated requests until device login is completed again.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "502": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/assistant/respond": {
-   "post": {
-    "tags": [
-     "Assistant"
-    ],
-    "summary": "Stream a text request into spoken playback",
-    "description": "Sends text through the configured subscription provider, segments streamed response text at voice-safe boundaries, and queues it on the local announcement bus.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "requestBody": {
-     "required": true,
-     "content": {
-      "application/json": {
-       "schema": {
-        "type": "object",
-        "required": [
-         "text"
-        ],
-        "properties": {
-         "text": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 4095
-         }
-        }
-       }
-      }
-     }
-    },
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "400": {
-      "$ref": "#/components/responses/Error"
-     },
-     "502": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
   "/audio": {
    "get": {
     "tags": [
      "Audio"
     ],
     "summary": "Read audio state",
-    "description": "Returns available audio state, including volume_leveling (experimental music automatic volume leveling, false by default) and the separate reply volume: reply_volume (0-100, the level spoken replies, announcements and chimes play at; equal to volume while following) and reply_volume_custom (false while replies follow the master volume, the default) and microphone_mix (how the microphone array is mixed for voice: beamformer, the default, average or single) and microphone_lane (the array microphone used by single: 0-6, or -1 for automatic), eq (the owner four-band equaliser: {preset, bass, low_mid, high_mid, treble}, bands in dB from -6 to 6 in 0.5 steps; preset is flat, bass_boost, treble_boost, vocal, loudness, late_night, warm or custom and names the values only while they match) and boost_db (speaker boost: 0, 3 or 6). On images without audiod, the 200 response contains data.available=false and data.unavailable=true; this is an expected capability result, not an HTTP error.",
+    "description": "Returns available audio state, including volume_leveling (experimental music automatic volume leveling, false by default) and the separate reply volume: reply_volume (0-100, the level spoken replies, announcements and chimes play at; equal to volume while following) and reply_volume_custom (false while replies follow the master volume, the default) and duck_percent (the residual media level while music is ducked under higher-priority audio such as voice turns and announcements, percent 0-100) and duck_percent_custom (false while the audio engine's compiled default applies) and microphone_mix (how the microphone array is mixed for voice: beamformer, the default, average or single) and microphone_lane (the array microphone used by single: 0-6, or -1 for automatic) and eq (the owner four-band equaliser: {preset, bass, low_mid, high_mid, treble}, bands in dB from -6 to 6 in 0.5 steps; preset is flat, bass_boost, treble_boost, vocal, loudness, late_night, warm or custom and names the values only while they match) and boost_db (speaker boost: 0, 3 or 6). On images without audiod, the 200 response contains data.available=false and data.unavailable=true; this is an expected capability result, not an HTTP error.",
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
@@ -494,7 +90,7 @@
      "Audio"
     ],
     "summary": "Update volume, reply volume, equaliser, speaker boost, microphone state, announcement voice, or music volume leveling",
-  "description": "Accepts any of volume (0-100), microphone_gain (0-100), microphone_muted (boolean), microphone_mix (beamformer, average or single; persisted, and applied to the running voice stream at once), microphone_lane (-1 automatic or 0-6 for one array microphone, used by single; persisted; out of range is rejected with 400), tts_voice, and volume_leveling (boolean: experimental stock-style music automatic volume leveling, off by default; persisted). A non-boolean volume_leveling is rejected with 400. reply_volume (integer 0-100) gives assistant replies, announcements and chimes their own level, persisted; reply_volume_custom false returns them to the master volume. Alarms, music and other media always use volume. An out-of-range or non-integer reply_volume, a non-boolean reply_volume_custom, or reply_volume_custom true without reply_volume is rejected with 400 before any change. An unknown microphone_mix is rejected with 400. eq is an object with any subset of bass, low_mid, high_mid and treble (numbers -6 to 6 dB in steps of 0.5; bands left out keep their value) and preset (flat, bass_boost, treble_boost, vocal, loudness, late_night, warm or custom; a named preset sets its own four values, which bands sent with it override; the name is display only). boost_db (0, 3 or 6) sets the speaker boost ahead of the speaker protection. Both are persisted by audiod and published for the audio engine as tone.conf and boost.conf, absent while flat / 0 dB. An out-of-range, off-step or non-number band, an unknown band or preset, or a boost_db other than 0, 3 or 6 is rejected with 400 before any change.",
+  "description": "Accepts any of volume (0-100), microphone_gain (0-100), microphone_muted (boolean), microphone_mix (beamformer, average or single; persisted, and applied to the running voice stream at once), microphone_lane (-1 automatic or 0-6 for one array microphone, used by single; persisted; out of range is rejected with 400), tts_voice, and volume_leveling (boolean: experimental stock-style music automatic volume leveling, off by default; persisted). A non-boolean volume_leveling is rejected with 400. reply_volume (integer 0-100) gives assistant replies, announcements and chimes their own level, persisted; reply_volume_custom false returns them to the master volume. Alarms, music and other media always use volume. An out-of-range or non-integer reply_volume, a non-boolean reply_volume_custom, or reply_volume_custom true without reply_volume is rejected with 400 before any change. duck_percent (integer 0-100) sets the residual media level while ducked under higher-priority audio such as voice turns and announcements, persisted and published for the audio engine as duck.volume; while it is set, a Home Assistant voice turn also keeps media ducked from the wake word to the end of the reply. duck_percent_custom false (the default) returns it to the engine's compiled default with no voice-turn hold. An out-of-range or non-integer duck_percent, a non-boolean duck_percent_custom, or duck_percent_custom true without duck_percent is rejected with 400 before any change. An unknown microphone_mix is rejected with 400. eq is an object with any subset of bass, low_mid, high_mid and treble (numbers -6 to 6 dB in steps of 0.5; bands left out keep their value) and preset (flat, bass_boost, treble_boost, vocal, loudness, late_night, warm or custom; a named preset sets its own four values, which bands sent with it override; the name is display only). boost_db (0, 3 or 6) sets the speaker boost ahead of the speaker protection. Both are persisted by audiod and published for the audio engine as tone.conf and boost.conf, absent while flat / 0 dB. An out-of-range, off-step or non-number band, an unknown band or preset, or a boost_db other than 0, 3 or 6 is rejected with 400 before any change.",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -564,115 +160,6 @@
      "Audio"
     ],
     "summary": "Stop the active spoken announcement",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "501": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/audio/noise": {
-   "post": {
-    "tags": [
-     "Audio"
-    ],
-    "summary": "Start the sleep-noise generator",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "requestBody": {
-     "required": true,
-     "content": {
-      "application/json": {
-       "schema": {
-        "type": "object",
-        "required": [],
-        "properties": {
-         "colour": {
-          "type": "string",
-          "enum": [
-           "white",
-           "pink",
-           "brown"
-          ],
-          "default": "white"
-         },
-         "level": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 100,
-          "default": 40
-         },
-         "minutes": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 600,
-          "default": 0,
-          "description": "Sleep timer; 0 plays until stopped."
-         },
-         "source": {
-          "type": "string",
-          "enum": [
-           "white",
-           "pink",
-           "brown",
-           "heartbeat"
-          ],
-          "description": "Additive generator selector; supersedes colour when both are given."
-         },
-         "bed": {
-          "type": "string",
-          "enum": [
-           "none",
-           "pink",
-           "brown"
-          ],
-          "description": "Optional background bed under the source."
-         },
-         "tempo": {
-          "type": "integer",
-          "minimum": 40,
-          "maximum": 100,
-          "description": "Heartbeat tempo in bpm."
-         },
-         "fade_seconds": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 600,
-          "description": "Fade-in/out; must not exceed a positive minutes timer. All values are a sound effect only, with no medical claim, and never change the master volume."
-         }
-        }
-       }
-      }
-     }
-    },
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "400": {
-      "$ref": "#/components/responses/Error"
-     },
-     "501": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   },
-   "delete": {
-    "tags": [
-     "Audio"
-    ],
-    "summary": "Stop the sleep-noise generator",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -826,6 +313,60 @@
             }
            }
           }
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "501": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/audio/room/ident": {
+   "post": {
+    "tags": [
+     "Audio"
+    ],
+    "summary": "Play this Echo's identifying chord",
+    "description": "Plays tones sine tones for tone_ms (see GET /audio/room ident); tone k of slot s of n is low_hz + round(span_hz*(k*n+s)/(tones*n)) Hz. Used to find which of several Echos a phone is nearest. 503 when the output is unavailable or a calibration signal is already playing.",
+    "parameters": [
+     {
+      "$ref": "#/components/parameters/Csrf"
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "slot",
+         "slots"
+        ],
+        "properties": {
+         "slot": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 7
+         },
+         "slots": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8
          }
         }
        }
@@ -1207,20 +748,6 @@
     }
    }
   },
-  "/baby-monitor": {
-   "get": {
-    "tags": [
-     "Audio"
-    ],
-    "summary": "List capture-capable microphone sources",
-    "description": "Returns the Echo 9-lane transport endpoint, the seven verified microphone lanes, and the seven-entry logical miccal contract. Values are read from /proc/idme/miccal.* with 16384 as the fallback. Raw browser monitoring does not apply logical gains until physical geometry ordering is verified; audio is never recorded.",
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     }
-    }
-   }
-  },
   "/microphones/beams": {
    "get": {
     "tags": [
@@ -1231,65 +758,6 @@
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/baby-monitor/stream": {
-   "get": {
-    "tags": [
-     "Audio"
-    ],
-    "summary": "Stream selected microphone audio",
-    "description": "Streams microphone audio at 16 kHz using HTTP chunked transfer encoding. The shared calibrated lane is audio/L16 and the raw fallback is audio/L24; both also carry the X-LibreEcho-Audio contract header and omit Content-Length because the stream is live. When the wake-word service is running, the endpoint subscribes to its shared calibrated mono stream (pcm_s16_le, one channel) so baby monitoring does not open a second ALSA capture. If wake-word is unavailable, it falls back to the selected verified raw microphone lane using the 9-channel packed signed 24-bit little-endian PCM container (pcm_s24_3le) carrying sign-extended 16-bit samples; lanes 7 and 8 are inactive or reserved. The source query value is card:device and channel selects 0 through 6. Authentication is applied when enabled.",
-    "parameters": [
-     {
-      "name": "source",
-      "in": "query",
-      "required": true,
-      "schema": {
-       "type": "string",
-       "pattern": "^[0-9]{1,2}:[0-9]{1,2}$"
-      }
-     },
-     {
-      "name": "channel",
-      "in": "query",
-      "required": false,
-      "schema": {
-       "type": "integer",
-       "minimum": 0,
-       "maximum": 6,
-       "default": 0
-      }
-     }
-    ],
-    "responses": {
-     "200": {
-      "description": "Chunked PCM audio; format is declared by X-LibreEcho-Audio",
-      "content": {
-       "audio/L16": {
-        "schema": {
-         "type": "string",
-         "format": "binary"
-        }
-       },
-       "audio/L24": {
-        "schema": {
-         "type": "string",
-         "format": "binary"
-        }
-       }
-      }
-     },
-     "400": {
-      "$ref": "#/components/responses/Error"
-     },
-     "501": {
-      "$ref": "#/components/responses/Error"
      },
      "503": {
       "$ref": "#/components/responses/Error"
@@ -1526,7 +994,7 @@
      "LED and buttons"
     ],
     "summary": "Update button mappings, cues, action, and brightness",
-    "description": "At least one recognized button field is required. All supplied fields are validated before applying the update. `tones` is a boolean; `action` is one of `sound`, `noise`, `listen`, `playpause`, or `disabled` (`noise` toggles a sleep sound: white noise until the next press; `listen` starts a voice request as if the wake word had been heard; `playpause` pauses and resumes internet radio and stops and restarts a sleep sound); `action_long` is `same` (the default: no separate long press, the button acts when pressed) or any `action` value, run when the action button is held for 800 ms, in which case a quicker press runs `action` on release; `action_sounds` is a comma-separated rotation list of lowercase sound names, each 1–48 characters; `action_brightness` and `mute_brightness` are integers from 0 through 100. Missing, malformed, or out-of-range settings return 400. Persistence failure returns 503 and preserves prior preferences.",
+    "description": "At least one recognized button field is required. All supplied fields are validated before applying the update. `tones` is a boolean; `action` is one of `sound`, `listen`, `playpause`, or `disabled` (`listen` starts a voice request as if the wake word had been heard; `playpause` pauses and resumes internet radio); `action_long` is `same` (the default: no separate long press, the button acts when pressed) or any `action` value, run when the action button is held for 800 ms, in which case a quicker press runs `action` on release; `action_sounds` is a comma-separated rotation list of lowercase sound names, each 1–48 characters; `action_brightness` and `mute_brightness` are integers from 0 through 100. Missing, malformed, or out-of-range settings return 400. Persistence failure returns 503 and preserves prior preferences.",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -1544,6 +1012,7 @@
          {"required": ["short_press"]},
          {"required": ["long_press"]},
          {"required": ["tones"]},
+         {"required": ["knock_commands"]},
          {"required": ["action"]},
          {"required": ["action_long"]},
          {"required": ["action_sounds"]},
@@ -1562,13 +1031,18 @@
          "tones": {
           "type": "boolean"
          },
+         "knock_commands": {
+          "type": "boolean",
+          "description": "Two knocks on the table or the top of the device silence a ringing timer, end a reply or play/pause; knocks are also sent to Home Assistant as a Knock event."
+         },
          "action": {
           "type": "string",
           "enum": [
            "sound",
-           "noise",
            "listen",
            "playpause",
+           "next",
+           "previous",
            "disabled"
           ]
          },
@@ -1577,9 +1051,10 @@
           "enum": [
            "same",
            "sound",
-           "noise",
            "listen",
            "playpause",
+           "next",
+           "previous",
            "disabled"
           ]
          },
@@ -1756,91 +1231,6 @@
     }
    }
   },
-  "/news": {
-   "get": {
-    "tags": [
-     "System"
-    ],
-    "summary": "Read LibreEcho News",
-    "description": "Off by default. When on, returns the validated cached feed and starts a background refresh if one is due (12 h, 1 h after a failure). Never waits for the network.",
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     }
-    }
-   },
-   "put": {
-    "tags": [
-     "System"
-    ],
-    "summary": "Turn LibreEcho News on or off",
-    "description": "enabled is a single top-level boolean. Off deletes the cached copy.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "requestBody": {
-     "required": true,
-     "content": {
-      "application/json": {
-       "schema": {
-        "type": "object",
-        "required": [
-         "enabled"
-        ],
-        "properties": {
-         "enabled": {
-          "type": "boolean"
-         }
-        }
-       }
-      }
-     }
-    },
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "400": {
-      "$ref": "#/components/responses/Error"
-     },
-     "500": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/news/refresh": {
-   "post": {
-    "tags": [
-     "System"
-    ],
-    "summary": "Refresh LibreEcho News now",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "responses": {
-     "202": {
-      "$ref": "#/components/responses/Success"
-     },
-     "409": {
-      "$ref": "#/components/responses/Error"
-     },
-     "429": {
-      "$ref": "#/components/responses/Error"
-     },
-     "501": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
   "/config/export": {
    "get": {
     "tags": [
@@ -1905,6 +1295,88 @@
       "$ref": "#/components/responses/Success"
      },
      "404": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/voice-sounds": {
+   "get": {
+    "tags": [
+     "Audio"
+    ],
+    "summary": "Voice sounds of the Home Assistant satellite",
+    "description": "Master switch, one switch per earcon (listen, followup, end, error) how long a follow-up waits for speech (followup_seconds, 2-15), and whisper replies (whisper, whisper_volume 10-100 % of the reply level).",
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "Audio"
+    ],
+    "summary": "Change voice sounds",
+    "description": "Changes only the named fields. Switches are booleans; followup_seconds is an integer from 2 to 15; whisper_volume is an integer from 10 to 100. The satellite applies the change within about two seconds.",
+    "security": [
+     {
+      "BearerAuth": []
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         },
+         "listen": {
+          "type": "boolean"
+         },
+         "followup": {
+          "type": "boolean"
+         },
+         "end": {
+          "type": "boolean"
+         },
+         "error": {
+          "type": "boolean"
+         },
+         "followup_seconds": {
+          "type": "integer",
+          "minimum": 2,
+          "maximum": 15
+         },
+         "whisper": {
+          "type": "boolean"
+         },
+         "whisper_volume": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 100
+         }
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "$ref": "#/components/responses/Success"
+     },
+     "400": {
+      "$ref": "#/components/responses/Error"
+     },
+     "503": {
       "$ref": "#/components/responses/Error"
      }
     }
@@ -2842,26 +2314,6 @@
     }
    }
   },
-  "/spotify": {
-   "get": {
-    "tags": [
-     "Integrations"
-    ],
-    "summary": "Read Spotify Connect status",
-    "description": "Returns whether the Spotify Connect daemon is installed in the image, whether it is enabled, whether it is playing, the device name shown in Spotify, and its current status. The device name is escaped as JSON and may contain quotes or backslashes. This endpoint is read-only; unsupported methods, including HEAD, receive 405.",
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "501": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
   "/sendspin": {
    "get": {
     "tags": [
@@ -3212,7 +2664,7 @@
      "Integrations"
     ],
     "summary": "Enable or disable an integration",
-    "description": "The home-assistant integration bit 1 selects only ESPHome native API on TCP 6053. Enabling saves the previous Local/Custom selection; disabling restores it (Local when none was saved). Local/Custom engine settings are preserved. Linux activation may return 202/pending; concurrent voice changes receive 409. Failures roll back persisted voice intent and the previous service graph; missing esphomed returns 501. HA clears local_only because microphone audio leaves the device after wake.",
+    "description": "The home-assistant integration bit 1 selects only ESPHome native API on TCP 6053. Enabling selects the home-assistant voice mode; disabling selects off. Linux activation may return 202/pending; concurrent voice changes receive 409. Failures roll back persisted voice intent and the previous service graph; missing esphomed returns 501. HA clears local_only because microphone audio leaves the device after wake.",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -3267,7 +2719,7 @@
      "LED and buttons"
     ],
     "summary": "Read LED state",
-    "description": "Returns available LED state. On images without ledd, the 200 response contains data.available=false and data.unavailable=true. The data object also carries idle_mode and the sleep_light, output (effective_brightness/frame_load/max_load/limited/slew_limited) and music (active/grammar/mood/effect/session) objects, matching ledd status exactly.",
+    "description": "Returns available LED state. On images without ledd, the 200 response contains data.available=false and data.unavailable=true. The data object also carries idle_mode and the sleep_light, output (effective_brightness/frame_load/max_load/limited/slew_limited) and music (active/grammar/mood/effect/session) objects, matching ledd status exactly. speech_reactive is the stored preference for the ring following the assistant's voice while a reply plays (default true) and speech_style its look: glow (default), bloom or drift. ring_aim (default true) leans the listening pulse and the speaking look towards the talker, from micd's beam direction.",
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
@@ -3281,7 +2733,7 @@
     "tags": [
      "LED and buttons"
     ],
-    "summary": "Update LED colour, brightness or music visualizer preference",
+    "summary": "Update LED colour, brightness, music visualizer, speech_reactive, speech_style (glow, bloom, drift) or ring_aim preference",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -3302,8 +2754,8 @@
     "tags": [
      "LED"
     ],
-    "summary": "Read do-not-disturb",
-    "description": "Reports whether the do-not-disturb switch is on. While on, chimes, press tones, wake chirps and action samples are silenced, Home Assistant announcements are acknowledged without playing, and the ring shows the do-not-disturb theme. Timer alarms still ring.",
+    "summary": "Read do not disturb",
+    "description": "One mode with an optional daily schedule (minutes past local midnight). data: enabled (on now), until (unix seconds of the next automatic change, 0 if none), schedule, start_minute, end_minute, ring (dim, off or night_light), pulse, quiet_brightness, indicator, announcements. While on, chimes, press tones, wake chirps, voice tones and action samples are silenced, Home Assistant announcements are acknowledged without playing unless allowed, and the ring is capped to quiet_brightness and rests as chosen. Timer alarms still ring.",
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
@@ -3317,8 +2769,8 @@
     "tags": [
      "LED"
     ],
-    "summary": "Turn do-not-disturb on or off",
-    "description": "Persists the switch, applies it to the audio and LED daemons, and reports the saved state. Timer alarms are never silenced.",
+    "summary": "Change do not disturb",
+    "description": "Send only the settings to change; unknown members or out-of-range values are 400. enabled switches the mode now and, with the schedule on, holds until the next start or end. Changing schedule, start_minute or end_minute drops a hand-made change so the schedule applies at once. Replaces the removed /led/night and /led/sleep.",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -3330,11 +2782,44 @@
       "application/json": {
        "schema": {
         "type": "object",
-        "required": [
-         "enabled"
-        ],
+        "additionalProperties": false,
         "properties": {
          "enabled": {
+          "type": "boolean"
+         },
+         "schedule": {
+          "type": "boolean"
+         },
+         "start_minute": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1439
+         },
+         "end_minute": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1439
+         },
+         "ring": {
+          "type": "string",
+          "enum": [
+           "dim",
+           "off",
+           "night_light"
+          ]
+         },
+         "pulse": {
+          "type": "boolean"
+         },
+         "quiet_brightness": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 100
+         },
+         "indicator": {
+          "type": "boolean"
+         },
+         "announcements": {
           "type": "boolean"
          }
         }
@@ -3387,111 +2872,6 @@
       "$ref": "#/components/responses/Error"
      },
      "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/led/sleep": {
-   "put": {
-    "tags": [
-     "LED and buttons"
-    ],
-    "summary": "Configure the sleep light (sleep_light)",
-    "description": "mode is required (off, solid or pulse). Optional brightness 0..20, period_ms 3000..15000, timer_minutes 0..720 and restore_on_boot boolean. A field that is absent keeps the current daemon value; a field that is present but malformed, out of range or duplicated is 400. Returns the extended LED state.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "requestBody": {
-     "$ref": "#/components/requestBodies/JsonObject"
-    },
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "400": {
-      "$ref": "#/components/responses/Error"
-     },
-     "405": {
-      "$ref": "#/components/responses/Error"
-     },
-     "501": {
-      "$ref": "#/components/responses/Error"
-     },
-     "503": {
-      "$ref": "#/components/responses/Error"
-     }
-    }
-   }
-  },
-  "/led/night": {
-   "put": {
-    "tags": [
-     "LED"
-    ],
-    "summary": "Configure night mode",
-    "description": "Night mode caps the ring to a dim theme on a local-time schedule. Because the schedule is local, the device timezone must be correct.",
-    "parameters": [
-     {
-      "$ref": "#/components/parameters/Csrf"
-     }
-    ],
-    "requestBody": {
-     "required": true,
-     "content": {
-      "application/json": {
-       "schema": {
-        "type": "object",
-        "required": [],
-        "properties": {
-         "enabled": {
-          "type": "boolean"
-         },
-         "start_minute": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 1439
-         },
-         "end_minute": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 1439
-         },
-         "r": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 255
-         },
-         "g": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 255
-         },
-         "b": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 255
-         },
-         "brightness": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 100
-         }
-        }
-       }
-      }
-     }
-    },
-    "responses": {
-     "200": {
-      "$ref": "#/components/responses/Success"
-     },
-     "400": {
-      "$ref": "#/components/responses/Error"
-     },
-     "501": {
       "$ref": "#/components/responses/Error"
      }
     }
@@ -3683,59 +3063,6 @@
     }
    }
   },
-  "/peer/proof": {
-   "get": {
-    "tags": ["Network"],
-    "summary": "Signed proof for another paired device",
-    "description": "Device-to-device (#450). Needs no session: another LibreEcho device asks with a fresh nonce and checks the answer with the shared house key. Answered only when Host is one of this device's IPv4 addresses and its plain HTTP port, so the signed host tells the asker which address answered. GET only; every other method goes through normal authentication.",
-    "security": [],
-    "parameters": [{"name": "nonce", "in": "query", "required": true, "schema": {"type": "string", "pattern": "^[0-9a-f]{32}$"}}],
-    "responses": {
-     "200": {"description": "Signed proof", "content": {"application/json": {"schema": {"type": "object", "required": ["ok", "data", "error"], "properties": {"ok": {"type": "boolean"}, "data": {"$ref": "#/components/schemas/PeerProof"}, "error": {"$ref": "#/components/schemas/NullableApiError"}}}}}},
-     "400": {"$ref": "#/components/responses/Error"},
-     "405": {"$ref": "#/components/responses/Error"},
-     "409": {"description": "not_paired: this device has no house key", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/ErrorEnvelope"}}}}
-    }
-   }
-  },
-  "/network/peers": {
-   "get": {
-    "tags": ["Network"],
-    "summary": "List other LibreEcho devices on the local network",
-    "description": "One bounded DNS-SD browse for _libreecho._tcp.local (mDNS legacy-unicast query; answers are collected for one second and repeated requests within three seconds reuse the last answer). At most 16 devices; truncated is true when more answered. Only devices with an SRV record are listed. self marks this device's own record (one of its IPv4 addresses and its HTTP port); advertising is true while this device holds its own lease. When this device is paired (#450) every other listed device is asked for a signed proof in parallel (at most 0.8 s in total) and trust says what came back; without a house key trust is off and nothing is sent. GET only.",
-    "responses": {
-     "200": {
-      "description": "Devices found on the local network",
-      "content": {
-       "application/json": {
-        "schema": {
-         "type": "object",
-         "required": ["ok", "data", "error"],
-         "properties": {
-          "ok": {"type": "boolean"},
-          "data": {
-           "type": "object",
-           "required": ["discoverable", "advertising", "paired", "key_id", "devices", "truncated"],
-           "properties": {
-            "discoverable": {"type": "boolean"},
-            "advertising": {"type": "boolean"},
-            "paired": {"type": "boolean", "description": "This device holds a house key"},
-            "key_id": {"type": "string", "pattern": "^([0-9a-f]{8})?$", "description": "Fingerprint of the house key; empty when not paired"},
-            "devices": {"type": "array", "maxItems": 16, "items": {"$ref": "#/components/schemas/NetworkPeer"}},
-            "truncated": {"type": "boolean"}
-           }
-          },
-          "error": {"$ref": "#/components/schemas/NullableApiError"}
-         }
-        }
-       }
-      }
-     },
-     "405": {"$ref": "#/components/responses/Error"},
-     "503": {"$ref": "#/components/responses/Error"}
-    }
-   }
-  },
   "/network/recovery": {
    "put": {
     "tags": [
@@ -3909,7 +3236,7 @@
       "$ref": "#/components/responses/Error"
      }
     },
-    "description": "Active audiod sleep generators supply source=noise and metadata.title=White Noise, Pink Noise, Brown Noise or Heartbeat only for otherwise unidentified idle/media playback. noise.source is authoritative, with legacy noise.colour fallback; stopped, expired, unknown or unavailable generators supply no label. Named integrations, real media metadata and priority audio retain their presentation. Labels are rebuilt on every request. Noise transport flags are all false; use the Audio page Stop control.\n\nmetadata.station is the station name when internet radio is playing: the name from the stored station list when the URL matches one, otherwise the stream's own icy-name. metadata.title for radio is the ICY StreamTitle the station interleaved into the stream, and is null when the station sends none -- no title is invented from the URL.\n\ntransport reports what this device can actually do to whatever is playing: {play, pause, stop, reason}. pause is always false. A live radio stream has no buffered position to resume from, so radiod can only stop and reconnect; AirPlay and Bluetooth playback is driven by the phone that started it (airplayd exposes status and an enable switch only, and the Bluetooth stack here is an AVRCP target, which answers transport commands and cannot send them). reason is the sentence to show beside a control that is disabled."
+    "description": "metadata.station is the station name when internet radio is playing: the name from the stored station list when the URL matches one, otherwise the stream's own icy-name. metadata.title for radio is the ICY StreamTitle the station interleaved into the stream, and is null when the station sends none -- no title is invented from the URL.\n\ntransport reports what this device can actually do to whatever is playing: {play, pause, stop, reason}. pause is always false. A live radio stream has no buffered position to resume from, so radiod can only stop and reconnect; AirPlay and Bluetooth playback is driven by the phone that started it (airplayd exposes status and an enable switch only, and the Bluetooth stack here is an AVRCP target, which answers transport commands and cannot send them). reason is the sentence to show beside a control that is disabled."
    }
   },
   "/playback/transport": {
@@ -4009,11 +3336,80 @@
     }
    }
   },
+  "/tuner": {
+   "get": {
+    "tags": ["Wake word"],
+    "summary": "Threshold tuner traces",
+    "description": "Renews the tuner's 30 s watch lease and returns {available, watching, now_ms, watch_ms, forget_ms, detectors}. Each detector reports name (wake, wake2, stop), label, control (the setting its threshold moves), now_ms, bucket_ms (200), scores (600 bucket maxima in thousandths, oldest first, -1 where it was not listening), floor, threshold, default, min, max, step and up to 8 peaks {t_ms, score, threshold, fired, clip}. Times are the device's monotonic milliseconds; now_ms at the top level is the time of this response. A peak's clip id is set only when its audio was kept: audio is captured only while the lease is live and deleted 5 minutes after it lapses, on clear, or on restart.",
+    "responses": {
+     "200": {"$ref": "#/components/responses/Success"},
+     "405": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/tuner/{name}": {
+   "put": {
+    "tags": ["Wake word"],
+    "summary": "Set a detector's threshold",
+    "description": "State-changing requests require CSRF. Body: {\"threshold\": 0..1}. The threshold is clamped to the detector's min..max and stepped to its sensitivity (sensitivity 50 is the default threshold; each point lowers it by step), applied live and saved. Returns {name, control, sensitivity, threshold}. 404 for a detector with no current trace; 409 when its threshold has no control.",
+    "parameters": [
+     {"$ref": "#/components/parameters/Csrf"},
+     {"name": "name", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-z0-9]{1,15}$"}}
+    ],
+    "requestBody": {"$ref": "#/components/requestBodies/JsonObject"},
+    "responses": {
+     "200": {"$ref": "#/components/responses/Success"},
+     "400": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "409": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/tuner/clips/{id}": {
+   "get": {
+    "tags": ["Wake word"],
+    "summary": "Play what a detector heard at a peak",
+    "description": "Returns about 1.3 s of 16 kHz mono 16-bit audio ending at the peak, as audio/wav. Unknown or invalid ids return the JSON error envelope with 404.",
+    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-z0-9]{1,15}-[0-9]{1,10}$"}}],
+    "responses": {
+     "200": {"description": "WAV clip", "content": {"audio/wav": {"schema": {"type": "string", "format": "binary"}}}},
+     "404": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/tuner/clips/{id}/keep": {
+   "post": {
+    "tags": ["Wake word"],
+    "summary": "Keep a peak's audio for wake word training",
+    "description": "State-changing requests require CSRF. Copies the peak's clip into the wake word training clips (/voice/clips) as kind wake (a peak that fired) or near (a near miss, the default), where the owner labels it. Works whether or not clip capture is switched on. Returns {id, kind}.",
+    "parameters": [{"$ref": "#/components/parameters/Csrf"}, {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-z0-9]{1,15}-[0-9]{1,10}$"}}],
+    "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "properties": {"kind": {"type": "string", "enum": ["wake", "near"]}}}}}},
+    "responses": {
+     "200": {"$ref": "#/components/responses/Success"},
+     "400": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"},
+     "405": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/tuner/clear": {
+   "post": {
+    "tags": ["Wake word"],
+    "summary": "Delete the tuner's audio now",
+    "description": "State-changing requests require CSRF. Deletes every peak clip and forgets the peaks; scores stay.",
+    "parameters": [{"$ref": "#/components/parameters/Csrf"}],
+    "responses": {
+     "200": {"$ref": "#/components/responses/Success"},
+     "405": {"$ref": "#/components/responses/Error"},
+     "501": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
   "/voice/clips": {
    "get": {
     "tags": ["Privacy"],
-    "summary": "List wake near-miss clips",
-    "description": "Reports whether near-miss clip capture is enabled (off by default), the store limits, and the saved clips newest first. Clips are 16 kHz mono WAV files kept under /data with mode 0600.",
+    "summary": "List wake training clips",
+    "description": "Reports whether near-miss and accepted-wake clip capture are enabled (both off by default), labelled clip counts, the store limits, and the saved clips newest first. Kinds are near, wake, pos (labelled wake word) and neg (labelled not the wake word). Clips are 16 kHz mono WAV files kept under /data with mode 0600.",
     "responses": {
      "200": {"$ref": "#/components/responses/Success"},
      "405": {"$ref": "#/components/responses/Error"}
@@ -4021,14 +3417,50 @@
    },
    "put": {
     "tags": ["Privacy"],
-    "summary": "Enable or disable wake near-miss clips",
-    "description": "State-changing requests require CSRF. Body: {\"near_miss_enabled\": true|false}. Disabling stops new clips; saved clips stay until deleted.",
+    "summary": "Enable or disable wake training clips",
+    "description": "State-changing requests require CSRF. Body: {\"near_miss_enabled\": true|false, \"wake_enabled\": true|false}; either may be omitted to keep its saved value. Disabling stops new clips; saved clips stay until deleted.",
     "parameters": [{"$ref": "#/components/parameters/Csrf"}],
     "requestBody": {"$ref": "#/components/requestBodies/JsonObject"},
     "responses": {
      "200": {"$ref": "#/components/responses/Success"},
      "400": {"$ref": "#/components/responses/Error"},
      "405": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/voice/clips/upload": {
+   "get": {
+    "tags": ["Privacy"],
+    "summary": "Wake clip upload server settings and last result",
+    "description": "Reports enabled, url, device, delete_after, token_set (never the token), last_success, last_attempt, last_error (curl exit code), sent and failed. When enabled, new and relabelled clips are POSTed as multipart/form-data (clip, id, kind, device) with a Bearer token.",
+    "responses": {
+     "200": {"$ref": "#/components/responses/Success"},
+     "405": {"$ref": "#/components/responses/Error"}
+    }
+   },
+   "put": {
+    "tags": ["Privacy"],
+    "summary": "Change the wake clip upload server",
+    "description": "State-changing requests require CSRF. Body: any of url (http/https, empty turns uploads off), token (write-only, empty forgets it), device (empty uses the hostname) and delete_after.",
+    "parameters": [{"$ref": "#/components/parameters/Csrf"}],
+    "requestBody": {"$ref": "#/components/requestBodies/JsonObject"},
+    "responses": {
+     "200": {"$ref": "#/components/responses/Success"},
+     "400": {"$ref": "#/components/responses/Error"},
+     "405": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/voice/clips/upload/send": {
+   "post": {
+    "tags": ["Privacy"],
+    "summary": "Upload every saved wake clip now",
+    "description": "State-changing requests require CSRF. Returns the number of clips queued; 409 when no upload server is set.",
+    "parameters": [{"$ref": "#/components/parameters/Csrf"}],
+    "responses": {
+     "200": {"$ref": "#/components/responses/Success"},
+     "409": {"$ref": "#/components/responses/Error"},
+     "503": {"$ref": "#/components/responses/Error"}
     }
    }
   },
@@ -4063,6 +3495,23 @@
      {"$ref": "#/components/parameters/Csrf"},
      {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-z]{1,8}-[0-9]{10}-[0-9]{4}$"}}
     ],
+    "responses": {
+     "200": {"$ref": "#/components/responses/Success"},
+     "400": {"$ref": "#/components/responses/Error"},
+     "404": {"$ref": "#/components/responses/Error"}
+    }
+   }
+  },
+  "/voice/clips/{id}/label": {
+   "post": {
+    "tags": ["Privacy"],
+    "summary": "Label one wake clip for training",
+    "description": "State-changing requests require CSRF. Body: {\"label\": \"positive\"|\"negative\"}. Renames the clip to kind pos or neg and returns its new id.",
+    "parameters": [
+     {"$ref": "#/components/parameters/Csrf"},
+     {"name": "id", "in": "path", "required": true, "schema": {"type": "string", "pattern": "^[a-z]{1,8}-[0-9]{10}-[0-9]{4}$"}}
+    ],
+    "requestBody": {"$ref": "#/components/requestBodies/JsonObject"},
     "responses": {
      "200": {"$ref": "#/components/responses/Success"},
      "400": {"$ref": "#/components/responses/Error"},
@@ -5097,6 +4546,97 @@
     }
    }
   },
+  "/home-assistant/options": {
+   "get": {
+    "tags": ["Assistant"],
+    "summary": "Read the optional Home Assistant satellite features",
+    "description": "The owner options of the ESPHome satellite, stored as esphome_* booleans in the web configuration. An absent option reads as false.",
+    "responses": {
+     "200": {
+      "description": "Stored options",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["ok", "data", "error"],
+         "properties": {
+          "ok": {"type": "boolean"},
+          "data": {
+           "type": "object",
+           "required": ["server_wake", "bluetooth_proxy", "speech_text_sensors", "room_level_sensor", "sound_activity_sensor", "voice_heard_sensor", "sound_events", "reloaded"],
+           "properties": {
+            "server_wake": {"type": "boolean", "description": "Home Assistant runs wake word detection on a continuous microphone stream instead of the device."},
+            "bluetooth_proxy": {"type": "boolean", "description": "Experimental: forward Bluetooth Low Energy advertisements to Home Assistant."},
+            "speech_text_sensors": {"type": "boolean", "description": "Offer the Last transcript and Last reply text sensors."},
+            "room_level_sensor": {"type": "boolean", "description": "Offer the Room level sensor (dBFS)."}, "sound_activity_sensor": {"type": "boolean", "description": "Offer the Sound activity and Restlessness sensors (esphome_sound_activity_sensor)."}, "voice_heard_sensor": {"type": "boolean", "description": "Offer the Voice heard binary sensor (esphome_voice_heard_sensor)."}, "sound_events": {"type": "boolean", "description": "Offer the Sound event entity; stored as sound_events, the key soundd also reads."},
+            "reloaded": {"type": "boolean", "description": "True when this request saved a change and asked a running satellite to reload. Always false on GET."}
+           }
+          },
+          "error": {"$ref": "#/components/schemas/NullableApiError"}
+         }
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": ["Assistant"],
+    "summary": "Switch optional Home Assistant satellite features",
+    "description": "Saves the named options and leaves the others unchanged. A running satellite is asked to reload, so Home Assistant reconnects. Does not restart the voice pipeline.",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "minProperties": 1,
+        "properties": {
+          "server_wake": {"type": "boolean", "description": "Home Assistant runs wake word detection on a continuous microphone stream instead of the device."},
+          "bluetooth_proxy": {"type": "boolean", "description": "Experimental: forward Bluetooth Low Energy advertisements to Home Assistant."},
+          "speech_text_sensors": {"type": "boolean", "description": "Offer the Last transcript and Last reply text sensors."},
+          "room_level_sensor": {"type": "boolean", "description": "Offer the Room level sensor (dBFS)."}, "sound_activity_sensor": {"type": "boolean", "description": "Offer the Sound activity and Restlessness sensors (esphome_sound_activity_sensor)."}, "voice_heard_sensor": {"type": "boolean", "description": "Offer the Voice heard binary sensor (esphome_voice_heard_sensor)."}, "sound_events": {"type": "boolean", "description": "Offer the Sound event entity; stored as sound_events, the key soundd also reads."}
+        }
+       }
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "Stored options",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": ["ok", "data", "error"],
+         "properties": {
+          "ok": {"type": "boolean"},
+          "data": {
+           "type": "object",
+           "required": ["server_wake", "bluetooth_proxy", "speech_text_sensors", "room_level_sensor", "sound_activity_sensor", "voice_heard_sensor", "sound_events", "reloaded"],
+           "properties": {
+            "server_wake": {"type": "boolean", "description": "Home Assistant runs wake word detection on a continuous microphone stream instead of the device."},
+            "bluetooth_proxy": {"type": "boolean", "description": "Experimental: forward Bluetooth Low Energy advertisements to Home Assistant."},
+            "speech_text_sensors": {"type": "boolean", "description": "Offer the Last transcript and Last reply text sensors."},
+            "room_level_sensor": {"type": "boolean", "description": "Offer the Room level sensor (dBFS)."}, "sound_activity_sensor": {"type": "boolean", "description": "Offer the Sound activity and Restlessness sensors (esphome_sound_activity_sensor)."}, "voice_heard_sensor": {"type": "boolean", "description": "Offer the Voice heard binary sensor (esphome_voice_heard_sensor)."}, "sound_events": {"type": "boolean", "description": "Offer the Sound event entity; stored as sound_events, the key soundd also reads."},
+            "reloaded": {"type": "boolean", "description": "True when this request saved a change and asked a running satellite to reload. Always false on GET."}
+           }
+          },
+          "error": {"$ref": "#/components/schemas/NullableApiError"}
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "No known option was given, or a value is not a boolean"
+     },
+     "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
   "/home-assistant": {
    "get": {
     "tags": ["Assistant"],
@@ -5181,11 +4721,11 @@
     "tags": [
      "Assistant"
     ],
-    "summary": "Read speech pipeline configuration and endpoint health",
-    "description": "Reports Local/Custom speech engines and saved Wyoming Whisper/Piper endpoints. Home Assistant uses only ESPHome native API on TCP 6053; ready and connected come from the live esphomed status file, not listening-port inference. Custom endpoints are not probed in HA mode. restart.state is ready, pending, or failed; restart.error reports transition or rollback failure.",
+    "summary": "Read voice pipeline state",
+    "description": "Home Assistant is the only voice pipeline; mode is home-assistant or off. Home Assistant uses the ESPHome native API on TCP 6053; ready and connected come from the live esphomed status file, not listening-port inference. restart.state is ready, pending, or failed; restart.error reports transition or rollback failure.",
     "responses": {
      "200": {
-      "description": "Speech pipeline and persisted listening settings",
+      "description": "Voice pipeline state and persisted listening settings",
       "content": {
        "application/json": {
         "schema": {
@@ -5200,8 +4740,8 @@
     "tags": [
      "Assistant"
     ],
-    "summary": "Configure and activate the speech pipeline",
-    "description": "Persists and applies Local, Custom, or Home Assistant mode. Custom Wyoming Whisper/Piper clients remain available. HA uses libreecho-esphomed on TCP 6053 and retains Local/Custom settings. Selecting HA records the prior Local/Custom mode; disabling the integration restores it. Linux activation returns 202/pending; concurrent voice changes receive 409. A failed transition restores prior persisted voice intent and the running service graph without reverting unrelated settings. Missing ESPHome daemon returns 501. All mutations require CSRF.",
+    "summary": "Turn the Home Assistant voice pipeline on or off",
+    "description": "Persists and applies home-assistant or off, and the noise suppression setting. home-assistant runs libreecho-esphomed on TCP 6053 and sets integration bit 1; off stops it and clears the bit. Linux activation returns 202/pending; concurrent voice changes receive 409. A failed transition restores prior persisted voice intent and the running service graph without reverting unrelated settings. Missing ESPHome daemon returns 501. All mutations require CSRF.",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -5213,52 +4753,17 @@
       "application/json": {
        "schema": {
         "type": "object",
-        "required": [
-         "mode"
-        ],
         "properties": {
          "mode": {
           "type": "string",
           "enum": [
-           "local",
-           "custom",
-           "home-assistant"
+           "home-assistant",
+           "off"
           ]
-         },
-         "stt_wyoming_uri": {
-          "type": "string",
-          "pattern": "^tcp://.+:[0-9]+$"
-         },
-         "stt_model": {
-          "type": "string",
-          "example": "whisper-small"
-         },
-         "tts_wyoming_uri": {
-          "type": "string",
-          "pattern": "^tcp://.+:[0-9]+$"
-         },
-         "tts_voice": {
-          "type": "string",
-          "example": "en_GB-alan-medium"
-         },
-         "max_utterance_ms": {
-          "type": "integer",
-          "minimum": 2000,
-          "maximum": 20000
-         },
-         "end_silence_ms": {
-          "type": "integer",
-          "minimum": 200,
-          "maximum": 3000
-         },
-         "vad_floor_rms": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 1024
          },
          "noise_suppression": {
           "type": "boolean",
-          "description": "Run the on-device noise suppressor on the speech sent to the assistant (Home Assistant or the local pipeline). Off by default; restarts the voice pipeline like the other listening fields."
+          "description": "Run the on-device noise suppressor on the speech sent to Home Assistant. Off by default; restarts the voice pipeline."
          }
         }
        }
@@ -5399,7 +4904,7 @@
         "Wake word"
       ],
       "summary": "Select a wake model",
-      "description": "Selects a committed model folder, or the stock model with alexa_v0.1. The choice is saved on the device and applies when the wake service next starts.",
+      "description": "Selects a committed model folder by folder name, or the stock model with alexa. The choice is saved on the device and applies when the wake service next starts.",
       "parameters": [
         {
           "$ref": "#/components/parameters/Csrf"
@@ -5486,7 +4991,7 @@
         "Wake word"
       ],
       "summary": "Upload one chunk of a model file",
-      "description": "Stages one base64 chunk of melspectrogram.onnx, embedding_model.onnx or alexa_v0.1.onnx. offset must equal the bytes already staged for that file; offset 0 starts the file again. A chunk decodes to at most 8192 bytes; a file is at most 8 MiB.",
+      "description": "Stages one base64 chunk of the model's manifest or model file: <name>.json and <name>.tflite, the two files the folder must hold. offset must equal the bytes already staged for that file; offset 0 starts the file again. A chunk decodes to at most 8192 bytes; a model file is at most 8 MiB and the manifest at most 64 KiB.",
       "parameters": [
         {
           "$ref": "#/components/parameters/Csrf"
@@ -5506,11 +5011,8 @@
           "required": true,
           "schema": {
             "type": "string",
-            "enum": [
-              "melspectrogram.onnx",
-              "embedding_model.onnx",
-              "alexa_v0.1.onnx"
-            ]
+            "description": "<name>.json or <name>.tflite, where name is the folder name",
+            "pattern": "^[A-Za-z0-9._-]+\\.(json|tflite)$"
           }
         }
       ],
@@ -5560,7 +5062,7 @@
         "Wake word"
       ],
       "summary": "Check and install a staged wake model",
-      "description": "Checks the three staged files (names, sizes, graph inputs and outputs, operators, opset and external data) and moves the folder into place. A folder that fails the check is discarded and the response carries the reason.",
+      "description": "Checks the two staged files (names and sizes, the manifest's type/version/wake_word/model/cutoff/window/step/arena fields, and the model's single subgraph, int8 [1, N, 40] input, uint8 [1, 1] output and allowed operators) and moves the folder into place. A folder holding any other file is rejected. A folder that fails the check is discarded and the response carries the reason.",
       "parameters": [
         {
           "$ref": "#/components/parameters/Csrf"
@@ -5611,810 +5113,6 @@
      }
     }
    }
-  },
-  "/network/groups": {
-    "get": {
-      "tags": [
-        "Network"
-      ],
-      "summary": "List device groups",
-      "description": "Device groups (#448) with their members. Owner only; needs a session like the rest of the API.",
-      "responses": {
-        "200": {
-          "description": "Groups",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "ok",
-                  "data",
-                  "error"
-                ],
-                "properties": {
-                  "ok": {
-                    "type": "boolean"
-                  },
-                  "data": {
-                    "type": "object",
-                    "required": [
-                      "groups"
-                    ],
-                    "properties": {
-                      "groups": {
-                        "type": "array",
-                        "items": {
-                          "$ref": "#/components/schemas/DeviceGroup"
-                        }
-                      }
-                    }
-                  },
-                  "error": {
-                    "$ref": "#/components/schemas/NullableApiError"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "400": {
-          "$ref": "#/components/responses/Error"
-        },
-        "401": {
-          "$ref": "#/components/responses/Error"
-        },
-        "403": {
-          "$ref": "#/components/responses/Error"
-        },
-        "404": {
-          "$ref": "#/components/responses/Error"
-        },
-        "405": {
-          "$ref": "#/components/responses/Error"
-        },
-        "409": {
-          "$ref": "#/components/responses/Error"
-        },
-        "503": {
-          "$ref": "#/components/responses/Error"
-        }
-      }
-    },
-    "post": {
-      "tags": [
-        "Network"
-      ],
-      "summary": "Create a device group",
-      "description": "Creates an empty group with the given name (1 to 47 characters, no control characters). Returns the groups.",
-      "requestBody": {
-        "required": true,
-        "content": {
-          "application/json": {
-            "schema": {
-              "type": "object",
-              "required": [
-                "name"
-              ],
-              "additionalProperties": false,
-              "properties": {
-                "name": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 47
-                }
-              }
-            }
-          }
-        }
-      },
-      "responses": {
-        "200": {
-          "description": "Groups",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "ok",
-                  "data",
-                  "error"
-                ],
-                "properties": {
-                  "ok": {
-                    "type": "boolean"
-                  },
-                  "data": {
-                    "type": "object",
-                    "required": [
-                      "groups"
-                    ],
-                    "properties": {
-                      "groups": {
-                        "type": "array",
-                        "items": {
-                          "$ref": "#/components/schemas/DeviceGroup"
-                        }
-                      }
-                    }
-                  },
-                  "error": {
-                    "$ref": "#/components/schemas/NullableApiError"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "400": {
-          "$ref": "#/components/responses/Error"
-        },
-        "401": {
-          "$ref": "#/components/responses/Error"
-        },
-        "403": {
-          "$ref": "#/components/responses/Error"
-        },
-        "404": {
-          "$ref": "#/components/responses/Error"
-        },
-        "405": {
-          "$ref": "#/components/responses/Error"
-        },
-        "409": {
-          "$ref": "#/components/responses/Error"
-        },
-        "503": {
-          "$ref": "#/components/responses/Error"
-        }
-      }
-    }
-  },
-  "/network/groups/{id}": {
-    "delete": {
-      "tags": [
-        "Network"
-      ],
-      "summary": "Delete a device group",
-      "description": "Removes the group and its member list. Returns the remaining groups.",
-      "responses": {
-        "200": {
-          "description": "Groups",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "ok",
-                  "data",
-                  "error"
-                ],
-                "properties": {
-                  "ok": {
-                    "type": "boolean"
-                  },
-                  "data": {
-                    "type": "object",
-                    "required": [
-                      "groups"
-                    ],
-                    "properties": {
-                      "groups": {
-                        "type": "array",
-                        "items": {
-                          "$ref": "#/components/schemas/DeviceGroup"
-                        }
-                      }
-                    }
-                  },
-                  "error": {
-                    "$ref": "#/components/schemas/NullableApiError"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "400": {
-          "$ref": "#/components/responses/Error"
-        },
-        "401": {
-          "$ref": "#/components/responses/Error"
-        },
-        "403": {
-          "$ref": "#/components/responses/Error"
-        },
-        "404": {
-          "$ref": "#/components/responses/Error"
-        },
-        "405": {
-          "$ref": "#/components/responses/Error"
-        },
-        "409": {
-          "$ref": "#/components/responses/Error"
-        },
-        "503": {
-          "$ref": "#/components/responses/Error"
-        }
-      },
-      "parameters": [
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "integer",
-            "minimum": 1
-          }
-        }
-      ]
-    }
-  },
-  "/network/groups/{id}/members": {
-    "post": {
-      "tags": [
-        "Network"
-      ],
-      "summary": "Add a device to a group",
-      "description": "Adds a device by its address and HTTP port, as shown in the device list (#413). Refused for a bad IPv4 address, a port outside 1 to 65535, an empty name, a full group (8 members) or a device already listed.",
-      "requestBody": {
-        "required": true,
-        "content": {
-          "application/json": {
-            "schema": {
-              "type": "object",
-              "required": [
-                "address",
-                "port",
-                "name"
-              ],
-              "additionalProperties": false,
-              "properties": {
-                "address": {
-                  "type": "string",
-                  "maxLength": 15
-                },
-                "port": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 65535
-                },
-                "name": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 63
-                }
-              }
-            }
-          }
-        }
-      },
-      "responses": {
-        "200": {
-          "description": "Groups",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "ok",
-                  "data",
-                  "error"
-                ],
-                "properties": {
-                  "ok": {
-                    "type": "boolean"
-                  },
-                  "data": {
-                    "type": "object",
-                    "required": [
-                      "groups"
-                    ],
-                    "properties": {
-                      "groups": {
-                        "type": "array",
-                        "items": {
-                          "$ref": "#/components/schemas/DeviceGroup"
-                        }
-                      }
-                    }
-                  },
-                  "error": {
-                    "$ref": "#/components/schemas/NullableApiError"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "400": {
-          "$ref": "#/components/responses/Error"
-        },
-        "401": {
-          "$ref": "#/components/responses/Error"
-        },
-        "403": {
-          "$ref": "#/components/responses/Error"
-        },
-        "404": {
-          "$ref": "#/components/responses/Error"
-        },
-        "405": {
-          "$ref": "#/components/responses/Error"
-        },
-        "409": {
-          "$ref": "#/components/responses/Error"
-        },
-        "503": {
-          "$ref": "#/components/responses/Error"
-        }
-      },
-      "parameters": [
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "integer",
-            "minimum": 1
-          }
-        }
-      ]
-    }
-  },
-  "/network/groups/{id}/command": {
-    "post": {
-      "tags": [
-        "Network"
-      ],
-      "summary": "Send a group command",
-      "description": "Sends mute, unmute or stop to every member. The device applies it to itself directly, and sends a signed group-command packet (#450 house key) to each other member. Requires this device to be paired. Answers with each member result: applied, unpaired (no key, another key, or older firmware), failed, or unreachable. The whole fan-out is bounded to about 2 seconds.",
-      "requestBody": {
-        "required": true,
-        "content": {
-          "application/json": {
-            "schema": {
-              "type": "object",
-              "required": [
-                "action"
-              ],
-              "additionalProperties": false,
-              "properties": {
-                "action": {
-                  "type": "string",
-                  "enum": [
-                    "mute",
-                    "unmute",
-                    "stop"
-                  ]
-                }
-              }
-            }
-          }
-        }
-      },
-      "responses": {
-        "200": {
-          "description": "Command result per member",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "ok",
-                  "data",
-                  "error"
-                ],
-                "properties": {
-                  "ok": {
-                    "type": "boolean"
-                  },
-                  "data": {
-                    "$ref": "#/components/schemas/GroupCommandResult"
-                  },
-                  "error": {
-                    "$ref": "#/components/schemas/NullableApiError"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "400": {
-          "$ref": "#/components/responses/Error"
-        },
-        "401": {
-          "$ref": "#/components/responses/Error"
-        },
-        "403": {
-          "$ref": "#/components/responses/Error"
-        },
-        "404": {
-          "$ref": "#/components/responses/Error"
-        },
-        "405": {
-          "$ref": "#/components/responses/Error"
-        },
-        "409": {
-          "$ref": "#/components/responses/Error"
-        },
-        "503": {
-          "$ref": "#/components/responses/Error"
-        }
-      },
-      "parameters": [
-        {
-          "name": "id",
-          "in": "path",
-          "required": true,
-          "schema": {
-            "type": "integer",
-            "minimum": 1
-          }
-        }
-      ]
-    }
-  },
-  "/network/broadcast": {
-    "post": {
-      "tags": [
-        "Network"
-      ],
-      "summary": "Announce a short text to paired devices",
-      "description": "Speaks a short text on every paired device found on the LAN (#412, first slice), or on one device when address and port are given. The text is signed into an announcement packet with the house key and sent to POST /api/v1/peer/announce on each target; this device speaks it too when it is paired and no address is given. Devices of another house and devices that are off are skipped or reported. Each target answers applied, not_supported (the target has no speaker), unpaired, failed or unreachable. The packet is signed, not encrypted. The fan-out is bounded to about 3 seconds after the LAN search. This device must be paired (409 otherwise).",
-      "requestBody": {
-        "required": true,
-        "content": {
-          "application/json": {
-            "schema": {
-              "type": "object",
-              "required": [
-                "text"
-              ],
-              "additionalProperties": false,
-              "properties": {
-                "text": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 240,
-                  "description": "UTF-8 text with no control characters, 1 to 240 bytes"
-                },
-                "address": {
-                  "type": "string",
-                  "description": "IPv4 address of one device to announce to; omit to announce to every paired device"
-                },
-                "port": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 65535,
-                  "description": "HTTP port of that device; required with address"
-                }
-              }
-            }
-          }
-        }
-      },
-      "responses": {
-        "200": {
-          "description": "The announcement was sent. this_device is applied, not_supported, failed or not_included (single-device sends); devices lists each remote result; sent, applied and skipped count them."
-        },
-        "400": {
-          "description": "The text, address or port is not valid"
-        },
-        "401": {
-          "description": "Authentication is required"
-        },
-        "403": {
-          "description": "The CSRF token is missing or invalid"
-        },
-        "409": {
-          "description": "This device is not paired with other devices"
-        },
-        "503": {
-          "description": "The local network could not be searched or the reply could not be built"
-        }
-      }
-    }
-  },
-  "/network/settings/copy": {
-    "post": {
-      "tags": [
-        "Network"
-      ],
-      "summary": "Copy settings to a paired device",
-      "description": "Copies the chosen settings groups (voice, audio, ha, led) from this device to one other paired device (#449). Only the keys listed in src/peer_settings.h are sent: no hostname, MAC, Wi-Fi, SSH, API exposure, room, timezone, privacy, feature switches, buttons, appearance or secret ever moves. The values travel in a sealed settings-copy packet (house key, #450) to POST /api/v1/peer/settings on the target. This device must be paired. The target must be a different device, and the address must be IPv4. Answers result applied, unpaired (no key, another key, or older firmware), failed or unreachable. The send is bounded to about 3 seconds.",
-      "requestBody": {
-        "required": true,
-        "content": {
-          "application/json": {
-            "schema": {
-              "type": "object",
-              "required": [
-                "address",
-                "port"
-              ],
-              "additionalProperties": false,
-              "properties": {
-                "address": {
-                  "type": "string",
-                  "description": "IPv4 address of the target device, as shown in the device list"
-                },
-                "port": {
-                  "type": "integer",
-                  "minimum": 1,
-                  "maximum": 65535
-                },
-                "voice": {
-                  "type": "boolean",
-                  "description": "Wake word, wake sensitivity and speech end and VAD tuning"
-                },
-                "audio": {
-                  "type": "boolean",
-                  "description": "Speaker volume and microphone gain"
-                },
-                "ha": {
-                  "type": "boolean",
-                  "description": "Home Assistant address (only when this device has one set)"
-                },
-                "led": {
-                  "type": "boolean",
-                  "description": "LED brightness, visualizer and action and mute ring brightness"
-                }
-              }
-            }
-          }
-        }
-      },
-      "responses": {
-        "200": {
-          "description": "Result for the target",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "ok",
-                  "data",
-                  "error"
-                ],
-                "properties": {
-                  "ok": {
-                    "type": "boolean"
-                  },
-                  "data": {
-                    "type": "object",
-                    "required": [
-                      "result",
-                      "groups",
-                      "address",
-                      "port"
-                    ],
-                    "properties": {
-                      "result": {
-                        "type": "string",
-                        "enum": [
-                          "applied",
-                          "unpaired",
-                          "failed",
-                          "unreachable"
-                        ]
-                      },
-                      "groups": {
-                        "type": "string",
-                        "description": "Comma-separated group names that were sent"
-                      },
-                      "address": {
-                        "type": "string"
-                      },
-                      "port": {
-                        "type": "integer"
-                      }
-                    }
-                  },
-                  "error": {
-                    "$ref": "#/components/schemas/NullableApiError"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "400": {
-          "$ref": "#/components/responses/Error"
-        },
-        "403": {
-          "$ref": "#/components/responses/Error"
-        },
-        "405": {
-          "$ref": "#/components/responses/Error"
-        },
-        "409": {
-          "$ref": "#/components/responses/Error"
-        },
-        "503": {
-          "$ref": "#/components/responses/Error"
-        }
-      }
-    }
-  },
-  "/peer/announce": {
-    "post": {
-      "tags": [
-        "Network"
-      ],
-      "summary": "Speak a signed announcement",
-      "description": "Device-to-device (#412). Needs no session or CSRF token: the body is a sealed packet of type announcement (LESIG1 header, then the UTF-8 text) made with the house key. A packet that does not verify, is outside the 300 second window, or was already accepted answers 401 not_verified. A device without a key answers 409 not_paired. Text that is blank, too long or holds control characters answers 400. A verified announcement answers 200 with spoken true when this device has a speaker, and 501 not_supported when it does not. Other methods are not exempt from authentication.",
-      "requestBody": {
-        "required": true,
-        "content": {
-          "text/plain": {
-            "schema": {
-              "type": "string"
-            }
-          }
-        }
-      },
-      "responses": {
-        "200": {
-          "description": "The announcement was verified and spoken"
-        },
-        "400": {
-          "description": "The announcement text is not valid"
-        },
-        "401": {
-          "description": "The packet did not verify with this device's key, or was already accepted"
-        },
-        "409": {
-          "description": "This device is not paired with other devices"
-        },
-        "501": {
-          "description": "The packet verified, but this device has no speaker"
-        }
-      }
-    }
-  },
-  "/peer/settings": {
-    "post": {
-      "tags": [
-        "Network"
-      ],
-      "summary": "Apply a signed settings copy",
-      "description": "Device-to-device (#449). Needs no session or CSRF token: the body is a sealed packet of type settings-copy (LESIG1 header, then a flat JSON object of setting values) made with the house key. A packet that does not verify, is outside the 300 second window, or was already accepted answers 401 not_verified. A device without a key answers 409 not_paired. Keys this device does not copy are ignored; a listed key with a value out of range, or a wrong type, refuses the whole packet with 400 and changes nothing. Other methods are not exempt from authentication.",
-      "requestBody": {
-        "required": true,
-        "content": {
-          "text/plain": {
-            "schema": {
-              "type": "string"
-            }
-          }
-        }
-      },
-      "responses": {
-        "200": {
-          "description": "Applied",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "ok",
-                  "data",
-                  "error"
-                ],
-                "properties": {
-                  "ok": {
-                    "type": "boolean"
-                  },
-                  "data": {
-                    "type": "object",
-                    "properties": {
-                      "applied": {
-                        "type": "boolean"
-                      }
-                    }
-                  },
-                  "error": {
-                    "$ref": "#/components/schemas/NullableApiError"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "400": {
-          "$ref": "#/components/responses/Error"
-        },
-        "401": {
-          "$ref": "#/components/responses/Error"
-        },
-        "405": {
-          "$ref": "#/components/responses/Error"
-        },
-        "409": {
-          "$ref": "#/components/responses/Error"
-        },
-        "503": {
-          "$ref": "#/components/responses/Error"
-        }
-      }
-    }
-  },
-  "/peer/command": {
-    "post": {
-      "tags": [
-        "Network"
-      ],
-      "summary": "Apply a signed group command",
-      "description": "Device-to-device (#448). Needs no session: the body is a sealed packet of type group-command (LESIG1 header, then the action name) made with the house key. A packet that does not verify, is outside the 300 second window, or was already accepted answers 401 not_verified. A device without a key answers 409 not_paired. Other methods are not exempt from authentication.",
-      "requestBody": {
-        "required": true,
-        "content": {
-          "text/plain": {
-            "schema": {
-              "type": "string"
-            }
-          }
-        }
-      },
-      "responses": {
-        "200": {
-          "description": "Applied",
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object",
-                "required": [
-                  "ok",
-                  "data",
-                  "error"
-                ],
-                "properties": {
-                  "ok": {
-                    "type": "boolean"
-                  },
-                  "data": {
-                    "type": "object",
-                    "properties": {
-                      "action": {
-                        "type": "string"
-                      },
-                      "applied": {
-                        "type": "boolean"
-                      }
-                    }
-                  },
-                  "error": {
-                    "$ref": "#/components/schemas/NullableApiError"
-                  }
-                }
-              }
-            }
-          }
-        },
-        "400": {
-          "$ref": "#/components/responses/Error"
-        },
-        "401": {
-          "$ref": "#/components/responses/Error"
-        },
-        "403": {
-          "$ref": "#/components/responses/Error"
-        },
-        "404": {
-          "$ref": "#/components/responses/Error"
-        },
-        "405": {
-          "$ref": "#/components/responses/Error"
-        },
-        "409": {
-          "$ref": "#/components/responses/Error"
-        },
-        "503": {
-          "$ref": "#/components/responses/Error"
-        }
-      },
-      "security": []
-    }
   }
  },
  "components": {
@@ -6483,7 +5181,7 @@
         },
         "nearest_answers": {
          "type": "boolean",
-         "description": "Only the nearest paired device answers the wake word (default false). Needs pairing; settled by signed claims between devices (#408)."
+          "description": "Only the device that heard the wake word best answers (default true). No setup; settled by claims between the devices on the local network (#408)."
         },
         "wifi_mac": {
          "type": "string",
@@ -6904,22 +5602,8 @@
      },
      "nearest_answers": {
       "type": "boolean",
-      "description": "Persisted choice to let only the nearest paired device answer the wake word (#408). Off by default."
+      "description": "Persisted choice to let only the device that heard the wake word best answer (#408). On by default."
      }
-    }
-   },
-   "NetworkPeer": {
-    "type": "object",
-    "required": ["name", "room", "version", "address", "port", "url", "self", "trust"],
-    "properties": {
-     "name": {"type": "string", "maxLength": 63, "description": "DNS-SD instance name (the device hostname)"},
-     "room": {"type": "string", "maxLength": 63, "description": "Room from TXT; empty when unset or unsafe"},
-     "version": {"type": "string", "maxLength": 31, "description": "LibreEcho version from TXT; empty when absent"},
-     "address": {"type": "string", "description": "IPv4 address of the device"},
-     "port": {"type": "integer", "minimum": 1, "maximum": 65535},
-     "url": {"type": "string", "description": "Link to that device's control centre"},
-     "self": {"type": "boolean", "description": "True for this device's own record"},
-     "trust": {"type": "string", "enum": ["off", "self", "paired", "unpaired", "failed"], "description": "off: this device is not paired, nothing checked. self: this device. paired: answered with a valid signed proof for this house key. unpaired: answered without a house key or with another one. failed: no answer, or a proof that did not verify (forged, replayed or relayed)."}
     }
    },
    "PeerPairing": {
@@ -6930,21 +5614,6 @@
      "paired": {"type": "boolean"},
      "key_id": {"type": "string", "pattern": "^([0-9a-f]{8})?$", "description": "Fingerprint of the house key; the same on every paired device"},
      "code": {"type": "string", "pattern": "^[0-9a-f]{4}(-[0-9a-f]{4}){15}$", "description": "Pairing code (the house key). Only in the answers to create and show."}
-    }
-   },
-   "PeerProof": {
-    "type": "object",
-    "required": ["key_id", "type", "ts", "nonce", "name", "room", "version", "host", "mac"],
-    "properties": {
-     "key_id": {"type": "string", "pattern": "^[0-9a-f]{8}$"},
-     "type": {"type": "string", "enum": ["peer-proof"]},
-     "ts": {"type": "integer", "minimum": 0},
-     "nonce": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
-     "name": {"type": "string"},
-     "room": {"type": "string"},
-     "version": {"type": "string"},
-     "host": {"type": "string", "description": "The Host this device was asked under: one of its IPv4 addresses and its HTTP port"},
-     "mac": {"type": "string", "pattern": "^[0-9a-f]{64}$", "description": "HMAC-SHA256 over LESIG1, type, ts, nonce and name/room/version/host joined by newlines; see docs/API.md"}
     }
    },
    "ErrorEnvelope": {
@@ -7000,30 +5669,12 @@
    "ListeningSettings": {
     "type": "object",
     "required": [
-     "max_utterance_ms",
-     "end_silence_ms",
-     "vad_floor_rms",
      "noise_suppression"
     ],
     "properties": {
-     "max_utterance_ms": {
-      "type": "integer",
-      "minimum": 2000,
-      "maximum": 20000
-     },
-     "end_silence_ms": {
-      "type": "integer",
-      "minimum": 200,
-      "maximum": 3000
-     },
-     "vad_floor_rms": {
-      "type": "integer",
-      "minimum": 1,
-      "maximum": 1024
-     },
      "noise_suppression": {
       "type": "boolean",
-      "description": "Steady-noise suppression on the speech sent to the assistant; false unless turned on."
+      "description": "Steady-noise suppression on the speech sent to Home Assistant; false unless turned on."
      }
     }
    },
@@ -7040,6 +5691,15 @@
        "ready",
        "pending",
        "failed"
+      ]
+     },
+     "phase": {
+      "type": "string",
+      "description": "Which half of a pending transition is running: starting the requested pipeline, or rolling back to the previous one.",
+      "enum": [
+       "",
+       "starting",
+       "rolling-back"
       ]
      },
      "error": {
@@ -7064,15 +5724,14 @@
        "mode": {
         "type": "string",
         "enum": [
-         "local",
-         "custom",
-         "home-assistant"
+         "home-assistant",
+         "off"
         ],
         "description": "Active voice pipeline."
        },
        "home_assistant": {
         "type": "object",
-        "description": "ESPHome daemon readiness and authenticated HA connection status. Gated by the live esphomed pidfile and bounded status JSON; both false outside HA mode. Dormant Custom endpoints are preserved and not probed.",
+        "description": "ESPHome daemon readiness and authenticated HA connection status. Gated by the live esphomed pidfile and bounded status JSON; both false while voice is off.",
         "properties": {
          "protocol": {
           "type": "string",
@@ -7358,105 +6017,6 @@
       }
      }
     ]
-   },
-   "DeviceGroup": {
-     "type": "object",
-     "required": [
-       "id",
-       "name",
-       "members"
-     ],
-     "properties": {
-       "id": {
-         "type": "integer"
-       },
-       "name": {
-         "type": "string"
-       },
-       "members": {
-         "type": "array",
-         "items": {
-           "type": "object",
-           "required": [
-             "address",
-             "port",
-             "name"
-           ],
-           "properties": {
-             "address": {
-               "type": "string"
-             },
-             "port": {
-               "type": "integer"
-             },
-             "name": {
-               "type": "string"
-             }
-           }
-         }
-       }
-     }
-   },
-   "GroupCommandResult": {
-     "type": "object",
-     "required": [
-       "group",
-       "action",
-       "members",
-       "applied",
-       "total"
-     ],
-     "properties": {
-       "group": {
-         "type": "integer"
-       },
-       "action": {
-         "type": "string",
-         "enum": [
-           "mute",
-           "unmute",
-           "stop"
-         ]
-       },
-       "members": {
-         "type": "array",
-         "items": {
-           "type": "object",
-           "required": [
-             "name",
-             "address",
-             "port",
-             "result"
-           ],
-           "properties": {
-             "name": {
-               "type": "string"
-             },
-             "address": {
-               "type": "string"
-             },
-             "port": {
-               "type": "integer"
-             },
-             "result": {
-               "type": "string",
-               "enum": [
-                 "applied",
-                 "unpaired",
-                 "failed",
-                 "unreachable"
-               ]
-             }
-           }
-         }
-       },
-       "applied": {
-         "type": "integer"
-       },
-       "total": {
-         "type": "integer"
-       }
-     }
    }
   }
  }

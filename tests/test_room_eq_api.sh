@@ -14,7 +14,8 @@ fail(){ echo "room eq api: $*" >&2; exit 1; }
 
 curl -fsS "$URL/api/v1/audio/room" | jq -e '.ok and .data.enabled == false and .data.active == false and .data.filters == [] and
     .data.max_filters == 8 and .data.sweep == {"playing":false,"start_hz":20,"end_hz":16000,"sweep_ms":3000,"gap_ms":700,
-    "lead_ms":1000,"fade_ms":20,"level_dbfs":-12,"sample_rate":48000,"repeats_default":10,"repeats_max":16}' >/dev/null ||
+    "lead_ms":1000,"fade_ms":20,"level_dbfs":-12,"sample_rate":48000,"repeats_default":10,"repeats_max":16} and
+    .data.ident == {"tones":8,"slots_max":8,"low_hz":1000,"span_hz":3000,"tone_ms":1500,"fade_ms":50,"level_dbfs":-18}' >/dev/null ||
     fail 'default GET shape'
 
 # Filters, rounded to 0.1 Hz / 0.01 Q / 0.1 dB; not active until enabled.
@@ -56,6 +57,18 @@ done
 curl -fsS -X DELETE "$URL/api/v1/audio/room/sweep" -H "$CSRF" | jq -e '.data.playing == false' >/dev/null || fail 'sweep stop'
 curl -fsS "$URL/api/v1/audio/room" | jq -e '.data.sweep.playing == false' >/dev/null || fail 'sweep reported stopped'
 [ "$(curl -sS -o /dev/null -w '%{http_code}' -X PATCH "$URL/api/v1/audio/room" -H "$CSRF")" = 405 ] || fail 'PATCH not 405'
+
+# The identifying chord.
+post_ident(){ curl -sS -o "$OUT" -w '%{http_code}' -X POST "$URL/api/v1/audio/room/ident" -H "$CSRF" -H 'Content-Type: application/json' --data "$1"; }
+[ "$(post_ident '{"slot":2,"slots":3}')" = 200 ] && jq -e '.data == {"playing":true,"slot":2,"slots":3}' "$OUT" >/dev/null || fail 'ident'
+[ "$(post_ident '{"slot":0,"slots":1}')" = 200 ] || fail 'ident single Echo'
+for bad in '{}' '{"slot":0}' '{"slots":2}' '{"slot":2,"slots":2}' '{"slot":0,"slots":9}' '{"slot":-1,"slots":2}' \
+    '{"slot":"0","slots":2}' '{"slot":0.5,"slots":2}'; do
+    [ "$(post_ident "$bad")" = 400 ] || fail "ident accepted $bad"
+done
+[ "$(curl -sS -o /dev/null -w '%{http_code}' -X GET "$URL/api/v1/audio/room/ident")" = 405 ] || fail 'ident GET not 405'
+[ "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/audio/room/ident" --data '{"slot":0,"slots":1}')" = 403 ] ||
+    fail 'ident without CSRF not refused'
 [ "$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/audio/room/sweep")" = 403 ] || fail 'sweep without CSRF not refused'
 
 put '{"enabled":false,"filters":[]}' | jq -e '.data == {"enabled":false,"active":false,"filters":[]} or (.data.enabled == false and .data.filters == [])' >/dev/null ||

@@ -18,12 +18,8 @@ KEY = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="  # explicit, public test fi
 with tempfile.TemporaryDirectory(prefix="test-esphome-http-", dir=SCRATCH) as directory:
     fixture = Path(directory)
     config = fixture / "config.json"
-    config.write_text(json.dumps({"voice_pipeline_mode": "custom", "integrations": 0,
+    config.write_text(json.dumps({"voice_pipeline_mode": "off", "integrations": 0,
                                  "ha_protocol": "wyoming", "esphome_noise_key": KEY,
-                                 "stt_wyoming_uri": "tcp://127.0.0.1:10300",
-                                 "stt_wyoming_model": "saved-whisper",
-                                 "tts_wyoming_uri": "tcp://127.0.0.1:10200",
-                                 "tts_wyoming_voice": "saved-piper",
                                  "wake_word": "HeyJarvis", "wake_sensitivity": 55,
                                  "button_action_brightness": 37,
                                  "button_long": "Open pairing mode",
@@ -69,28 +65,31 @@ with tempfile.TemporaryDirectory(prefix="test-esphome-http-", dir=SCRATCH) as di
                 raise RuntimeError("mock HTTP server did not become ready")
             assert request("/integrations/home-assistant", {"enabled": True}, authorized=False)[0] == 403
             for mode in ("local", "custom"):
+                assert request("/voice-pipeline", {"mode": mode})[0] == 400
+            for mode in ("off",):
                 assert request("/voice-pipeline", {"mode": mode})[0] == 200
                 assert request("/integrations/home-assistant", {"enabled": True})[0] == 200
                 status, result = request("/voice-pipeline")
                 assert status == 200 and result["data"]["mode"] == "home-assistant"
+                # last_connected: when HA was last connected (0: never), for the Lost state.
                 assert result["data"]["home_assistant"] == {"protocol": "esphome", "port": 6053,
-                                                            "ready": False, "connected": False}
+                                                            "ready": False, "connected": False,
+                                                            "last_connected": 0}
                 stored = json.loads(config.read_text())
                 assert stored["ha_protocol"] == "esphome" and stored["esphome_noise_key"] == KEY
-                assert stored["voice_pipeline_previous_mode"] == mode
+                assert "voice_pipeline_previous_mode" not in stored and "stt_wyoming_uri" not in stored
                 assert stored["button_action_brightness"] == 37
                 assert stored["button_long"] == "Open pairing mode"
                 assert stored["mac_wifi"] == "02:11:22:33:44:55"
                 assert request("/privacy", {"local_only": True})[0] == 409
                 assert request("/integrations/home-assistant", {"enabled": False})[0] == 200
                 data = request("/voice-pipeline")[1]["data"]
-                assert data["mode"] == mode and data["stt"]["model"] == "saved-whisper"
-                assert data["tts"]["voice"] == "saved-piper"
+                assert data["mode"] == mode and "stt" not in data and "tts" not in data
                 assert json.loads(config.read_text())["integrations"] & 1 == 0
             # Ordinary unrelated HTTP saves must retain all three HA wake states,
-            # without replacing the independent Local/Custom selection.
+            # without changing the saved voice mode.
             # The owner option esphome_server_wake (absent, true, false) must survive the same saves.
-            for index, selected in enumerate((None, "", "alexa_v0.1")):
+            for index, selected in enumerate((None, "", "alexa")):
                 server_wake = (None, True, False)[index]
                 stored = json.loads(config.read_text())
                 if selected is None:

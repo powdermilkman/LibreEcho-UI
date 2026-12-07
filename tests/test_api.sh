@@ -24,53 +24,38 @@ code=$(curl -sS -o /tmp/le-dnd-invalid.out -w '%{http_code}' -X PUT "$URL/api/v1
 curl -fsS -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data '{"enabled":true}' | jq -e '.ok and .data.enabled == true' >/dev/null
 curl -fsS "$URL/api/v1/dnd" | jq -e '.ok and .data.enabled == true' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data '{"enabled":false}' | jq -e '.ok and .data.enabled == false' >/dev/null
+# One mode: defaults, partial updates, validation and the schedule (src/dnd.h).
+curl -fsS "$URL/api/v1/dnd" | jq -e '.data.schedule == false and .data.start_minute == 1320 and .data.end_minute == 420 and .data.ring == "dim" and .data.pulse == false and .data.quiet_brightness == 12 and .data.indicator == true and .data.announcements == false' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data '{"ring":"night_light","pulse":true,"quiet_brightness":5,"indicator":false,"announcements":true}' | jq -e '.data.ring == "night_light" and .data.pulse and .data.quiet_brightness == 5 and .data.indicator == false and .data.announcements and .data.enabled == false' >/dev/null
+for bad in '{"ring":"bright"}' '{"quiet_brightness":101}' '{"start_minute":1440}' '{"end_minute":-1}' '{"schedule":1}' '{"volume":3}' '{}' '[]'; do
+  code=$(curl -sS -o /tmp/le-dnd-bad.out -w '%{http_code}' -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data "$bad")
+  [ "$code" = 400 ] || { echo "dnd accepted $bad ($code)"; exit 1; }
+done
+# A whole-day window: the schedule turns the mode on by itself, and switching off holds until the window ends.
+curl -fsS -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data '{"schedule":true,"start_minute":0,"end_minute":1439}' | jq -e '.data.schedule and .data.enabled and .data.until > 0' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data '{"enabled":false}' | jq -e '.data.enabled == false and .data.until > now' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/dnd" -H "$CSRF" -H 'Content-Type: application/json' --data '{"schedule":false,"ring":"dim","pulse":false,"quiet_brightness":12,"indicator":true,"announcements":false,"start_minute":1320,"end_minute":420}' | jq -e '.data.enabled == false' >/dev/null
+# Night mode and the sleep light are part of do not disturb now.
+for route in led/night led/sleep; do
+  code=$(curl -sS -o /tmp/le-dnd-old.out -w '%{http_code}' -X PUT "$URL/api/v1/$route" -H "$CSRF" -H 'Content-Type: application/json' --data '{"enabled":true,"start_minute":0,"end_minute":1,"mode":"solid"}')
+  [ "$code" = 404 ] || { echo "$route still answers ($code)"; exit 1; }
+done
 curl -fsS "$URL/api/v1/network" | jq -e '.ok and .data.connectivity == "healthy" and .data.recovery_stage == "none" and .data.gateway_reachable == true and .data.liveness_failures == 0' >/dev/null
 expect "$(curl -fsS "$URL/api/v1/device")" "\"os_version\":\"LibreEcho OS $OS_VERSION\""
 curl -fsS "$URL/api/v1/config" | jq -e --arg version "LibreEcho OS $OS_VERSION" '.ok and .data.os_version == $version' >/dev/null
 expect "$(curl -fsS "$URL/api/v1")" '"swagger":"/swagger.html"'
-# 0.14 split the old assistant history ring in two: the canonical private
-# voice-turn collection stays on /assistant/history, while the legacy latency
-# shape used by the Simulation page moved to /assistant/latency.
-latency=$(curl -fsS "$URL/api/v1/assistant/latency")
-printf '%s' "$latency" | jq -e '.ok and .data.history_generation == 1 and (.data.turns | length == 1) and .data.turns[0].first_pcm_ms == 3100' >/dev/null
-history=$(curl -fsS "$URL/api/v1/assistant/history")
-printf '%s' "$history" | jq -e '.ok and .data.capacity == 10 and .data.history_generation == 1 and (.data.turns | length == 1) and .data.turns[0].id == 4242 and (.data.turns[0].transcript_preview | type == "string")' >/dev/null
-curl -fsS "$URL/api/v1/assistant/history/4242" | jq -e '.ok and .data.id == 4242 and (.data.transcript | type == "string")' >/dev/null
-code=$(curl -sS -o /tmp/le-voice-entry-unknown.out -w '%{http_code}' "$URL/api/v1/assistant/history/999")
-[ "$code" = 404 ]
-code=$(curl -sS -o /tmp/le-live-get.out -w '%{http_code}' "$URL/api/v1/live")
-[ "$code" = 503 ]
-code=$(curl -sS -o /tmp/le-live-post.out -w '%{http_code}' -X POST "$URL/api/v1/live" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
-[ "$code" = 405 ]
-code=$(curl -sS -o /tmp/le-live-csrf.out -w '%{http_code}' -X PUT "$URL/api/v1/live" -H 'Content-Type: application/json' --data '{"enabled":true}')
-[ "$code" = 403 ]
-for body in '{"enabled":"true"}' '{"nested":{"enabled":true}}' '{"note":"\"enabled\":true"}'; do
-    code=$(curl -sS -o /tmp/le-live-invalid.out -w '%{http_code}' -X PUT "$URL/api/v1/live" -H "$CSRF" -H 'Content-Type: application/json' --data "$body")
-    [ "$code" = 400 ]
+# The on-device assistant and GPT-Live are not part of this build.
+for removed in assistant assistant/history assistant/latency live; do
+    code=$(curl -sS -o /tmp/le-removed.out -w '%{http_code}' "$URL/api/v1/$removed")
+    [ "$code" = 404 ]
 done
-code=$(curl -sS -o /tmp/le-history-method.out -w '%{http_code}' -X POST "$URL/api/v1/assistant/history" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
-[ "$code" = 405 ]
-# DELETE clears the canonical voice ring only; the latency ring is untouched.
-code=$(curl -sS -o /tmp/le-voice-delete.out -w '%{http_code}' -X DELETE "$URL/api/v1/assistant/history" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
-[ "$code" = 200 ]
-curl -fsS "$URL/api/v1/assistant/history" | jq -e '.ok and .data.history_generation == 2 and (.data.turns | length == 0)' >/dev/null
-curl -fsS "$URL/api/v1/assistant/latency" | jq -e '.ok and .data.history_generation == 1 and (.data.turns | length == 1)' >/dev/null
-clear_code=$(curl -fsS -o /tmp/le-history-clear.out -w '%{http_code}' -X POST "$URL/api/v1/assistant/history/clear" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
-[ "$clear_code" = 200 ]
-# The POST /assistant/history/clear route scrubs both rings.
-curl -fsS "$URL/api/v1/assistant/latency" | jq -e '.ok and .data.history_generation == 2 and (.data.turns | length == 0)' >/dev/null
-curl -fsS "$URL/api/v1/assistant/history" | jq -e '.ok and .data.history_generation == 3 and (.data.turns | length == 0)' >/dev/null
 code=$(curl -sS -o /tmp/le-usb-nul.out -w '%{http_code}' "$URL/api/v1/storage/usb?path=Music%00/Other")
 [ "$code" = 400 ]
-curl -sS -X POST "$URL/api/v1/assistant/respond" -H "$CSRF" -H 'Content-Type: application/json' --data '{"text":"slow test"}' >/tmp/le-assistant-respond.out &
-respond_pid=$!
-timeout 1 curl -fsS "$URL/api/v1/assistant/latency" | jq -e '.ok and (.data.turns | length == 0)' >/dev/null
-wait "$respond_pid"
 # Owner-staged wake models: listing, the selection and chunk rejections, and a
 # staged folder that fails the check is refused and cleaned up. The test
 # server keeps its configuration in ./build, so models live in ./build/wakeword-models.
-curl -fsS "$URL/api/v1/wake-word/models" | jq -e '.ok and .data.stock.name == "alexa_v0.1" and .data.stock.wake_word == "Alexa" and (.data.models | type == "array")' >/dev/null
-code=$(curl -sS -o /tmp/le-wake-model-csrf.out -w '%{http_code}' -X PUT "$URL/api/v1/wake-word/model" -H 'Content-Type: application/json' --data '{"model":"alexa_v0.1"}')
+curl -fsS "$URL/api/v1/wake-word/models" | jq -e '.ok and .data.stock.name == "alexa" and .data.stock.wake_word == "Alexa" and (.data.models | type == "array")' >/dev/null
+code=$(curl -sS -o /tmp/le-wake-model-csrf.out -w '%{http_code}' -X PUT "$URL/api/v1/wake-word/model" -H 'Content-Type: application/json' --data '{"model":"alexa"}')
 [ "$code" = 403 ]
 code=$(curl -sS -o /tmp/le-wake-model-missing.out -w '%{http_code}' -X PUT "$URL/api/v1/wake-word/model" -H "$CSRF" -H 'Content-Type: application/json' --data '{"model":"no-such-word"}')
 [ "$code" = 404 ]
@@ -78,15 +63,15 @@ code=$(curl -sS -o /tmp/le-wake-model-traversal.out -w '%{http_code}' -X PUT "$U
 [ "$code" = 400 ]
 code=$(curl -sS -o /tmp/le-wake-model-nofield.out -w '%{http_code}' -X PUT "$URL/api/v1/wake-word/model" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
 [ "$code" = 400 ]
-code=$(curl -sS -o /tmp/le-wake-model-stock.out -w '%{http_code}' -X PUT "$URL/api/v1/wake-word/model" -H "$CSRF" -H 'Content-Type: application/json' --data '{"model":"alexa_v0.1"}')
+code=$(curl -sS -o /tmp/le-wake-model-stock.out -w '%{http_code}' -X PUT "$URL/api/v1/wake-word/model" -H "$CSRF" -H 'Content-Type: application/json' --data '{"model":"alexa"}')
 [ "$code" = 200 ]
-code=$(curl -sS -o /tmp/le-wake-chunk-name.out -w '%{http_code}' -X POST "$URL/api/v1/wake-word/models/bad%20name/files/alexa_v0.1.onnx" -H "$CSRF" -H 'Content-Type: application/json' --data '{"offset":0,"data":"AAAA"}')
+code=$(curl -sS -o /tmp/le-wake-chunk-name.out -w '%{http_code}' -X POST "$URL/api/v1/wake-word/models/bad%20name/files/bad%20name.tflite" -H "$CSRF" -H 'Content-Type: application/json' --data '{"offset":0,"data":"AAAA"}')
 [ "$code" = 400 ]
 code=$(curl -sS -o /tmp/le-wake-chunk-file.out -w '%{http_code}' -X POST "$URL/api/v1/wake-word/models/test-word/files/other.bin" -H "$CSRF" -H 'Content-Type: application/json' --data '{"offset":0,"data":"AAAA"}')
 [ "$code" = 400 ]
-code=$(curl -sS -o /tmp/le-wake-chunk-b64.out -w '%{http_code}' -X POST "$URL/api/v1/wake-word/models/test-word/files/alexa_v0.1.onnx" -H "$CSRF" -H 'Content-Type: application/json' --data '{"offset":0,"data":"a!b"}')
+code=$(curl -sS -o /tmp/le-wake-chunk-b64.out -w '%{http_code}' -X POST "$URL/api/v1/wake-word/models/test-word/files/test-word.tflite" -H "$CSRF" -H 'Content-Type: application/json' --data '{"offset":0,"data":"a!b"}')
 [ "$code" = 400 ]
-code=$(curl -sS -o /tmp/le-wake-chunk.out -w '%{http_code}' -X POST "$URL/api/v1/wake-word/models/test-word/files/melspectrogram.onnx" -H "$CSRF" -H 'Content-Type: application/json' --data '{"offset":0,"data":"AAAA"}')
+code=$(curl -sS -o /tmp/le-wake-chunk.out -w '%{http_code}' -X POST "$URL/api/v1/wake-word/models/test-word/files/test-word.json" -H "$CSRF" -H 'Content-Type: application/json' --data '{"offset":0,"data":"AAAA"}')
 [ "$code" = 200 ]
 code=$(curl -sS -o /tmp/le-wake-commit.out -w '%{http_code}' -X POST "$URL/api/v1/wake-word/models/test-word/commit" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
 [ "$code" = 422 ]
@@ -203,17 +188,6 @@ curl -fsS "$URL/api/v1/system/features" |
 expect "$(curl -fsS "$URL/swagger.html")" 'API reference · LibreEcho'
 expect "$(curl -fsS "$URL/js/swagger.js")" 'executeOperation'
 expect "$(curl -fsS "$URL/api/v1/device")" '"serial":"DEV-MOCK'
-spotify=$(curl -fsS "$URL/api/v1/spotify")
-printf '%s' "$spotify" | jq -e '.ok and .data.installed == true and .data.enabled == false and .data.playing == false and .data.device_name == "LibreEcho (mock)" and .data.status == "stopped"' >/dev/null
-code=$(curl -sS -o /tmp/le-spotify-head.out -w '%{http_code}' -I "$URL/api/v1/spotify")
-[ "$code" = 405 ]
-code=$(curl -sS -o /tmp/le-spotify-method.out -w '%{http_code}' -X POST "$URL/api/v1/spotify" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
-[ "$code" = 405 ]
-spotify_name='LibreEcho "Test" \\ Speaker'
-spotify_name_payload=$(jq -cn --arg value "$spotify_name" '{action:"set-spotify-device-name",value:$value}')
-curl -fsS -X POST "$URL/api/v1/dev/mock" -H "$CSRF" -H 'Content-Type: application/json' --data "$spotify_name_payload" | jq -e '.ok' >/dev/null
-curl -fsS "$URL/api/v1/spotify" | jq -e --arg name "$spotify_name" '.ok and .data.device_name == $name' >/dev/null
-curl -fsS -X POST "$URL/api/v1/dev/mock" -H "$CSRF" -H 'Content-Type: application/json' --data '{"action":"set-spotify-device-name","value":"LibreEcho (mock)"}' >/dev/null
 curl -fsS "$URL/api/v1/playback" | jq -e \
     '.ok and .data.state == "playing" and
      .data.source == "airplay2" and .data.buses.media == true and
@@ -243,6 +217,59 @@ code=$(curl -sS -o /tmp/le-invalid-visualizer.out -w '%{http_code}' \
     -H 'Content-Type: application/json' \
     --data '{"visualizer_enabled":"yes"}')
 [ "$code" = 400 ]
+# The ring follows the assistant's voice by default; the preference is a
+# strict boolean on the same endpoint and leaves the other fields alone.
+curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.speech_reactive == true and .data.speech_style == "glow"' >/dev/null
+# The look is one of glow, bloom or drift; anything else is refused whole.
+curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
+    -H 'Content-Type: application/json' \
+    --data '{"speech_style":"bloom"}' |
+    jq -e '.ok and .data.speech_style == "bloom" and .data.speech_reactive == true' >/dev/null
+for bad in '{"speech_style":"sparkle"}' '{"speech_style":true}' '{"speech_style":"drift","speech_reactive":"yes"}'; do
+    code=$(curl -sS -o /tmp/le-invalid-speech-style.out -w '%{http_code}' \
+        -X PUT "$URL/api/v1/led" -H "$CSRF" \
+        -H 'Content-Type: application/json' --data "$bad")
+    [ "$code" = 400 ]
+done
+curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.speech_style == "bloom"' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
+    -H 'Content-Type: application/json' \
+    --data '{"speech_style":"glow"}' |
+    jq -e '.ok and .data.speech_style == "glow"' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
+    -H 'Content-Type: application/json' \
+    --data '{"speech_reactive":false}' |
+    jq -e '.ok and .data.speech_reactive == false and
+           .data.visualizer_enabled == true' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
+    -H 'Content-Type: application/json' \
+    --data '{"speech_reactive":true}' |
+    jq -e '.ok and .data.speech_reactive == true' >/dev/null
+code=$(curl -sS -o /tmp/le-invalid-speech.out -w '%{http_code}' \
+    -X PUT "$URL/api/v1/led" -H "$CSRF" \
+    -H 'Content-Type: application/json' \
+    --data '{"speech_reactive":"yes"}')
+[ "$code" = 400 ]
+curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.speech_reactive == true' >/dev/null
+# Pointing the ring at the talker is on by default, a strict boolean, and an
+# invalid value refuses the whole request (nothing else is applied).
+curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.ring_aim == true' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
+    -H 'Content-Type: application/json' \
+    --data '{"ring_aim":false}' |
+    jq -e '.ok and .data.ring_aim == false and .data.speech_reactive == true and
+           .data.speech_style == "glow"' >/dev/null
+for bad in '{"ring_aim":"yes"}' '{"ring_aim":1}' '{"speech_style":"bloom","ring_aim":"on"}'; do
+    code=$(curl -sS -o /tmp/le-invalid-ring-aim.out -w '%{http_code}' \
+        -X PUT "$URL/api/v1/led" -H "$CSRF" \
+        -H 'Content-Type: application/json' --data "$bad")
+    [ "$code" = 400 ]
+done
+curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.ring_aim == false and .data.speech_style == "glow"' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
+    -H 'Content-Type: application/json' \
+    --data '{"ring_aim":true}' |
+    jq -e '.ok and .data.ring_aim == true' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/led/profile" -H "$CSRF" \
     -H 'Content-Type: application/json' \
     --data '{"name":"listening","r":72,"g":216,"b":118,"brightness":80}' | \
@@ -252,27 +279,11 @@ code=$(curl -sS -o /tmp/le-invalid-led-profile.out -w '%{http_code}' \
     -H 'Content-Type: application/json' \
     --data '{"name":"unknown","r":72,"g":216,"b":118}')
 [ "$code" = 400 ]
-curl -fsS "$URL/api/v1/baby-monitor" | jq -e \
-    '.ok and .data.sources[0].channels == 1 and
-     .data.sources[0].valid_bits == 16 and
-     .data.active_microphone_channels == 7 and
-     .data.inactive_transport_channels == [7,8] and
-     .data.calibration.fallback == 16384 and
-     .data.calibration.selected_logical_mics == [0,1,3,4] and
-     .data.calibration.applied_to_raw_stream == false' >/dev/null
 curl -fsS "$URL/api/v1/microphones/beams" | jq -e \
     '.ok and .data.running and .data.simulated and
      (.data.beams | length) == 12 and .data.beams[3].deg == 90 and
      .data.doa_deg >= 0 and .data.doa_deg < 360 and
      ([.data.beams[].power_db] | max) == .data.peak_db' >/dev/null
-code=$(curl -sS -o /tmp/le-baby-stream.out -w '%{http_code}' "$URL/api/v1/baby-monitor/stream?source=0:0")
-[ "$code" = 501 ]
-code=$(curl -sS -o /tmp/le-baby-stream-encoded.out -w '%{http_code}' "$URL/api/v1/baby-monitor/stream?source=0%3A24&channel=0")
-[ "$code" = 501 ]
-grep -q 'not_supported' /tmp/le-baby-stream-encoded.out
-code=$(curl -sS -o /tmp/le-baby-stream-invalid-encoding.out -w '%{http_code}' "$URL/api/v1/baby-monitor/stream?source=0%ZZ24&channel=0")
-[ "$code" = 400 ]
-grep -q 'invalid_request' /tmp/le-baby-stream-invalid-encoding.out
 curl -fsS "$URL/api/v1/bluetooth" | jq -e \
     '.data.profile_state == "pairing-only" and
      (.data.profile_error | length) > 0 and
@@ -313,44 +324,37 @@ code=$(curl -sS -o /tmp/le-ha-url-csrf.out -w '%{http_code}' -X PUT "$URL/api/v1
 curl -fsS -X PUT "$URL/api/v1/home-assistant" -H "$CSRF" -H 'Content-Type: application/json' --data '{"url":"http://ha.example.test:8123"}' |
     jq -e '.ok and .data.url == "http://ha.example.test:8123"' >/dev/null
 jq -e '.home_assistant_url == "http://ha.example.test:8123"' "$CFG" >/dev/null
-curl -fsS "$URL/api/v1/voice-pipeline" | jq -e \
-    '.ok and .data.mode == "local" and
-     .data.stt.engine == "sherpa" and
-     .data.tts.engine == "sherpa" and
-     .data.wake_word.processing == "on-device"' >/dev/null
+# Home Assistant is the only voice pipeline: the mode is home-assistant or
+# off, and the speech engines and listening tunables of the removed on-device
+# assistant are gone from the document.
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"local","max_utterance_ms":6000,"end_silence_ms":1500,"vad_floor_rms":45}' |
-    jq -e '.ok and .data.listening.max_utterance_ms == 6000 and
-           .data.listening.end_silence_ms == 1500 and
-           .data.listening.vad_floor_rms == 45' >/dev/null
-code=$(curl -sS -o /tmp/le-invalid-listening-type.out -w '%{http_code}' \
-    -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"local","max_utterance_ms":"7000"}')
-[ "$code" = 400 ]
-code=$(curl -sS -o /tmp/le-invalid-listening-atomic.out -w '%{http_code}' \
-    -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"invalid","max_utterance_ms":7000}')
-[ "$code" = 400 ]
-curl -fsS "$URL/api/v1/voice-pipeline" |
-    jq -e '.data.listening.max_utterance_ms == 6000' >/dev/null
-# #401: noise suppression on the assistant audio is off by default, a
-# boolean only, persisted as voice_noise_suppression, and leaves the other
-# listening settings alone.
+    -H 'Content-Type: application/json' --data '{"mode":"off"}' |
+    jq -e '.ok and .data.mode == "off" and
+     (.data | has("stt") | not) and (.data | has("tts") | not) and
+     (.data.listening | has("max_utterance_ms") | not) and
+     .data.home_assistant.ready == false and
+     .data.wake_word.processing == "on-device"' >/dev/null
+for body in '{"mode":"local"}' '{"mode":"custom"}' '{"mode":"invalid"}' '{"mode":7}'; do
+    code=$(curl -sS -o /tmp/le-invalid-pipeline.out -w '%{http_code}' \
+        -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
+        -H 'Content-Type: application/json' --data "$body")
+    [ "$code" = 400 ] || { echo "voice mode accepted: $body" >&2; exit 1; }
+done
+curl -fsS "$URL/api/v1/voice-pipeline" | jq -e '.data.mode == "off"' >/dev/null
+# #401: noise suppression on the voice audio is off by default, a boolean
+# only, persisted as voice_noise_suppression, and leaves the mode alone.
 curl -fsS "$URL/api/v1/voice-pipeline" |
     jq -e '.data.listening.noise_suppression == false' >/dev/null
 jq -e '.voice_noise_suppression == false' "$CFG" >/dev/null
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
     -H 'Content-Type: application/json' \
-    --data '{"mode":"local","noise_suppression":true}' |
+    --data '{"noise_suppression":true}' |
     jq -e '.ok and .data.listening.noise_suppression == true and
-           .data.listening.max_utterance_ms == 6000' >/dev/null
+           .data.mode == "off"' >/dev/null
 jq -e '.voice_noise_suppression == true' "$CFG" >/dev/null
-for body in '{"mode":"local","noise_suppression":"true"}' \
-            '{"mode":"local","noise_suppression":1}' \
-            '{"mode":"local","noise_suppression":false,"noise_suppression":true}'; do
+for body in '{"mode":"off","noise_suppression":"true"}' \
+            '{"mode":"off","noise_suppression":1}' \
+            '{"mode":"off","noise_suppression":false,"noise_suppression":true}'; do
     code=$(curl -sS -o /tmp/le-invalid-noise-suppression.out -w '%{http_code}' \
         -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
         -H 'Content-Type: application/json' --data "$body")
@@ -360,15 +364,13 @@ curl -fsS "$URL/api/v1/voice-pipeline" |
     jq -e '.data.listening.noise_suppression == true' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
     -H 'Content-Type: application/json' \
-    --data '{"mode":"local","noise_suppression":false}' |
+    --data '{"mode":"off","noise_suppression":false}' |
     jq -e '.data.listening.noise_suppression == false' >/dev/null
 jq -e '.voice_noise_suppression == false' "$CFG" >/dev/null
+# Local-only processing cannot be required while Home Assistant owns voice.
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"custom","stt_wyoming_uri":"tcp://127.0.0.1:10300","stt_model":"whisper-small","tts_wyoming_uri":"tcp://127.0.0.1:10200","tts_voice":"en_GB-alan-medium"}' |
-    jq -e '.ok and .data.mode == "custom" and
-           .data.stt.engine == "wyoming" and
-           .data.tts.engine == "wyoming"' >/dev/null
+    -H 'Content-Type: application/json' --data '{"mode":"home-assistant"}' |
+    jq -e '.ok and .data.mode == "home-assistant"' >/dev/null
 curl -fsS "$URL/api/v1/privacy" |
     jq -e '.ok and .data.local_only == false' >/dev/null
 code=$(curl -sS -o /tmp/le-local-only-conflict.out -w '%{http_code}' \
@@ -396,15 +398,10 @@ exported=$(curl -fsS "$URL/api/v1/config/export" | jq -c '.data')
 curl -fsS -X POST "$URL/api/v1/config/import" -H "$CSRF" -H 'Content-Type: application/json' --data "$exported" | jq -e '.ok and .data.restored == true' >/dev/null
 curl -fsS "$URL/api/v1/privacy" | jq -e '.data.audio_retention_mode == "remote" and .data.audio_remote_destination.effective_mode == "none"' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' --data '{"mode":"local"}' >/dev/null
+    -H 'Content-Type: application/json' --data '{"mode":"off"}' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/privacy" -H "$CSRF" \
     -H 'Content-Type: application/json' --data '{"local_only":true}' |
     jq -e '.ok and .data.local_only == true' >/dev/null
-code=$(curl -sS -o /tmp/le-invalid-pipeline.out -w '%{http_code}' \
-    -X PUT "$URL/api/v1/voice-pipeline" -H "$CSRF" \
-    -H 'Content-Type: application/json' \
-    --data '{"mode":"custom","stt_wyoming_uri":"http://invalid","tts_wyoming_uri":"tcp://127.0.0.1:10200","stt_model":"whisper-small","tts_voice":"en_GB-alan-medium"}')
-[ "$code" = 400 ]
 expect "$(curl -fsS "$URL/api/v1/system")" '"ntp":false'
 expect "$(curl -fsS "$URL/api/v1/system")" '"clock_valid":true'
 expect "$(curl -fsS "$URL/api/v1/system")" '"ntp_state":"unavailable"'
@@ -521,6 +518,17 @@ buttons=$(curl -fsS -X PUT "$URL/api/v1/buttons" -H "$CSRF" \
 printf '%s' "$buttons" | jq -e '.ok and .data.action_sounds == "action-2,action-3"' >/dev/null
 curl -fsS "$URL/api/v1/buttons" | jq -e \
     '.ok and .data.action_sounds == "action-2,action-3" and (.data.available_sounds | type == "array")' >/dev/null
+# Knock commands: off by default, saved, and only a boolean is accepted.
+curl -fsS "$URL/api/v1/buttons" | jq -e '.ok and .data.knock_commands == false' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/buttons" -H "$CSRF" -H 'Content-Type: application/json' \
+    --data '{"knock_commands":true}' | jq -e '.ok and .data.knock_commands == true' >/dev/null
+[ ! -f "$CFG" ] || jq -e '.knock_commands == true' "$CFG" >/dev/null
+code=$(curl -sS -o /tmp/le-knock.out -w '%{http_code}' -X PUT "$URL/api/v1/buttons" -H "$CSRF" \
+    -H 'Content-Type: application/json' --data '{"knock_commands":"yes"}')
+[ "$code" = 400 ]
+curl -fsS "$URL/api/v1/buttons" | jq -e '.data.knock_commands == true' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/buttons" -H "$CSRF" -H 'Content-Type: application/json' \
+    --data '{"knock_commands":false}' | jq -e '.data.knock_commands == false' >/dev/null
 escaped=$(curl -fsS -X PUT "$URL/api/v1/buttons" -H "$CSRF" -H 'Content-Type: application/json' --data '{"short_press":"say \"hi\"","long_press":"path\\test"}')
 printf '%s' "$escaped" | jq -e '.ok and .data.short_press == "say \"hi\"" and .data.long_press == "path\\test"' >/dev/null
 curl -fsS "$URL/api/v1/buttons" | jq -e '.ok and .data.short_press == "say \"hi\"" and .data.long_press == "path\\test"' >/dev/null
@@ -554,6 +562,16 @@ done
 curl -fsS "$URL/api/v1/audio" | grep -q '"reply_volume":35,"reply_volume_custom":true'
 curl -fsS "$URL/api/v1/audio" | grep -q "\"data\":{\"volume\":$master,"
 curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"reply_volume_custom":false}' | grep -q "\"reply_volume\":$master,\"reply_volume_custom\":false"
+# Media duck level: engine default until set, own percent, back to default, validated.
+curl -fsS "$URL/api/v1/audio" | grep -q '"duck_percent_custom":false'
+curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"duck_percent":5}' | grep -q '"duck_percent":5,"duck_percent_custom":true'
+# A bad duck level is rejected before any other field in the same request is applied.
+for bad in '{"duck_percent":101}' '{"duck_percent":-1}' '{"duck_percent":"low"}' '{"duck_percent":5.5}' '{"duck_percent_custom":true}' '{"duck_percent_custom":"no"}' '{"volume":7,"duck_percent":101}'; do
+  code=$(curl -sS -o /tmp/le-duck-invalid.out -w '%{http_code}' -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data "$bad")
+  [ "$code" = 400 ] || { echo "duck percent accepted $bad ($code)" >&2; exit 1; }
+done
+curl -fsS "$URL/api/v1/audio" | grep -q '"duck_percent":5,"duck_percent_custom":true'
+curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"duck_percent_custom":false}' | grep -q '"duck_percent_custom":false'
 code=$(curl -sS -o /tmp/le-voice-invalid.out -w '%{http_code}' -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"tts_voice":"not-a-voice"}')
 [ "$code" = 400 ]
 # Microphone mixing: beamformer by default, persisted choice, unknown mode rejected.
@@ -573,13 +591,17 @@ curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/js
 # stored owner-only. The suite points the daemon at a private directory.
 voice_dir="${LIBREECHO_VOICE_CLIP_DIR:?voice clip directory is not set}"
 rm -rf "$voice_dir"
-curl -fsS "$URL/api/v1/voice/clips" | jq -e '.ok and .data.near_miss_enabled == false and .data.count == 0 and (.data.clips | length == 0) and .data.limits.max_count == 32' >/dev/null
+curl -fsS "$URL/api/v1/voice/clips" | jq -e '.ok and .data.near_miss_enabled == false and .data.wake_enabled == false and .data.count == 0 and (.data.clips | length == 0) and .data.limits.max_count == 256 and .data.labelled.positive == 0' >/dev/null
 code=$(curl -sS -o /tmp/le-clip-invalid.out -w '%{http_code}' -X PUT "$URL/api/v1/voice/clips" -H "$CSRF" -H 'Content-Type: application/json' --data '{"near_miss_enabled":"yes"}')
 [ "$code" = 400 ] || { echo "voice clips accepted a non-boolean ($code)" >&2; exit 1; }
 code=$(curl -sS -o /tmp/le-clip-nocsrf.out -w '%{http_code}' -X PUT "$URL/api/v1/voice/clips" -H 'Content-Type: application/json' --data '{"near_miss_enabled":true}')
 [ "$code" = 403 ] || { echo "voice clips accepted a write without CSRF ($code)" >&2; exit 1; }
 curl -fsS -X PUT "$URL/api/v1/voice/clips" -H "$CSRF" -H 'Content-Type: application/json' --data '{"near_miss_enabled":true}' | jq -e '.data.near_miss_enabled == true' >/dev/null
-curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.near_miss_enabled == true' >/dev/null
+curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.near_miss_enabled == true and .data.wake_enabled == false' >/dev/null
+# The accepted-wake switch is independent and a partial PUT keeps the other.
+curl -fsS -X PUT "$URL/api/v1/voice/clips" -H "$CSRF" -H 'Content-Type: application/json' --data '{"wake_enabled":true}' | jq -e '.data.near_miss_enabled == true and .data.wake_enabled == true' >/dev/null
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/voice/clips" -H "$CSRF" -H 'Content-Type: application/json' --data '{"wake_enabled":1}')
+[ "$code" = 400 ] || { echo "voice clips accepted a non-boolean wake_enabled ($code)" >&2; exit 1; }
 # Stand in for the device writer: one valid 1280-sample WAV at mode 0600.
 python3 - "$voice_dir" <<'PY'
 import os, struct, sys
@@ -605,8 +627,130 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE "$URL/api/v1/voice/clip
 [ "$code" = 200 ] || { echo "voice clip delete failed ($code)" >&2; exit 1; }
 code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE "$URL/api/v1/voice/clips/near-1700000000-0001" -H "$CSRF")
 [ "$code" = 404 ] || { echo "second voice clip delete did not return 404 ($code)" >&2; exit 1; }
+# Labelling renames the clip and moves it into the labelled counts.
+curl -fsS -X POST "$URL/api/v1/voice/clips/near-1700000001-0002/label" -H "$CSRF" -H 'Content-Type: application/json' --data '{"label":"negative"}' | jq -e '.data.id == "neg-1700000001-0002" and .data.label == "negative"' >/dev/null
+curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.count == 1 and .data.clips[0].kind == "neg" and .data.labelled.negative == 1 and .data.labelled.positive == 0' >/dev/null
+curl -fsS -X POST "$URL/api/v1/voice/clips/neg-1700000001-0002/label" -H "$CSRF" -H 'Content-Type: application/json' --data '{"label":"positive"}' | jq -e '.data.id == "pos-1700000001-0002"' >/dev/null
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/voice/clips/pos-1700000001-0002/label" -H "$CSRF" -H 'Content-Type: application/json' --data '{"label":"maybe"}')
+[ "$code" = 400 ] || { echo "voice clip label accepted an unknown label ($code)" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/voice/clips/near-1700000009-0009/label" -H "$CSRF" -H 'Content-Type: application/json' --data '{"label":"positive"}')
+[ "$code" = 404 ] || { echo "label of a missing voice clip did not return 404 ($code)" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/voice/clips/pos-1700000001-0002/label" -H 'Content-Type: application/json' --data '{"label":"negative"}')
+[ "$code" = 403 ] || { echo "voice clip label accepted a write without CSRF ($code)" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X GET "$URL/api/v1/voice/clips/pos-1700000001-0002/label")
+[ "$code" = 405 ] || { echo "voice clip label accepted GET ($code)" >&2; exit 1; }
+# Upload server: off by default, token write-only, send-all queues the store.
+curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.upload.enabled == false and .data.upload.token_set == false and .data.upload.url == ""' >/dev/null
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/voice/clips/upload/send" -H "$CSRF")
+[ "$code" = 409 ] || { echo "clip send without a server did not return 409 ($code)" >&2; exit 1; }
+for bad in '{"url":"ftp://nas/clips"}' '{"url":"http://nas/a b"}' '{"token":"has space"}' '{"device":"a/b"}' '{"delete_after":"yes"}' '{}'; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: application/json' --data "$bad")
+    [ "$code" = 400 ] || { echo "clip upload accepted $bad ($code)" >&2; exit 1; }
+done
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/voice/clips/upload" -H 'Content-Type: application/json' --data '{"url":"http://127.0.0.1:9/clips"}')
+[ "$code" = 403 ] || { echo "clip upload accepted a write without CSRF ($code)" >&2; exit 1; }
+upload_out=$(curl -fsS -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: application/json' --data '{"url":"http://127.0.0.1:9/clips","token":"test-token-123","device":"suite-echo"}')
+printf '%s' "$upload_out" | jq -e '.data.enabled and .data.url == "http://127.0.0.1:9/clips" and .data.device == "suite-echo" and .data.token_set and .data.delete_after == false' >/dev/null
+if printf '%s' "$upload_out" | grep -q 'test-token-123'; then echo "clip upload echoed the token" >&2; exit 1; fi
+if curl -fsS "$URL/api/v1/voice/clips" | grep -q 'test-token-123'; then echo "clip list exposed the token" >&2; exit 1; fi
+[ "$(stat -c %a "$voice_dir/upload-token")" = 600 ] || { echo "clip upload token is not mode 0600" >&2; exit 1; }
+curl -fsS -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: application/json' --data '{"delete_after":true}' | jq -e '.data.delete_after and .data.token_set and .data.url == "http://127.0.0.1:9/clips"' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: application/json' --data '{"delete_after":false}' >/dev/null
+curl -fsS -X POST "$URL/api/v1/voice/clips/upload/send" -H "$CSRF" | jq -e '.data.queued == 1' >/dev/null
+# Nothing listens on port 9: the attempt is recorded as a failure, the clip stays.
+i=0
+until curl -fsS "$URL/api/v1/voice/clips/upload" | jq -e '.data.failed == 1 and .data.last_error != 0 and .data.last_attempt > 0' >/dev/null; do
+    i=$((i+1)); [ "$i" -lt 100 ] || { echo "clip upload failure was not recorded" >&2; exit 1; }; sleep 0.1
+done
+curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.count == 1' >/dev/null
+# End to end: the device's curl uploads to the bundled receiver, and a relabel
+# moves the receiver's copy.
+receiver_dir=$(mktemp -d "${TMPDIR:-/tmp}/le-receiver-XXXXXX")
+receiver_port=$(python3 -c 'import socket;s=socket.socket();s.bind(("127.0.0.1",0));print(s.getsockname()[1])')
+WAKE_CLIPS_TOKEN=test-token-123 python3 tools/wake_clips_receiver.py --out "$receiver_dir/out" --port "$receiver_port" --bind 127.0.0.1 --quiet >/dev/null 2>&1 &
+receiver_pid=$!
+i=0
+until curl -fsS "http://127.0.0.1:$receiver_port/" >/dev/null 2>&1; do i=$((i+1)); [ "$i" -lt 100 ] || { echo "clip receiver did not start" >&2; kill "$receiver_pid"; exit 1; }; sleep 0.1; done
+curl -fsS -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: application/json' --data "{\"url\":\"http://127.0.0.1:$receiver_port/clips\"}" >/dev/null
+curl -fsS -X POST "$URL/api/v1/voice/clips/upload/send" -H "$CSRF" | jq -e '.data.queued == 1' >/dev/null
+i=0
+until [ -f "$receiver_dir/out/positive/suite-echo-pos-1700000001-0002.wav" ]; do i=$((i+1)); [ "$i" -lt 100 ] || { echo "clip did not reach the receiver" >&2; kill "$receiver_pid"; exit 1; }; sleep 0.1; done
+curl -fsS "$URL/api/v1/voice/clips/upload" | jq -e '.data.sent == 1 and .data.failed == 0 and .data.last_error == 0 and .data.last_success > 0' >/dev/null
+curl -fsS -X POST "$URL/api/v1/voice/clips/pos-1700000001-0002/label" -H "$CSRF" -H 'Content-Type: application/json' --data '{"label":"negative"}' >/dev/null
+i=0
+until [ -f "$receiver_dir/out/negative/suite-echo-neg-1700000001-0002.wav" ] && [ ! -e "$receiver_dir/out/positive/suite-echo-pos-1700000001-0002.wav" ]; do i=$((i+1)); [ "$i" -lt 100 ] || { echo "relabel did not move the receiver's copy" >&2; kill "$receiver_pid"; exit 1; }; sleep 0.1; done
+cmp -s "$receiver_dir/out/negative/suite-echo-neg-1700000001-0002.wav" "$voice_dir/neg-1700000001-0002.wav" || { echo "received clip differs from the device copy" >&2; kill "$receiver_pid"; exit 1; }
+kill "$receiver_pid"; wait "$receiver_pid" 2>/dev/null || true
+rm -rf "$receiver_dir"
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X GET "$URL/api/v1/voice/clips/upload/send")
+[ "$code" = 405 ] || { echo "clip send accepted GET ($code)" >&2; exit 1; }
+curl -fsS -X PUT "$URL/api/v1/voice/clips/upload" -H "$CSRF" -H 'Content-Type: application/json' --data '{"url":"","token":""}' | jq -e '.data.enabled == false and .data.token_set == false' >/dev/null
+[ ! -e "$voice_dir/upload-token" ] || { echo "forgotten clip upload token is still on disk" >&2; exit 1; }
 curl -fsS -X POST "$URL/api/v1/voice/clips/clear" -H "$CSRF" | jq -e '.data.removed == 1' >/dev/null
 curl -fsS "$URL/api/v1/voice/clips" | jq -e '.data.count == 0' >/dev/null
 [ "$(stat -c %a "$voice_dir/settings")" = 600 ] || { echo "voice clip settings are not mode 0600" >&2; exit 1; }
-curl -fsS -X PUT "$URL/api/v1/voice/clips" -H "$CSRF" -H 'Content-Type: application/json' --data '{"near_miss_enabled":false}' | jq -e '.data.near_miss_enabled == false' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/voice/clips" -H "$CSRF" -H 'Content-Type: application/json' --data '{"near_miss_enabled":false,"wake_enabled":false}' | jq -e '.data.near_miss_enabled == false and .data.wake_enabled == false' >/dev/null
+# Threshold tuner. The mock plays waked: a wake word (manifest cutoff 0.9)
+# and a stop word (0.85), written under LIBREECHO_TUNER_DIR on each GET.
+tuner_dir="${LIBREECHO_TUNER_DIR:?tuner directory is not set}"
+wake_before=$(curl -fsS "$URL/api/v1/wake-word" | jq -r '.data.sensitivity')
+tuner=$(curl -fsS "$URL/api/v1/tuner")
+printf '%s' "$tuner" | jq -e --argjson s "$wake_before" '.ok and .data.available and .data.watching and .data.watch_ms == 30000 and ([.data.detectors[].name] == ["wake","stop"]) and (.data.detectors[0].control == "wake_sensitivity") and ((.data.detectors[0].threshold - (0.9 + (50 - $s) * 0.004)) | fabs < 0.0005) and (.data.detectors[1].threshold == 0.85) and (.data.detectors[0].scores | length == 600) and (.data.detectors[0].peaks | type == "array")' >/dev/null
+[ "$(stat -c %a "$tuner_dir/wake.json")" = 600 ] || { echo "tuner trace is not mode 0600" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/tuner" -H "$CSRF")
+[ "$code" = 405 ] || { echo "tuner accepted POST ($code)" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/tuner/wake" -H 'Content-Type: application/json' --data '{"threshold":0.8}')
+[ "$code" = 403 ] || { echo "tuner threshold accepted a request without CSRF ($code)" >&2; exit 1; }
+for body in '{"threshold":"0.8"}' '{"threshold":1.5}' '{"threshold":-0.1}' '{}' '{"threshold":0.8,"threshold":0.9}'; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/tuner/wake" -H "$CSRF" -H 'Content-Type: application/json' --data "$body")
+    [ "$code" = 400 ] || { echo "tuner threshold accepted $body ($code)" >&2; exit 1; }
+done
+for name in nope Wake ..%2Fwake; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/tuner/$name" -H "$CSRF" -H 'Content-Type: application/json' --data '{"threshold":0.8}')
+    [ "$code" = 404 ] || { echo "tuner accepted detector $name ($code)" >&2; exit 1; }
+done
+# 0.75 is 37.5 steps under 0.9: sensitivity 88, which runs at 0.748.
+curl -fsS -X PUT "$URL/api/v1/tuner/wake" -H "$CSRF" -H 'Content-Type: application/json' --data '{"threshold":0.75}' | jq -e '.data.sensitivity == 88 and .data.threshold == 0.748 and .data.control == "wake_sensitivity"' >/dev/null
+curl -fsS "$URL/api/v1/wake-word" | jq -e '.data.sensitivity == 88' >/dev/null
+# Out of reach is clamped to the reachable range.
+curl -fsS -X PUT "$URL/api/v1/tuner/stop" -H "$CSRF" -H 'Content-Type: application/json' --data '{"threshold":1}' | jq -e '.data.sensitivity == 15 and .data.threshold == 0.99' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/tuner/stop" -H "$CSRF" -H 'Content-Type: application/json' --data '{"threshold":0.95}' | jq -e '.data.sensitivity == 25 and .data.threshold == 0.95' >/dev/null
+jq -e '.stop_sensitivity == 25 and .wake_sensitivity == 88' "$CFG" >/dev/null || { echo "tuner thresholds were not saved" >&2; exit 1; }
+curl -fsS "$URL/api/v1/tuner" | jq -e '.data.detectors[1].threshold == 0.95 and .data.detectors[0].threshold == 0.748' >/dev/null
+# Clips are served as WAV; ids are checked before any path is built.
+printf 'RIFF0000WAVEfmt ' >"$tuner_dir/wake-999.wav"
+curl -fsS -D /tmp/le-tuner-clip-headers.out -o /tmp/le-tuner-clip.wav "$URL/api/v1/tuner/clips/wake-999"
+grep -qi '^content-type: audio/wav' /tmp/le-tuner-clip-headers.out
+[ "$(head -c 4 /tmp/le-tuner-clip.wav)" = RIFF ] || { echo "tuner clip is not a WAV" >&2; exit 1; }
+for id in wake-998 wake ..%2Fwake-1 wake-1.wav WAKE-1; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/v1/tuner/clips/$id")
+    [ "$code" = 404 ] || { echo "tuner clip $id did not return 404 ($code)" >&2; exit 1; }
+done
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE "$URL/api/v1/tuner/clips/wake-999" -H "$CSRF")
+[ "$code" = 405 ] || { echo "tuner clip accepted DELETE ($code)" >&2; exit 1; }
+# Keep files a tuner peak into the wake training clips, as a real wake or a near miss.
+python3 -c 'import struct,sys;n=320;sys.stdout.buffer.write(b"RIFF"+struct.pack("<I",36+2*n)+b"WAVEfmt "+struct.pack("<IHHIIHH",16,1,1,16000,32000,2,16)+b"data"+struct.pack("<I",2*n)+struct.pack("<%dh"%n,*range(n)))' >"$tuner_dir/wake-997.wav"
+kept=$(curl -fsS -X POST "$URL/api/v1/tuner/clips/wake-997/keep" -H "$CSRF" -H 'Content-Type: application/json' --data '{"kind":"wake"}')
+kept_id=$(printf '%s' "$kept" | jq -er 'select(.data.kind == "wake") | .data.id')
+case "$kept_id" in wake-*) ;; *) echo "kept tuner clip has id $kept_id" >&2; exit 1 ;; esac
+[ "$(stat -c %s "$voice_dir/$kept_id.wav")" = 684 ] || { echo "kept tuner clip is not in the wake clip store" >&2; exit 1; }
+curl -fsS -X POST "$URL/api/v1/tuner/clips/wake-997/keep" -H "$CSRF" | jq -e '.data.kind == "near"' >/dev/null
+for body in '{"kind":"pos"}' '{"kind":1}' '[1]'; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/tuner/clips/wake-997/keep" -H "$CSRF" -H 'Content-Type: application/json' --data "$body")
+    [ "$code" = 400 ] || { echo "tuner keep accepted $body ($code)" >&2; exit 1; }
+done
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/tuner/clips/wake-996/keep" -H "$CSRF")
+[ "$code" = 404 ] || { echo "tuner keep of a missing clip returned $code" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/tuner/clips/wake-997/keep")
+[ "$code" = 403 ] || { echo "tuner keep accepted a request without CSRF ($code)" >&2; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/v1/tuner/clips/wake-997/keep")
+[ "$code" = 405 ] || { echo "tuner keep accepted GET ($code)" >&2; exit 1; }
+curl -fsS -X DELETE "$URL/api/v1/voice/clips/$kept_id" -H "$CSRF" >/dev/null
+# Clear deletes every clip, including ones it did not record itself.
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X GET "$URL/api/v1/tuner/clear")
+[ "$code" = 405 ] || { echo "tuner clear accepted GET ($code)" >&2; exit 1; }
+curl -fsS -X POST "$URL/api/v1/tuner/clear" -H "$CSRF" | jq -e '.data.cleared == true' >/dev/null
+[ ! -e "$tuner_dir/wake-999.wav" ] || { echo "tuner clear left a clip behind" >&2; exit 1; }
+curl -fsS -X PUT "$URL/api/v1/wake-word" -H "$CSRF" -H 'Content-Type: application/json' --data "{\"sensitivity\":$wake_before}" >/dev/null
+curl -fsS -X PUT "$URL/api/v1/tuner/stop" -H "$CSRF" -H 'Content-Type: application/json' --data '{"threshold":0.85}' | jq -e '.data.sensitivity == 50' >/dev/null
 echo 'api: ok'

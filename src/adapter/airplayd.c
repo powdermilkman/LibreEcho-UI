@@ -1895,7 +1895,12 @@ static int request(struct airplay_ctx *ctx, char *message,
         if (json_bool(args, "enabled", &enabled) < 0)
             return le_adapter_respond_err(response, response_size, id,
                                           "enabled must be boolean");
-        if (set_enabled(ctx, enabled) < 0)
+        /* AirPlay 2 was removed from this build: the receiver can be stopped, never started.
+           This controller stays because it also runs the shared audio engine and Sendspin. */
+        if (enabled)
+            return le_adapter_respond_err(response, response_size, id,
+                                          "AirPlay 2 is not part of this build");
+        if (set_enabled(ctx, 0) < 0)
             return le_adapter_respond_err(response, response_size, id,
                                           "AirPlay 2 binaries or configuration are unavailable");
         return le_adapter_respond_ok(response, response_size, id, "{}");
@@ -2047,10 +2052,8 @@ int main(int argc, char **argv)
     le_log_info("airplayd: starting (socket=%s, enable_on_start=%s, mdns=%s)",
                 ctx.socket_path, enable_on_start ? "yes" : "no",
                 mdns_ready(&ctx) ? "ready" : "unavailable");
-    if (enable_on_start) {
-        if (set_enabled(&ctx, 1) < 0)
-            le_log_warn("airplayd: persisted AirPlay enable failed at startup");
-    }
+    if (enable_on_start)
+        le_log_info("airplayd: --enable-on-start ignored; AirPlay 2 is not part of this build");
     while (running) {
         struct pollfd pfd[2];
         nfds_t descriptors = 1;

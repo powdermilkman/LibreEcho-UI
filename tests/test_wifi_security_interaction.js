@@ -90,7 +90,7 @@ async function testSetupUi() {
         'scan-wifi', 'setup-back', 'setup-next', 'step-count', 'setup-actions',
         'force-vendor-import', 'show-password', 'setup-volume', 'volume-output',
         'setup-sensitivity', 'sensitivity-output', 'setup-hostname',
-        'hostname-preview', 'setup-local', 'setup-telemetry', 'setup-crash-reports'
+        'hostname-preview', 'setup-ha-voice', 'setup-telemetry', 'setup-crash-reports'
     ]) elements.set(id, element(id));
     elements.get('setup-security').value = 'wpa2';
     const document = {
@@ -300,7 +300,7 @@ async function testRecoveryScanUi() {
         'scan-wifi', 'setup-back', 'setup-next', 'step-count', 'setup-actions',
         'force-vendor-import', 'show-password', 'setup-volume', 'volume-output',
         'setup-sensitivity', 'sensitivity-output', 'setup-hostname',
-        'hostname-preview', 'setup-local', 'setup-telemetry', 'setup-crash-reports'
+        'hostname-preview', 'setup-ha-voice', 'setup-telemetry', 'setup-crash-reports'
     ]) elements.set(id, element(id));
     const document = {
         querySelector: selector => selector.startsWith('#') ? elements.get(selector.slice(1)) || null : null,
@@ -338,7 +338,7 @@ async function testFirmwareAcceptThenReboot() {
         'scan-wifi', 'setup-back', 'setup-next', 'step-count', 'setup-actions', 'vendor-firmware-state',
         'vendor-firmware-title', 'vendor-firmware-detail', 'force-vendor-import', 'show-password',
         'setup-volume', 'volume-output', 'setup-sensitivity', 'sensitivity-output', 'setup-hostname',
-        'hostname-preview', 'setup-local', 'setup-telemetry'
+        'hostname-preview', 'setup-ha-voice', 'setup-telemetry'
     ]) elements.set(id, element(id));
     const document = {
         querySelector: selector => selector.startsWith('#') ? elements.get(selector.slice(1)) || null : null,

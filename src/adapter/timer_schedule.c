@@ -53,6 +53,7 @@ int le_timer_add_countdown(struct le_timer_set *set, long long seconds,
     timer->kind = LE_TIMER_COUNTDOWN;
     timer->state = LE_TIMER_STATE_PENDING;
     timer->due_monotonic_ms = now_monotonic_ms + seconds * 1000LL;
+    timer->duration_ms = seconds * 1000LL;
     set_label(timer, label);
     if (id)
         *id = timer->id;

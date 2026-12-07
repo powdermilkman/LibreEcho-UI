@@ -10,10 +10,10 @@ grep -Fq 'umount "$RUNTIME_ROOT/run/libreecho/led.sock"' "$script"
 # ledd restarts replace the socket inode; airplayd re-points the bridge.
 grep -Fq 'airplay_led_bridge_poll(&ctx);' src/adapter/airplayd.c
 grep -Fq 'CONFIG=${CONFIG:-/data/libreecho/config/web-config.json}' "$script"
-grep -Fq 'airplay_enabled_at_boot=1' "$script"
-grep -Fq 'persistent AirPlay disable' "$script"
-grep -Fq 'ARGS="$ARGS --enable-on-start"' "$script"
-grep -Fq 'integrations & 16' "$script"
+# AirPlay 2 was removed: the wrapper never asks the controller to start it.
+! grep -Fq -- '--enable-on-start' "$script"
+! grep -Fq 'integrations & 16' "$script"
+grep -Fq 'integrations & 64' "$script"
 grep -Fq 'LOG_MAX_BYTES=${LOG_MAX_BYTES:-2097152}' "$script"
 grep -Fq 'tail -c "$LOG_KEEP_BYTES" "$LOGFILE"' "$script"
 # The shared mDNS supervisor owns the Avahi runtime, so this wrapper must not

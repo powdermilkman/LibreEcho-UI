@@ -15,11 +15,11 @@
 #endif
 
 #include "adapter.h"
+#include "earcon.h"
 #include "event_sound.h"
 #include "log.h"
 #include "owner_eq.h"
 #include "room_eq.h"
-#include "sleep_generator.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -189,28 +189,7 @@ struct snd_ctl_elem_value {
 /* start_cue's third outcome: the gate refused, nothing was forked. */
 #define LE_CUE_THROTTLED 1
 
-/*
- * Sleep/nursery source.
- *
- * Written to the media bus rather than the system bus, because this is
- * content the device is playing rather than a notification: it should duck
- * for an announcement and stop when something else takes over media, which
- * is what the media bus already gives us for free.  The shared engine's
- * mono programme feed (and therefore the AEC reference) carries it, so a
- * wake word still sees the audio it must cancel.
- *
- * The synthesis itself lives in the header-only sleep_generator unit, which
- * keeps this daemon's explicit source list and build unchanged.  What stays
- * here is the process plumbing: one child per stream, a bounded stop ramp,
- * and the real media-bus write with the same EAGAIN/poll handling as the
- * other generators.
- */
-#ifndef LE_MEDIA_AUDIO_BUS
-#define LE_MEDIA_AUDIO_BUS "/run/libreecho-audio/media.pcm"
-#endif
-
 static volatile sig_atomic_t g_stop;
-static volatile sig_atomic_t g_sleep_stop;
 /* Raised by SIGTERM in a sample child: finish on a faded chunk and exit. */
 static volatile sig_atomic_t g_sample_stop;
 
@@ -246,6 +225,11 @@ struct audio_hw {
     int reference_ready;
     int volume_publish_pending;
     long long last_volume_retry_ms;
+    /* Volume kept across reboots: the level last written to
+     * LE_VOLUME_SAVE_PATH (0: none) and when a changed level is due to be
+     * written (0: nothing pending). */
+    int volume_saved;
+    long long volume_save_at_ms;
     char airplay_session[96];
     /* Fixed-size high-water mark: marker ctime orders sessions without an
      * ever-growing set of ended session IDs. */
@@ -262,9 +246,6 @@ struct audio_hw {
     int airplay_sender_volume;
     int airplay_local_override;
     char airplay_controller_socket[128];
-    /* The running sleep-noise child, so a second start replaces the first
-       rather than layering two generators onto the same bus. */
-    pid_t noise_pid;
     /* One sample child at a time; this also lets the reaper clear ownership. */
     pid_t sample_pid;
     /* Which owner event sound the live sample child is playing, or -1 for a
@@ -279,26 +260,21 @@ struct audio_hw {
     pid_t cue_pid;
     long long cue_started_ms;
     unsigned long cue_throttled;
-    int noise_source;
-    int noise_bed;
-    int noise_tempo;
-    long noise_seconds;
-    long noise_fade_seconds;
-    int noise_level;
-    /* CLOCK_MONOTONIC, so the sleep timer keeps counting correctly across an
-       NTP step -- a wall-clock start would make the remaining time jump. */
-    time_t noise_started;
     int startup_sound;
     int amplifier_on;
     char system_audio_bus[PATH_MAX];
     int volume_leveling;     /* music AVL in the audio engine, persisted */
-    int do_not_disturb;      /* owner's DND switch, persisted in LE_DND_PATH */
     long long last_leveling_check_ms;
     /* Separate assistant-reply level (#409), persisted.  0: replies follow
      * the master (the default); 1: reply_volume is their own level. */
     int reply_volume_custom;
     int reply_volume;
     long long last_reply_check_ms;
+    /* Residual media level while ducked (percent), persisted.  0: the
+     * engine's compiled default applies; 1: duck_percent is the owner's. */
+    int duck_percent_custom;
+    int duck_percent;
+    long long last_duck_check_ms;
     /* Owner equaliser (half-dB per band) and speaker boost (0/3/6 dB),
      * persisted; the preset name is display only. */
     int eq_halves[LE_EQ_BANDS];
@@ -331,15 +307,6 @@ static void signal_child(int signo)
     (void)signo;
 }
 
-static void clear_noise_state(struct audio_hw *audio)
-{
-    audio->noise_pid = 0;
-    audio->noise_seconds = 0;
-    audio->noise_fade_seconds = 0;
-    audio->noise_level = 0;
-    audio->noise_started = 0;
-}
-
 static void reap_children(struct audio_hw *audio)
 {
     pid_t done;
@@ -353,8 +320,6 @@ static void reap_children(struct audio_hw *audio)
                 audio->cue_pid = 0;
             if (done == audio->sweep_pid)
                 audio->sweep_pid = 0;
-            if (done == audio->noise_pid)
-                clear_noise_state(audio);
             continue;
         }
         if (done < 0 && errno == EINTR)
@@ -962,17 +927,38 @@ static const char *control_name_or_default(const struct audio_control *control,
 /* The engine watches this beside master.volume (LE_MASTER_VOLUME_DIR). */
 #define LE_AVL_DISABLED_PATH "/run/libreecho-audio/avl.disabled"
 #endif
-/* Do not disturb: the owner's switch.  Stored beside volume leveling with the
- * same atomic "on"/"off" file.  While it is on, chimes, press tones, wake
- * chirps and action samples are dropped unless the caller marks them
- * priority (timer alarms are).  esphomed reads the same file and drops Home
- * Assistant announcements.  A missing file means off. */
+/* Do not disturb (src/dnd.h): while the mode is on, by hand or by its
+ * schedule, chimes, press tones, wake chirps, voice tones and action samples
+ * are dropped unless the caller marks them priority (timer alarms are).
+ * LE_DND_PATH is the old "on"/"off" flag file, read only until ledd migrates
+ * it into dnd.json. */
 #ifndef LE_DND_PATH
 #define LE_DND_PATH "/data/libreecho/config/do-not-disturb"
 #endif
+#define LE_DND_LEGACY_FLAG_PATH LE_DND_PATH
+#include "../dnd.h"
+#include "../timezone.h"
+static int audiod_dnd_active(void)
+{
+    (void)le_timezone_follow(NULL);
+    return le_dnd_now();
+}
 static int flag_file_load(const char *path);
 static int volume_leveling_load(void);
 static int volume_leveling_apply(int enabled);
+/* Volume across reboots.  master.volume lives on tmpfs and web-config.json
+ * only records a level set through the web API, so a level chosen with the
+ * buttons, Home Assistant or Music Assistant was lost at power-off.  audiod
+ * keeps the last settled level here itself.  It is written once the level has
+ * stopped changing for LE_VOLUME_SAVE_DELAY_MS (a button ramp or a slider drag
+ * is one flash write, not twenty), never while an AirPlay sender owns the
+ * level, and never as 0: silence is how the device is muted, and a reboot
+ * should not come back mute. */
+#ifndef LE_VOLUME_SAVE_PATH
+#define LE_VOLUME_SAVE_PATH "/data/libreecho/config/volume"
+#endif
+#define LE_VOLUME_SAVE_DELAY_MS 5000
+static long long monotonic_millis(void);
 /* Separate reply volume (#409).  The owner's level for assistant replies,
  * announcements and chimes (the engine's system and announcement buses) is
  * persisted here as a decimal 0..100; a missing or invalid file means replies
@@ -988,6 +974,24 @@ static int volume_leveling_apply(int enabled);
 #endif
 static int reply_volume_load(int *volume);
 static int reply_volume_publish(int custom, int volume);
+/* Media duck under higher-priority audio (voice turns, announcements): the
+ * owner's residual media level in percent, persisted as decimal 0..100.  A
+ * missing or invalid file means the engine's compiled default applies;
+ * while a level is set it is published beside master.volume as duck.volume
+ * in the same form. */
+#ifndef LE_DUCK_PERCENT_PATH
+#define LE_DUCK_PERCENT_PATH "/data/libreecho/config/duck-percent"
+#endif
+#ifndef LE_DUCK_PERCENT_RUNTIME_PATH
+#define LE_DUCK_PERCENT_RUNTIME_PATH "/run/libreecho-audio/duck.volume"
+#endif
+/* What the engine applies while duck.volume is absent (its compiled
+ * MEDIA_DUCK_Q15 default, ~25 percent). */
+#define LE_DUCK_ENGINE_DEFAULT 25
+static int duck_percent_load(int *percent);
+static int duck_percent_publish(int custom, int percent);
+static int owner_file_write(const char *path, const char *text, mode_t mode, int durable);
+static int owner_file_remove(const char *path);
 /* Owner equaliser (four bands) and speaker boost.  audiod owns both: the
  * choice is persisted here (absent while flat / 0 dB) and published into the
  * audio runtime root as tone.conf (schema 2) and boost.conf, which the engine
@@ -1170,6 +1174,9 @@ static int audio_set_volume(struct audio_hw *audio, int volume)
     audio->requested_volume = volume;
     audio->volume_publish_pending = 0;
     audio->volume_guard_warned = 0;
+    /* Each change restarts the settle delay; back at the saved level, none. */
+    audio->volume_save_at_ms = volume > 0 && volume != audio->volume_saved
+        ? monotonic_millis() + LE_VOLUME_SAVE_DELAY_MS : 0;
     return 0;
 }
 
@@ -1267,6 +1274,61 @@ static int audio_load_logical_volume(struct audio_hw *audio)
     return 0;
 }
 
+static int parse_level_text(const char *text, int *value);
+
+/* 0 with *volume in 1..100 when a level was saved; -1 otherwise. */
+static int volume_saved_load(int *volume)
+{
+    char text[8];
+    int fd = open(LE_VOLUME_SAVE_PATH, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    ssize_t n;
+
+    if (fd < 0) return -1;
+    n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    text[n] = '\0';
+    return parse_level_text(text, volume) == 0 && *volume > 0 ? 0 : -1;
+}
+
+/* Atomic, fsynced 0600 write of the settled level. */
+static int volume_saved_write(int volume)
+{
+    char temp[sizeof(LE_VOLUME_SAVE_PATH) + 16], text[8];
+    int fd, length = snprintf(text, sizeof(text), "%d\n", volume);
+
+    if (snprintf(temp, sizeof(temp), "%s.tmp.XXXXXX", LE_VOLUME_SAVE_PATH) >=
+        (int)sizeof(temp)) return -1;
+    fd = mkstemp(temp);
+    if (fd < 0) return -1;
+    if (fchmod(fd, 0600) < 0 || write(fd, text, (size_t)length) != length ||
+        fsync(fd) < 0) { close(fd); unlink(temp); return -1; }
+    if (close(fd) < 0 || rename(temp, LE_VOLUME_SAVE_PATH) < 0) {
+        unlink(temp); return -1;
+    }
+    return 0;
+}
+
+/* Write a settled level once it is due; `force` writes a pending one now (exit).
+ * A failed write is not retried until the level changes again. */
+static void volume_save_poll(struct audio_hw *audio, long long now_ms, int force)
+{
+    if (!audio->volume_save_at_ms || (!force && now_ms < audio->volume_save_at_ms))
+        return;
+    if (airplay_media_active() || audio->airplay_restore_pending) {
+        /* The sender's level is not the owner's: look again later. */
+        if (!force) audio->volume_save_at_ms = now_ms + LE_VOLUME_SAVE_DELAY_MS;
+        return;
+    }
+    audio->volume_save_at_ms = 0;
+    if (audio->volume <= 0 || audio->volume == audio->volume_saved) return;
+    if (volume_saved_write(audio->volume) < 0) {
+        le_log_warn("audiod: volume %d could not be saved", audio->volume);
+        return;
+    }
+    audio->volume_saved = audio->volume;
+}
+
 static void apply_persisted_levels(struct audio_hw *audio)
 {
     int value;
@@ -1283,6 +1345,17 @@ static void apply_persisted_levels(struct audio_hw *audio)
     /* The runtime file is the last successful button/API choice. The config
      * environment is a boot fallback, not a restart-time override. */
     runtime_valid = audio_load_logical_volume(audio) == 0;
+    /* After a reboot the runtime file is gone: audiod's own saved level is
+     * the newest choice, ahead of the web config's. */
+    if (volume_saved_load(&value) == 0) {
+        audio->volume_saved = value;
+        if (!runtime_valid) {
+            audio->volume = audio->notification_volume = value;
+            audio->requested_volume = value;
+            le_log_info("audiod: selected saved volume %d", value);
+            return;
+        }
+    }
     if (!runtime_valid && level_from_environment("LE_AUDIO_VOLUME", &value)) {
         audio->volume = audio->notification_volume = value;
         audio->requested_volume = value;
@@ -1301,14 +1374,6 @@ static void audio_init(struct audio_hw *audio, int card)
     audio->gain = 65;
     audio->requested_volume = -1;
     audio->volume_guard_warned = 0;
-    audio->noise_pid = 0;
-    audio->noise_source = LE_SLEEP_SOURCE_WHITE;
-    audio->noise_bed = LE_SLEEP_BED_NONE;
-    audio->noise_tempo = LE_SLEEP_TEMPO_DEFAULT;
-    audio->noise_seconds = 0;
-    audio->noise_fade_seconds = 0;
-    audio->noise_level = 0;
-    audio->noise_started = 0;
     audio->muted = 0;
     audio->notification_volume = audio->volume;
     /* Boot playback is a hard-disabled image policy.  Keep the UI truthful
@@ -1322,6 +1387,9 @@ static void audio_init(struct audio_hw *audio, int card)
     audio->reply_volume_custom = reply_volume_load(&audio->reply_volume) == 0;
     if (reply_volume_publish(audio->reply_volume_custom, audio->reply_volume) < 0)
         le_log_warn("audiod: reply volume could not be published");
+    audio->duck_percent_custom = duck_percent_load(&audio->duck_percent) == 0;
+    if (duck_percent_publish(audio->duck_percent_custom, audio->duck_percent) < 0)
+        le_log_warn("audiod: duck percent could not be published");
     owner_tone_load(audio->eq_halves, audio->eq_preset);
     audio->boost_db = owner_boost_load();
     if (owner_tone_publish(audio->eq_halves) < 0)
@@ -1337,7 +1405,6 @@ static void audio_init(struct audio_hw *audio, int card)
         le_log_warn("audiod: room equaliser could not be published");
     if (le_room_active(&audio->room))
         le_log_info("audiod: room equaliser on, %d filter(s)", audio->room.count);
-    audio->do_not_disturb = flag_file_load(LE_DND_PATH);
     (void)snprintf(audio->system_audio_bus, sizeof(audio->system_audio_bus),
                    "%s", LE_SYSTEM_AUDIO_BUS);
     (void)snprintf(audio->ctl_path, sizeof(audio->ctl_path),
@@ -1521,6 +1588,46 @@ static int reply_volume_publish(int custom, int volume)
         return -1;
     }
     return 0;
+}
+
+static int duck_percent_load(int *percent)
+{
+    char text[8];
+    int fd = open(LE_DUCK_PERCENT_PATH, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    ssize_t n;
+
+    if (fd < 0)
+        return -1;
+    n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (n <= 0)
+        return -1;
+    text[n] = '\0';
+    return parse_level_text(text, percent);
+}
+
+/* Atomic, fsynced 0600 write of the owner's choice; engine default removes it. */
+static int duck_percent_save(int custom, int percent)
+{
+    char text[8];
+
+    if (!custom)
+        return owner_file_remove(LE_DUCK_PERCENT_PATH);
+    snprintf(text, sizeof(text), "%d\n", percent);
+    return owner_file_write(LE_DUCK_PERCENT_PATH, text, 0600, 1);
+}
+
+/* Drive the engine's runtime file.  Returns 0 when it matches the choice. */
+static int duck_percent_publish(int custom, int percent)
+{
+    char text[8];
+
+    if (!custom)
+        return owner_file_remove(LE_DUCK_PERCENT_RUNTIME_PATH);
+    if (ensure_volume_directory() < 0)
+        return -1;
+    snprintf(text, sizeof(text), "%d\n", percent);
+    return owner_file_write(LE_DUCK_PERCENT_RUNTIME_PATH, text, 0640, 0);
 }
 
 /* Write text to path atomically (temp in the same directory, then rename).
@@ -1795,11 +1902,8 @@ static int volume_leveling_save(int enabled)
     return flag_file_save(LE_VOLUME_LEVELING_PATH, enabled);
 }
 
-static void stop_noise(struct audio_hw *audio);
-
 static void audio_destroy(struct audio_hw *audio)
 {
-    stop_noise(audio);
     if (audio->ctl_fd >= 0)
         close(audio->ctl_fd);
     audio->ctl_fd = -1;
@@ -1935,73 +2039,6 @@ static int write_chirp_fd(int fd, double first_hz, double second_hz,
     return 0;
 }
 
-/*
- * Sleep-source writer.  The generator is deterministic and pure; this is the
- * only place that touches the media bus, and it keeps the same EAGAIN/poll
- * contract as the other generators so a stalled reader cannot spin.
- * g_sleep_stop is raised by SIGTERM -- the stop signal from stop_noise -- and
- * asks the generator for a bounded, click-free ramp instead of cutting the
- * stream off mid-sample.
- */
-static void sleep_stop_signal(int signum)
-{
-    (void)signum;
-    g_sleep_stop = 1;
-}
-
-static int write_sleep_fd(int fd, const struct le_sleep_gen *config)
-{
-    int16_t buffer[LE_TONE_CHUNK_FRAMES * LE_SLEEP_CHANNELS];
-    struct le_sleep_gen gen = *config;
-
-    if (!le_sleep_gen_active(&gen))
-        return 0;
-    for (;;) {
-        size_t frames, bytes, sent = 0;
-
-        if (g_sleep_stop)
-            le_sleep_gen_request_stop(&gen);
-        frames = le_sleep_gen_fill(&gen, buffer, LE_TONE_CHUNK_FRAMES);
-        if (!frames)
-            return 0;
-        bytes = frames * LE_SLEEP_CHANNELS * sizeof(int16_t);
-        while (sent < bytes) {
-            ssize_t n = write(fd, (unsigned char *)buffer + sent,
-                              bytes - sent);
-
-            if (n < 0 && errno == EINTR)
-                continue;
-            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                struct pollfd pfd = { fd, POLLOUT, 0 };
-                int rc;
-
-                do {
-                    rc = poll(&pfd, 1, 1000);
-                } while (rc < 0 && errno == EINTR && !g_sleep_stop);
-                if (g_sleep_stop)
-                    return 0;     /* the bus is not draining; stop now */
-                if (rc > 0)
-                    continue;
-                if (rc == 0)
-                    continue;
-            }
-            /* A closed reader means playback moved on; stop quietly. */
-            if (n <= 0)
-                return 0;
-            sent += (size_t)n;
-        }
-    }
-}
-
-static time_t monotonic_seconds(void)
-{
-    struct timespec now;
-
-    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
-        return 0;
-    return now.tv_sec;
-}
-
 static long long monotonic_millis(void)
 {
     struct timespec now;
@@ -2035,112 +2072,6 @@ static int cue_may_start(struct audio_hw *audio, long long now_ms)
         now_ms - audio->cue_started_ms < LE_CUE_MIN_INTERVAL_MS)
         return 0;
     return 1;
-}
-
-/*
- * A timed generator exits on its own when the sleep timer runs out.  Nothing
- * The generic reaper also handles this child, so it must clear the tracked
- * state when it collects this particular PID.  The explicit reap below is
- * still needed before a stop or status transition that must synchronise the
- * state immediately.
- */
-static void reap_noise(struct audio_hw *audio)
-{
-    pid_t done;
-
-    if (audio->noise_pid <= 0)
-        return;
-    do {
-        done = waitpid(audio->noise_pid, NULL, WNOHANG);
-    } while (done < 0 && errno == EINTR);
-    if (done == audio->noise_pid || (done < 0 && errno == ECHILD)) {
-        clear_noise_state(audio);
-    }
-}
-
-static void stop_noise(struct audio_hw *audio)
-{
-    pid_t pid;
-    pid_t waited;
-
-    reap_noise(audio);
-    pid = audio->noise_pid;
-    if (pid > 0) {
-        if (kill(pid, SIGTERM) < 0 && errno != ESRCH)
-            le_log_warn("audiod: unable to stop noise child: %s", strerror(errno));
-        do {
-            waited = waitpid(pid, NULL, 0);
-        } while (waited < 0 && errno == EINTR);
-        if (waited < 0 && errno != ECHILD)
-            le_log_warn("audiod: unable to reap noise child: %s", strerror(errno));
-        clear_noise_state(audio);
-    } else {
-        clear_noise_state(audio);
-    }
-}
-
-static void configure_noise_child(void)
-{
-#if defined(__linux__) && defined(PR_SET_PDEATHSIG)
-    pid_t parent = getppid();
-
-    if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != parent)
-        _exit(1);
-#endif
-    /* SIGTERM is the explicit stop: it asks for the bounded fade below, not
-       an immediate exit, so the stream never ends on a step. */
-    g_sleep_stop = 0;
-    signal(SIGTERM, sleep_stop_signal);
-}
-
-/*
- * Start one sleep source.  `source`/`bed`/`tempo` come from the validated
- * command handler; seconds == 0 means "until stopped" and fade_seconds is the
- * pre-timer fade, already bounded to the timer by the caller.  The generator
- * owns level clamping and the output cap.
- */
-static int start_noise(struct audio_hw *audio, int source, int bed, int tempo,
-                       int level, long seconds, long fade_seconds)
-{
-    struct le_sleep_gen config;
-    int fd;
-    pid_t pid;
-
-    if (!audio->output_available ||
-        access(LE_MEDIA_AUDIO_BUS, F_OK) < 0)
-        return -1;
-    if (le_sleep_gen_init(&config, source, bed, tempo, level, seconds,
-                          fade_seconds, 0x1234567u) < 0)
-        return -1;                        /* no source: nothing to play */
-    /* Replace rather than layer: two generators on one bus is noise in the
-       unhelpful sense.  stop_noise reaps the previous child. */
-    stop_noise(audio);
-    fd = open(LE_MEDIA_AUDIO_BUS, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0)
-        return -1;
-    pid = fork();
-    if (pid < 0) {
-        close(fd);
-        return -1;
-    }
-    if (pid == 0) {
-        int result;
-
-        configure_noise_child();
-        result = write_sleep_fd(fd, &config);
-        close(fd);
-        _exit(result == 0 ? 0 : 1);
-    }
-    close(fd);
-    audio->noise_pid = pid;
-    audio->noise_source = source;
-    audio->noise_bed = bed;
-    audio->noise_tempo = config.tempo_bpm;
-    audio->noise_seconds = seconds;
-    audio->noise_fade_seconds = config.fade_out_frames / LE_SLEEP_RATE;
-    audio->noise_level = config.level;
-    audio->noise_started = monotonic_seconds();
-    return 0;
 }
 
 #ifndef LE_SOUND_DIR
@@ -2287,7 +2218,8 @@ static int write_sample_fd(int fd, int sample_fd)
 #define DND_SUPPRESSED_JSON "{\"playing\":false,\"suppressed\":true}"
 static int dnd_suppresses(const struct audio_hw *audio, int priority)
 {
-    return audio->do_not_disturb && !priority;
+    (void)audio;
+    return !priority && audiod_dnd_active();
 }
 
 /* Nonzero while an earlier sample child is still writing. */
@@ -2544,9 +2476,72 @@ static int write_room_sweep_fd(int fd, int repeats)
     return 0;
 }
 
-/* Start the calibration sweep in a child.  -1 without output, -2 while a
- * sweep is already playing. */
-static int start_room_sweep(struct audio_hw *audio, int repeats)
+/* Identifying chord (room_eq.h LE_ROOM_IDENT_*): this Echo's comb of tones
+ * for slot `slot` of `slots`, equal amplitude, raised-cosine fades. */
+static int write_room_ident_fd(int fd, int slot, int slots)
+{
+    int16_t buffer[LE_TONE_CHUNK_FRAMES * LE_TONE_CHANNELS];
+    const size_t total = (size_t)LE_PCM_RATE * LE_ROOM_IDENT_MS / 1000U;
+    const double fade = (double)LE_PCM_RATE * LE_ROOM_IDENT_FADE_MS / 1000.0;
+    const double pi = 3.14159265358979323846;
+    const double gain = pow(10.0, LE_ROOM_IDENT_LEVEL_DBFS / 20.0) / LE_ROOM_IDENT_TONES * 32767.0;
+    double step[LE_ROOM_IDENT_TONES];
+    size_t done = 0;
+    int k;
+
+    for (k = 0; k < LE_ROOM_IDENT_TONES; ++k)
+        step[k] = 2.0 * pi * le_room_ident_hz(slot, slots, k) / LE_PCM_RATE;
+    while (done < total) {
+        size_t frames = total - done < LE_TONE_CHUNK_FRAMES ? total - done : LE_TONE_CHUNK_FRAMES;
+        size_t bytes = frames * LE_TONE_CHANNELS * sizeof(int16_t), sent = 0, i;
+
+        for (i = 0; i < frames; ++i) {
+            double at = (double)(done + i), g = gain, v = 0.0;
+            int16_t value;
+
+            if (at < fade)
+                g *= 0.5 - 0.5 * cos(pi * at / fade);
+            else if (at > (double)total - fade)
+                g *= 0.5 - 0.5 * cos(pi * ((double)total - at) / fade);
+            /* Phases spread by k^2 (Schroeder) keep the chord's crest low. */
+            for (k = 0; k < LE_ROOM_IDENT_TONES; ++k)
+                v += sin(step[k] * at + pi * k * k / LE_ROOM_IDENT_TONES);
+            value = (int16_t)lrint(v * g);
+            buffer[i * 2] = value;
+            buffer[i * 2 + 1] = value;
+        }
+        while (sent < bytes) {
+            ssize_t n = write(fd, (unsigned char *)buffer + sent, bytes - sent);
+
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                struct pollfd pfd = { fd, POLLOUT, 0 };
+                int rc;
+
+                do {
+                    rc = poll(&pfd, 1, 1000);
+                } while (rc < 0 && errno == EINTR);
+                if (rc > 0)
+                    continue;
+                if (rc == 0) {
+                    errno = ETIMEDOUT;
+                    return -1;
+                }
+            }
+            if (n <= 0)
+                return -1;
+            sent += (size_t)n;
+        }
+        done += frames;
+    }
+    return 0;
+}
+
+/* Start the calibration sweep (repeats > 0) or the identifying chord
+ * (repeats == 0, slot of slots) in a child.  -1 without output, -2 while
+ * either is already playing. */
+static int start_room_signal(struct audio_hw *audio, int repeats, int slot, int slots)
 {
     int fd;
     pid_t pid;
@@ -2570,7 +2565,8 @@ static int start_room_sweep(struct audio_hw *audio, int repeats)
         return -1;
     }
     if (pid == 0) {
-        int result = write_room_sweep_fd(fd, repeats);
+        int result = repeats > 0 ? write_room_sweep_fd(fd, repeats)
+                                 : write_room_ident_fd(fd, slot, slots);
         close(fd);
         _exit(result == 0 ? 0 : 1);
     }
@@ -2586,6 +2582,86 @@ static void stop_room_sweep(struct audio_hw *audio)
         (void)waitpid(audio->sweep_pid, NULL, 0);
         audio->sweep_pid = 0;
     }
+}
+
+/*
+ * Voice earcons (earcon.h): rendered once in the child, then written to the
+ * system bus as stereo. Same bus, same rate gate and same in-flight guard as
+ * the cue, so a voice sound can never pile up on a button cue or itself.
+ */
+static int write_earcon_fd(int fd, int earcon)
+{
+    static int16_t mono[LE_EARCON_MAX_FRAMES];
+    int16_t stereo[LE_TONE_CHUNK_FRAMES * LE_TONE_CHANNELS];
+    size_t total = le_earcon_render(earcon, mono, LE_EARCON_MAX_FRAMES);
+    size_t done = 0;
+
+    if (!total)
+        return -1;
+    while (done < total) {
+        size_t frames = total - done < LE_TONE_CHUNK_FRAMES
+                      ? total - done : LE_TONE_CHUNK_FRAMES;
+        size_t bytes = frames * LE_TONE_CHANNELS * sizeof(int16_t);
+        size_t sent = 0, i;
+
+        for (i = 0; i < frames; ++i)
+            stereo[i * 2] = stereo[i * 2 + 1] = mono[done + i];
+        while (sent < bytes) {
+            ssize_t n = write(fd, (unsigned char *)stereo + sent, bytes - sent);
+
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+                struct pollfd pfd = { fd, POLLOUT, 0 };
+                int rc;
+
+                do {
+                    rc = poll(&pfd, 1, 200);
+                } while (rc < 0 && errno == EINTR);
+                if (rc > 0)
+                    continue;
+            }
+            if (n <= 0)
+                return -1;
+            sent += (size_t)n;
+        }
+        done += frames;
+    }
+    return 0;
+}
+
+/* Same outcomes as start_cue: 0 started, LE_CUE_THROTTLED, -1 error. */
+static int start_earcon(struct audio_hw *audio, int earcon)
+{
+    long long now_ms;
+    int fd;
+    pid_t pid;
+
+    if (access(audio->system_audio_bus, F_OK) < 0)
+        return -1;
+    now_ms = monotonic_millis();
+    if (!cue_may_start(audio, now_ms)) {
+        ++audio->cue_throttled;
+        return LE_CUE_THROTTLED;
+    }
+    fd = open(audio->system_audio_bus, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    pid = fork();
+    if (pid < 0) {
+        close(fd);
+        return -1;
+    }
+    if (pid == 0) {
+        int result = write_earcon_fd(fd, earcon);
+        close(fd);
+        _exit(result == 0 ? 0 : 1);
+    }
+    audio->cue_pid = pid;
+    audio->cue_started_ms = now_ms;
+    audio->cue_throttled = 0;
+    close(fd);
+    return 0;
 }
 
 static int start_test_tone(const struct audio_hw *audio)
@@ -2611,43 +2687,6 @@ static int start_test_tone(const struct audio_hw *audio)
     }
     close(fd);
     return 0;
-}
-
-static const char *noise_source_name(int source)
-{
-    if (source == LE_SLEEP_SOURCE_PINK)
-        return "pink";
-    if (source == LE_SLEEP_SOURCE_BROWN)
-        return "brown";
-    if (source == LE_SLEEP_SOURCE_HEARTBEAT)
-        return "heartbeat";
-    return "white";
-}
-
-static const char *noise_bed_name(int bed)
-{
-    if (bed == LE_SLEEP_BED_PINK)
-        return "pink";
-    if (bed == LE_SLEEP_BED_BROWN)
-        return "brown";
-    return "none";
-}
-
-/*
- * Seconds left on the sleep timer, or -1 when the generator is running
- * untimed.  Clamped at zero so a child that has finished writing but has not
- * been reaped yet cannot report a negative remainder.
- */
-static long noise_remaining(const struct audio_hw *audio)
-{
-    time_t elapsed;
-
-    if (audio->noise_pid <= 0 || audio->noise_seconds <= 0)
-        return -1;
-    elapsed = monotonic_seconds() - audio->noise_started;
-    if (elapsed < 0 || elapsed >= audio->noise_seconds)
-        return 0;
-    return (long)(audio->noise_seconds - elapsed);
 }
 
 static int queue_output(struct client *client, const char *message, size_t length)
@@ -2922,7 +2961,6 @@ static int handle_request(struct audio_hw *audio, char *message,
 
     if (!strcmp(command, "status")) {
         refresh_state(audio);
-        reap_noise(audio);
         audio->amplifier_on = amplifier_active(audio);
         if (le_eq_json(eq, sizeof(eq), audio->eq_preset[0] ? audio->eq_preset : "flat",
                        audio->eq_halves) < 0 ||
@@ -2940,11 +2978,8 @@ static int handle_request(struct audio_hw *audio, char *message,
                        "\"startup_sound\":%s,\"amplifier_on\":%s,"
                        "\"volume_leveling\":%s,"
                        "\"reply_volume\":%d,\"reply_volume_custom\":%s,"
+                       "\"duck_percent\":%d,\"duck_percent_custom\":%s,"
                        "\"output_available\":%s,"
-                       "\"noise_active\":%s,\"noise_colour\":\"%s\","
-                       "\"noise_source\":\"%s\",\"noise_bed\":\"%s\","
-                       "\"noise_tempo\":%d,\"noise_fade_seconds\":%ld,"
-                       "\"noise_level\":%d,\"noise_remaining_seconds\":%ld,"
                        "\"do_not_disturb\":%s,"
                        "\"eq\":%s,\"boost_db\":%d,"
                        "\"room_eq_enabled\":%s,\"room_eq\":\"%s\","
@@ -2959,14 +2994,11 @@ static int handle_request(struct audio_hw *audio, char *message,
                        audio->reply_volume_custom ? audio->reply_volume
                                                   : audio->volume,
                        audio->reply_volume_custom ? "true" : "false",
+                       audio->duck_percent_custom ? audio->duck_percent
+                                                  : LE_DUCK_ENGINE_DEFAULT,
+                       audio->duck_percent_custom ? "true" : "false",
                        audio->output_available ? "true" : "false",
-                       audio->noise_pid > 0 ? "true" : "false",
-                       noise_source_name(audio->noise_source),
-                       noise_source_name(audio->noise_source),
-                       noise_bed_name(audio->noise_bed),
-                       audio->noise_tempo, audio->noise_fade_seconds,
-                       audio->noise_level, noise_remaining(audio),
-                       audio->do_not_disturb ? "true" : "false",
+                       audiod_dnd_active() ? "true" : "false",
                        eq, audio->boost_db,
                        audio->room.enabled ? "true" : "false", room,
                        audio->sweep_pid > 0 ? "true" : "false");
@@ -3120,9 +3152,17 @@ static int handle_request(struct audio_hw *audio, char *message,
     if (!strcmp(command, "set_do_not_disturb")) {
         if (json_bool(message, "enabled", &boolean) < 0)
             return response_error(response, response_size, id, "enabled must be boolean");
-        if (flag_file_save(LE_DND_PATH, boolean) < 0)
-            return response_error(response, response_size, id, "do not disturb could not be saved");
-        audio->do_not_disturb = boolean;
+        {
+            struct le_dnd dnd;
+
+            /* The switch as the owner sees it: while a schedule is set, the
+             * change holds until its next start or end (src/dnd.h). */
+            (void)le_dnd_load(NULL, &dnd);
+            le_dnd_set(&dnd, boolean, time(NULL));
+            if (le_dnd_save(NULL, &dnd) < 0)
+                return response_error(response, response_size, id, "do not disturb could not be saved");
+            le_dnd_follow_invalidate();
+        }
         le_log_info("audiod: do not disturb %s", boolean ? "on" : "off");
         return response_ok(response, response_size, id, "{}");
     }
@@ -3158,6 +3198,29 @@ static int handle_request(struct audio_hw *audio, char *message,
             le_log_info("audiod: reply volume %d", (int)value);
         else
             le_log_info("audiod: reply volume follows the master");
+        return response_ok(response, response_size, id, "{}");
+    }
+    if (!strcmp(command, "set_duck_percent")) {
+        /* {"percent":0-100} sets the residual media level while ducked;
+         * {"custom":false} returns to the engine's compiled default. */
+        int custom = 1;
+        if (json_bool(message, "custom", &boolean) == 0) {
+            if (boolean)
+                return response_error(response, response_size, id, "custom:true needs a percent");
+            custom = 0;
+            value = audio->duck_percent;
+        } else if (json_long(message, "percent", &value) < 0 || value < 0 || value > 100)
+            return response_error(response, response_size, id, "percent must be 0-100");
+        if (duck_percent_save(custom, (int)value) < 0)
+            return response_error(response, response_size, id, "duck percent could not be saved");
+        if (duck_percent_publish(custom, (int)value) < 0)
+            return response_error(response, response_size, id, "duck percent could not be applied");
+        audio->duck_percent_custom = custom;
+        audio->duck_percent = (int)value;
+        if (custom)
+            le_log_info("audiod: duck percent %d", (int)value);
+        else
+            le_log_info("audiod: duck percent follows the engine default");
         return response_ok(response, response_size, id, "{}");
     }
     if (!strcmp(command, "set_tone")) {
@@ -3230,13 +3293,31 @@ static int handle_request(struct audio_hw *audio, char *message,
                 return response_error(response, response_size, id, "repeats must be 1 to 16");
             repeats = (int)value;
         }
-        rc = start_room_sweep(audio, repeats);
+        rc = start_room_signal(audio, repeats, 0, 1);
         if (rc == -2)
             return response_error(response, response_size, id, "a calibration sweep is already playing");
         if (rc < 0)
             return response_error(response, response_size, id, "audio output unavailable");
         le_log_info("audiod: room calibration sweep x%d", repeats);
         (void)snprintf(data, sizeof(data), "{\"playing\":true,\"repeats\":%d}", repeats);
+        return response_ok(response, response_size, id, data);
+    }
+    if (!strcmp(command, "room_ident")) {
+        /* {"slot":0..slots-1,"slots":1..8}: play this Echo's identifying
+         * chord so a phone can tell which Echo it is nearest. */
+        long slot, slots;
+        int rc;
+
+        if (json_long(message, "slot", &slot) < 0 || json_long(message, "slots", &slots) < 0 ||
+            slots < 1 || slots > LE_ROOM_IDENT_SLOTS_MAX || slot < 0 || slot >= slots)
+            return response_error(response, response_size, id, "slot must be 0 to slots-1 and slots 1 to 8");
+        rc = start_room_signal(audio, 0, (int)slot, (int)slots);
+        if (rc == -2)
+            return response_error(response, response_size, id, "a calibration signal is already playing");
+        if (rc < 0)
+            return response_error(response, response_size, id, "audio output unavailable");
+        le_log_info("audiod: room identifying chord, slot %ld of %ld", slot, slots);
+        (void)snprintf(data, sizeof(data), "{\"playing\":true,\"slot\":%ld,\"slots\":%ld}", slot, slots);
         return response_ok(response, response_size, id, data);
     }
     if (!strcmp(command, "room_sweep_stop")) {
@@ -3268,72 +3349,6 @@ static int handle_request(struct audio_hw *audio, char *message,
             return response_error(response, response_size, id, "muted must be boolean");
         if (audio_set_mute(audio, boolean) < 0)
             return response_error(response, response_size, id, "microphone mute unavailable");
-        return response_ok(response, response_size, id, "{}");
-    }
-    if (!strcmp(command, "noise_start")) {
-        char source_name[16] = "white";
-        char bed_name[16] = "none";
-        char legacy_name[16] = "";
-        long level = 40, minutes = 0;
-        long tempo = LE_SLEEP_TEMPO_DEFAULT;
-        long fade = 30;                  /* sensible pre-timer default */
-        long seconds, fade_seconds;
-        int source, bed;
-
-        reap_noise(audio);
-        /*
-         * "source" is the current field; "colour" is the pre-heartbeat name
-         * and is still accepted so existing callers keep working unchanged.
-         */
-        (void)json_string(message, "source", source_name, sizeof(source_name));
-        if (json_string(message, "colour", legacy_name, sizeof(legacy_name)) == 0 &&
-            legacy_name[0])
-            (void)snprintf(source_name, sizeof(source_name), "%s", legacy_name);
-        (void)json_string(message, "bed", bed_name, sizeof(bed_name));
-        (void)json_long(message, "level", &level);
-        (void)json_long(message, "minutes", &minutes);
-        (void)json_long(message, "tempo", &tempo);
-        (void)json_long(message, "fade_seconds", &fade);
-        if (!strcmp(source_name, "pink")) source = LE_SLEEP_SOURCE_PINK;
-        else if (!strcmp(source_name, "brown")) source = LE_SLEEP_SOURCE_BROWN;
-        else if (!strcmp(source_name, "heartbeat"))
-            source = LE_SLEEP_SOURCE_HEARTBEAT;
-        else if (!strcmp(source_name, "white")) source = LE_SLEEP_SOURCE_WHITE;
-        else return response_error(response, response_size, id,
-                                   "source must be white, pink, brown or heartbeat");
-        if (!strcmp(bed_name, "pink")) bed = LE_SLEEP_BED_PINK;
-        else if (!strcmp(bed_name, "brown")) bed = LE_SLEEP_BED_BROWN;
-        else if (!strcmp(bed_name, "none")) bed = LE_SLEEP_BED_NONE;
-        else return response_error(response, response_size, id,
-                                   "bed must be none, pink or brown");
-        if (level < 1 || level > 100 || minutes < 0 || minutes > 600)
-            return response_error(response, response_size, id,
-                                  "level must be 1-100 and minutes 0-600");
-        if (tempo < LE_SLEEP_TEMPO_MIN || tempo > LE_SLEEP_TEMPO_MAX)
-            return response_error(response, response_size, id,
-                                  "tempo must be 40-100");
-        if (fade < 0 || fade > LE_SLEEP_MAX_FADE_SECONDS)
-            return response_error(response, response_size, id,
-                                  "fade_seconds must be 0-3600");
-        seconds = minutes * 60;
-        /* The pre-timer fade can never outlast the timer it precedes. */
-        if (seconds == 0)
-            fade_seconds = 0;
-        else
-            fade_seconds = fade > seconds ? seconds : fade;
-        if (start_noise(audio, source, bed, (int)tempo, (int)level, seconds,
-                        fade_seconds) < 0)
-            return response_error(response, response_size, id,
-                                  "audio output unavailable");
-        le_log_info("audiod: %s sleep source started (level %d, tempo %d, "
-                    "bed %s, fade %lds, %s)",
-                    source_name, (int)level, (int)tempo, bed_name, fade_seconds,
-                    minutes ? "timed" : "until stopped");
-        return response_ok(response, response_size, id, "{}");
-    }
-    if (!strcmp(command, "noise_stop")) {
-        stop_noise(audio);
-        le_log_info("audiod: noise stopped");
         return response_ok(response, response_size, id, "{}");
     }
     /*
@@ -3453,6 +3468,44 @@ static int handle_request(struct audio_hw *audio, char *message,
         cue = start_cue(audio, LE_CHIRP_LOW_HZ, LE_CHIRP_HIGH_HZ,
                         LE_CHIRP_MS);
 
+        if (cue < 0)
+            return response_error(response, response_size, id,
+                                  "audio output unavailable");
+        if (cue == LE_CUE_THROTTLED)
+            return response_ok(response, response_size, id,
+                               "{\"playing\":false,\"throttled\":true}");
+        return response_ok(response, response_size, id, "{}");
+    }
+    /*
+     * Voice earcons for the Home Assistant satellite: listen, followup, end,
+     * error. An owner-uploaded wake or end chime replaces listen or end, as
+     * it already replaces the wake chirp; followup and error are always the
+     * built-in sounds, so a follow-up never sounds like a new wake.
+     */
+    if (!strcmp(command, "earcon")) {
+        char name[16] = "";
+        int earcon, slot = -1, owner, cue;
+
+        (void)json_string(message, "name", name, sizeof(name));
+        earcon = le_earcon_index(name);
+        if (earcon < 0)
+            return response_error(response, response_size, id,
+                                  "earcon must be listen, followup, end or error");
+        if (dnd_suppresses(audio, 0))
+            return response_ok(response, response_size, id, DND_SUPPRESSED_JSON);
+        if (earcon == LE_EARCON_LISTEN)
+            slot = le_event_sound_index("wake");
+        else if (earcon == LE_EARCON_END)
+            slot = le_event_sound_index("end");
+        if (slot >= 0) {
+            owner = play_event_sound(audio, slot, 0);
+            if (owner == LE_EVENT_SOUND_PLAYING)
+                return response_ok(response, response_size, id, "{\"custom\":true}");
+            if (owner == LE_EVENT_SOUND_BUSY)
+                return response_ok(response, response_size, id,
+                                   "{\"custom\":true,\"playing\":false}");
+        }
+        cue = start_earcon(audio, earcon);
         if (cue < 0)
             return response_error(response, response_size, id,
                                   "audio output unavailable");
@@ -3697,6 +3750,36 @@ static void reply_volume_reconcile(struct audio_hw *audio, long long now_ms)
         le_log_info("audiod: reply volume re-published");
 }
 
+static void duck_percent_reconcile(struct audio_hw *audio, long long now_ms)
+{
+    char text[8];
+    int fd, current = -1, matches;
+    ssize_t n;
+
+    if (now_ms <= 0 || (audio->last_duck_check_ms != 0 &&
+        now_ms - audio->last_duck_check_ms < VOLUME_GUARD_POLL_MS))
+        return;
+    audio->last_duck_check_ms = now_ms;
+    fd = open(LE_DUCK_PERCENT_RUNTIME_PATH, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd >= 0) {
+        n = read(fd, text, sizeof(text) - 1);
+        close(fd);
+        if (n > 0) {
+            text[n] = '\0';
+            if (parse_level_text(text, &current) < 0)
+                current = -2;
+        } else {
+            current = -2;
+        }
+    }
+    matches = audio->duck_percent_custom ? current == audio->duck_percent
+                                         : current == -1;
+    if (matches)
+        return;
+    if (duck_percent_publish(audio->duck_percent_custom, audio->duck_percent) == 0)
+        le_log_info("audiod: duck percent re-published");
+}
+
 /* Keep tone.conf and boost.conf in step with the owner's choice, like
  * reply.volume: a cleared /run or a stray edit is corrected at the poll
  * cadence.  Rewritten only when the bytes differ, so the engine's
@@ -3836,8 +3919,10 @@ int main(int argc, char **argv)
         /* Startup can beat the audio-engine directory or codec. Retry at the
          * bounded poll cadence; never override an outstanding AirPlay restore. */
         retry_startup_volume(&audio, monotonic_millis());
+        volume_save_poll(&audio, monotonic_millis(), 0);
         volume_leveling_reconcile(&audio, monotonic_millis());
         reply_volume_reconcile(&audio, monotonic_millis());
+        duck_percent_reconcile(&audio, monotonic_millis());
         owner_eq_reconcile(&audio, monotonic_millis());
 
         pollfds[0].fd = listen_fd;
@@ -3907,6 +3992,7 @@ int main(int argc, char **argv)
         close_client(&clients[i]);
     close(listen_fd);
     (void)unlink(socket_path);
+    volume_save_poll(&audio, monotonic_millis(), 1);
     audio_destroy(&audio);
     return EXIT_SUCCESS;
 }
