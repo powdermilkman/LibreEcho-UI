@@ -34,6 +34,12 @@
 #define LE_RECOVERY_TIMEOUT_MIN_MS      30000LL
 #define LE_RECOVERY_TIMEOUT_MAX_MS     600000LL
 
+/* An automatic hotspot nobody has joined is handed back to the saved Wi-Fi
+ * after this long, so a router that was only slow to come back (a power cut,
+ * a router reboot) is rejoined without the owner. If the saved network still
+ * cannot be reached, the auto window opens the hotspot again. */
+#define LE_RECOVERY_AUTO_RETRY_MS      300000LL
+
 /* Bounded startup/teardown for the AP children. */
 #define LE_RECOVERY_START_DEFAULT_MS    8000LL
 #define LE_RECOVERY_STOP_DEFAULT_MS     5000LL
@@ -124,6 +130,7 @@ struct le_recovery_config {
     char net_down_cmd[PATH_MAX];   /* platform helper: remove portal IP + restore */
     char ap_address[32];           /* portal IPv4, e.g. 192.168.4.1 */
     char led_socket[PATH_MAX];
+    char arp_path[PATH_MAX];       /* neighbour table: a joined station keeps the hotspot up */
     long long auto_timeout_ms;
     long long start_timeout_ms;
     long long stop_timeout_ms;
