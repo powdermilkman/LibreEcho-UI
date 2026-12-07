@@ -77,11 +77,19 @@ unity, one per ALSA lane: the stock `libasp.so` applies `miccal.N` to lane N.
 9 raw ALSA lanes
   -> 7 microphone lanes (top 16 bits of each word)
   -> per-lane miccal gain
+  -> per-lane 80 Hz high-pass
   -> fixed-beam beamformer (lanes 0, 1, 3, 4 by default)
-  -> 80 Hz high-pass
+  -> second-order 80 Hz high-pass
   -> mono S16_LE at 16 kHz
   -> consumers: wake word, voice assistant
 ```
+
+The high-pass runs on each lane before the array processing, as the stock
+`MicPreProcess` stage does with its `micsHpf_` state. Filtering only the mixed
+output left correlated low-frequency energy -- fan rumble, traffic, handling
+and DC -- inside the beam covariance and in the average and single mixes.
+Because the same filter runs on every lane, the lanes keep their relative
+phase, so steering, averaging and the beam design are unchanged.
 
 The beamformer (`src/adapter/mic_beamformer.c`) follows the shape of the stock
 Radar speech front end: a 256-point STFT with a 128-sample (8 ms) hop and 12
@@ -104,6 +112,52 @@ subset for experiments; the default is the stock speech front end's four.
 The earlier fixed 4-sample delay-and-sum on lanes 0 and 3 was removed in
 0.14.4: the lanes arrive in step, so a fixed delay suited one source direction
 only and comb-filtered speech from every other direction.
+
+### High-pass
+
+The mono stream runs through a second-order (24 dB/octave) 80 Hz high-pass
+built from two identical non-resonant sections, so the passband has no peaking.
+The first trainable stage of the pipeline is the VAD, and a single section
+still passed roughly 41% of a 40 Hz tone into it; two sections cut that to
+about 17% and take a 20 Hz thump down from about -13 dB to about -26 dB, while
+300 Hz stays within 1 dB of where it was. This is what keeps fan rumble and
+handling noise out of the energy baseline. `status` reports
+`pipeline.highpass_order`.
+### Wake detection gate
+
+`waked` runs the VAD in `src/adapter/voice_dsp.c` over the beamformed mono
+stream and reports its `vad_score` with every observation, so a click or a
+playback burst with a high model score can be rejected.
+
+The stock front end tracks the same floor with minimum statistics; the
+`subDuplexVadFlrMstatLength`, `subDuplexVadFlrMstatSubFrms`,
+`subDuplexVadFlrAttack`, `subDuplexVadFlrDecay`, `subDuplexVadFlrFastAttack`,
+`subDuplexVadFlrCountLim`, `subDuplexVadFlrMinDelta`,
+`subDuplexVadInitialNoiseLevel` and `subDuplexVadMinNoiseLevel` keys are all in
+`libasp.so`. This detector keeps a one-second window of the quietest inactive
+frames, takes the second-quietest frame as the floor (so one digital-silence or
+dropped-sample frame cannot set it), limits a drop to 12 dB per frame, and
+starts at the configured floor rather than at the first captured frame. A
+stream that starts mid-sentence or after a codec click recovers to the room's
+own level within that window instead of staying desensitised.
+### Lane watch
+
+The stock front end carries a dedicated `MicOcclusionDetector` module and
+reports `AFEDiagMicCompensationMaxGain` and `AFEDiagMicCompensationNumberofMics`
+in its diagnostics: it watches what each microphone actually hears. LibreEcho
+applied the IDME gains once and then trusted all seven lanes forever, so a
+covered or failed microphone quietly biased every mix that included it.
+
+`src/adapter/mic_watch.c` compares each lane with the median of the lanes in
+use over one-second windows and flags a lane that is more than 12 dB down for
+three windows in a row. It needs two good windows to clear, ignores windows
+where the array is below the idle floor, and treats half or more of the set
+being down as a level change rather than a hardware fault. Flagged lanes are
+left out of the `average` mix and the automatic `single` pick, reported as
+`pipeline.occluded_lanes` and in `/api/v1/microphones/beams`, and logged once
+on each transition. The beamformer keeps the microphone set it was designed
+for: the fixed weights and the noise-covariance estimate are geometry, and
+dropping a lane there would need the whole design rebuilt.
 
 ## Mix mode
 

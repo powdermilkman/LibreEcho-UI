@@ -5,6 +5,7 @@
 #include "knock_detector.h"
 #include "smoke_alarm_detector.h"
 #include "voice_aec.h"
+#include "false_wake_guard.h"
 #include "voice_aec_guard.h"
 #include "voice_clip_store.h"
 #include "voice_dsp.h"
@@ -92,6 +93,8 @@
 /* Wake arbitration trusts the devices on the network: no key file. */
 #define DEFAULT_PEER_KEY ""
 /* The wake word's level is measured over this much audio before detection. */
+/* How long a wake pins micd's beam: the wake word plus a request. */
+#define WAKE_BEAM_LOCK_DEFAULT_MS 8000U
 #define ARB_LEVEL_SAMPLES (LE_VOICE_AEC_RATE * 8U / 10U)
 
 /* Stop-word owners, and how long one hold lasts unless renewed. */
@@ -115,6 +118,8 @@ struct waked_config {
   /* Optional second wake word: a model folder whose classifier runs on the
    * first model's features. Its folder name is the word's name. */
   const char *second_model_directory;
+  /* How long micd pins the beam to a wake's direction; 0 disables. */
+  unsigned int beam_lock_ms;
 };
 
 struct waked_ipc {
@@ -127,6 +132,12 @@ struct waked_ipc {
   unsigned int knock_held_frames;
   int knock_held;
   unsigned int smoke_alarm_count;
+  /* micd's socket and how long a wake pins the beam there (0: never). */
+  const char *mic_socket;
+  unsigned int beam_lock_ms;
+  /* Wakes refused for clipping, a thump or silence (false_wake_guard.h). */
+  struct le_false_wake_guard false_wake_guard;
+  unsigned int false_wake_count;
   /* The stop word is armed while any owner holds it: esphomed while a reply
    * or announcement plays, timerd while a timer rings. Each hold lapses on
    * its own, so an owner that dies cannot leave the model running. */
@@ -370,6 +381,28 @@ static void aec_capture_frame(const int16_t *microphone, const int16_t *far_end,
  * short timeouts: an old micd that does not know the command, or a busy one,
  * only costs the hold.
  */
+/*
+ * Pin micd's beam to the direction the wake word came from, for the request
+ * that follows, so a TV or a second talker cannot take it mid-sentence.
+ * Best effort: a failure costs only the lock, never the wake.
+ */
+static void mic_beam_lock(const char *socket_path, unsigned int hold_ms) {
+  struct le_adapter *adapter;
+  char args[48], response[128];
+
+  if (!hold_ms || !socket_path)
+    return;
+  adapter = le_adapter_connect(socket_path, 50);
+  if (!adapter)
+    return;
+  le_adapter_set_io_timeout(adapter, 100);
+  (void)snprintf(args, sizeof(args), "{\"hold_ms\":%u}", hold_ms);
+  if (le_adapter_call(adapter, "lock_beam", args, response,
+                      sizeof(response)) != LE_ADAPTER_OK)
+    fprintf(stderr, "waked: beam lock request was not accepted\n");
+  le_adapter_close(adapter);
+}
+
 static void mic_playback_notify(const char *socket_path, int active) {
   struct le_adapter *adapter = le_adapter_connect(socket_path, 50);
   char response[128];
@@ -729,6 +762,7 @@ static void publish_wake_event(struct waked_ipc *ipc,
 
   ++ipc->detected_count;
   ipc->last_event = *event;
+  mic_beam_lock(ipc->mic_socket, ipc->beam_lock_ms);
   if (le_wake_led_trigger(&ipc->led, monotonic_nanoseconds()) != LE_ADAPTER_OK)
     fprintf(stderr, "waked: warning: unable to start wake LED indicator\n");
   fprintf(stderr,
@@ -758,19 +792,15 @@ static uint64_t monotonic_milliseconds(void) {
   return monotonic_nanoseconds() / 1000000ULL;
 }
 
-/* Level of the ARB_LEVEL_SAMPLES before the detection and the wake word's
- * signal-to-noise ratio over the whole preroll before it. */
-static int wake_level(const struct waked_ipc *ipc, uint64_t detection_sample,
-                      int *snr) {
-  static int16_t window[PREROLL_SAMPLES];
+/* Copy up to PREROLL_SAMPLES of cleaned audio ending at detection_sample
+ * into window; returns how many samples it copied. */
+static size_t preroll_window(const struct waked_ipc *ipc,
+                             uint64_t detection_sample, int16_t *window) {
   uint64_t end = detection_sample, start, held;
-  size_t level_count;
-
-  *snr = 0;
   size_t count, i, position;
 
   if (!ipc->preroll || !ipc->samples_written)
-    return LE_WAKE_ARB_LEVEL_MIN;
+    return 0;
   if (end > ipc->samples_written)
     end = ipc->samples_written;
   held = ipc->samples_written < PREROLL_SAMPLES ? ipc->samples_written
@@ -779,7 +809,7 @@ static int wake_level(const struct waked_ipc *ipc, uint64_t detection_sample,
   if (start < ipc->samples_written - held)
     start = ipc->samples_written - held;
   if (end <= start)
-    return LE_WAKE_ARB_LEVEL_MIN;
+    return 0;
   count = (size_t)(end - start);
   /* *preroll_position is where sample samples_written goes next. */
   position = (*ipc->preroll_position + PREROLL_SAMPLES -
@@ -787,9 +817,47 @@ static int wake_level(const struct waked_ipc *ipc, uint64_t detection_sample,
              PREROLL_SAMPLES;
   for (i = 0; i < count; ++i)
     window[i] = ipc->preroll[(position + i) % PREROLL_SAMPLES];
+  return count;
+}
+
+/* Level of the ARB_LEVEL_SAMPLES before the detection and the wake word's
+ * signal-to-noise ratio over the whole preroll before it. */
+static int wake_level(const struct waked_ipc *ipc, uint64_t detection_sample,
+                      int *snr) {
+  static int16_t window[PREROLL_SAMPLES];
+  size_t count = preroll_window(ipc, detection_sample, window), level_count;
+
+  *snr = 0;
+  if (!count)
+    return LE_WAKE_ARB_LEVEL_MIN;
   *snr = le_wake_snr(window, count);
   level_count = count < ARB_LEVEL_SAMPLES ? count : ARB_LEVEL_SAMPLES;
   return le_wake_level(window + count - level_count, level_count);
+}
+
+/* A detection from the wake model that the second before it does not
+ * support: clipped, a lone thump, or silence.  Logged and counted. */
+static int false_wake_refused(struct waked_ipc *ipc,
+                              const struct le_wake_event *event) {
+  static int16_t window[PREROLL_SAMPLES];
+  struct le_false_wake_result result;
+  size_t count;
+
+  if (!ipc->false_wake_guard.enabled)
+    return 0;
+  count = preroll_window(ipc, event->detection_sample, window);
+  if (!le_false_wake_guard_evaluate(&ipc->false_wake_guard, window, count,
+                                    event->score, &result))
+    return 0;
+  ++ipc->false_wake_count;
+  fprintf(stderr,
+          "waked: wake refused (%s) sample=%llu score=%.6f mic_clip=%.4f "
+          "clean_clip=%.4f transient=%.1f loud_frames=%u rms=%.1f\n",
+          le_false_wake_reason(&result),
+          (unsigned long long)event->detection_sample, event->score,
+          result.raw_clip_ratio, result.clean_clip_ratio,
+          result.transient_ratio, result.loud_frames, result.rms);
+  return 1;
 }
 
 static void publish_wake_yielded(struct waked_ipc *ipc,
@@ -1040,6 +1108,7 @@ static void handle_control_client(struct waked_ipc *ipc,
              "\"dropped_blocks\":%llu,\"max_inference_us\":%u,"
              "\"knock_enabled\":%s,\"knock_count\":%u,\"knock_held_frames\":%u,"
              "\"smoke_alarm_enabled\":%s,\"smoke_alarm_count\":%u,"
+             "\"false_wake_guard\":%s,\"false_wake_count\":%u,"
              "\"nearest_answers\":%s,"
              "\"stop_word\":\"%s\",\"stop_armed\":%s,\"stop_count\":%u,"
              "\"stop_sensitivity\":%d,"
@@ -1064,7 +1133,9 @@ static void handle_control_client(struct waked_ipc *ipc,
              max_inference_us, ipc->knock.enabled ? "true" : "false",
              ipc->knock_count, ipc->knock_held_frames,
              ipc->smoke_alarm.enabled ? "true" : "false",
-             ipc->smoke_alarm_count, arbitration,
+             ipc->smoke_alarm_count,
+             ipc->false_wake_guard.enabled ? "true" : "false",
+             ipc->false_wake_count, arbitration,
              stop_loaded ? "available" : "missing",
              ipc->stop_armed ? "true" : "false", ipc->stop_count,
              ipc->stop_sensitivity,
@@ -1191,6 +1262,21 @@ static void handle_control_client(struct waked_ipc *ipc,
       (void)respond(client_fd, id, 1,
                     enabled ? "{\"enabled\":true}" : "{\"enabled\":false}");
     }
+  } else if (!strcmp(command, "set_false_wake_guard")) {
+    size_t length = args ? strnlen(args, LE_ADAPTER_MSG_MAX) : 0;
+    int enabled = 0;
+
+    if (!args || length == LE_ADAPTER_MSG_MAX ||
+        !json_valid_object(args, length) ||
+        json_duplicate_key(args, length, "enabled") ||
+        json_get_top_level_bool(args, length, "enabled", &enabled) != 1)
+      (void)respond(client_fd, id, 0,
+                    "enabled must be a single top-level boolean");
+    else {
+      le_false_wake_guard_set_enabled(&ipc->false_wake_guard, enabled);
+      (void)respond(client_fd, id, 1,
+                    enabled ? "{\"enabled\":true}" : "{\"enabled\":false}");
+    }
   } else if (!strcmp(command, "set_stop")) {
     size_t length = args ? strnlen(args, LE_ADAPTER_MSG_MAX) : 0;
     char owner[16];
@@ -1265,6 +1351,9 @@ process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
   size_t dump_count = LE_VOICE_AEC_FRAME_SAMPLES;
 
   metrics->playback_active = playback_active;
+  /* Microphone clipping before the deferred gain: real overload only. */
+  le_false_wake_guard_observe(&ipc->false_wake_guard, microphone,
+                              LE_VOICE_AEC_FRAME_SAMPLES);
   /* The guard places the reference by when this frame was captured, which
    * the main loop estimates from when its read burst arrived. */
   (void)le_voice_aec_guard_update(guard, aec, reference, playback_active,
@@ -1401,6 +1490,9 @@ static int run_waked(const struct waked_config *config) {
   memset(&ipc, 0, sizeof(ipc));
   le_knock_detector_init(&ipc.knock);
   le_smoke_alarm_detector_init(&ipc.smoke_alarm);
+  le_false_wake_guard_set_enabled(&ipc.false_wake_guard, 1);
+  ipc.mic_socket = config->mic_socket;
+  ipc.beam_lock_ms = config->beam_lock_ms;
   ipc.listen_fd = -1;
   ipc.event_pipe[0] = -1;
   ipc.event_pipe[1] = -1;
@@ -1576,7 +1668,7 @@ static int run_waked(const struct waked_config *config) {
              (ssize_t)sizeof(event))
         if (event.stop)
           publish_stop_event(&ipc, &event);
-        else
+        else if (!false_wake_refused(&ipc, &event))
           wake_detected_here(&ipc, &event);
     }
     stop_update(&ipc, &wake_worker);
@@ -1696,7 +1788,8 @@ int main(int argc, char **argv) {
                                 2,
                                 LE_VOICE_VAD_DEFAULT_FLOOR_RMS,
                                 LE_WAKE_DEFAULT_SENSITIVITY,
-                                NULL};
+                                NULL,
+                                WAKE_BEAM_LOCK_DEFAULT_MS};
   int i;
 
   for (i = 1; i < argc; ++i) {
@@ -1737,6 +1830,15 @@ int main(int argc, char **argv) {
         return 2;
       }
       config.second_model_directory = argv[i];
+    } else if (!strcmp(argv[i], "--beam-lock-ms") && i + 1 < argc) {
+      char *end = NULL;
+      long hold = strtol(argv[++i], &end, 10);
+
+      if (!end || *end != '\0' || hold < 0 || hold > 30000) {
+        fprintf(stderr, "waked: beam lock must be 0..30000 ms\n");
+        return 2;
+      }
+      config.beam_lock_ms = (unsigned int)hold;
     } else if (!strcmp(argv[i], "--vad-floor-rms") && i + 1 < argc) {
       char *end = NULL;
       long floor_rms = strtol(argv[++i], &end, 10);
@@ -1778,7 +1880,7 @@ int main(int argc, char **argv) {
               "[--mic-socket PATH] "
               "[--reference-socket PATH] "
               "[--model-dir PATH] [--wake-threads 1..4] "
-              "[--vad-floor-rms 1..16384] "
+              "[--vad-floor-rms 1..16384] [--beam-lock-ms 0..30000] "
               "[--wake-sensitivity 0..100] "
               "[--second-model-dir PATH] "
               "[--dump-pcm PATH --dump-seconds N]\n",

@@ -802,6 +802,14 @@ microphone array geometry is defined in.
     "doa_deg": 88.4,
     "peak_db": -41.2,
     "contrast_db": 5.1,
+    "lane_windows": 37,
+    "occluded_lanes": [],
+    "lane_levels": [
+      { "lane": 0, "db": 0 },
+      { "lane": 1, "db": -1 },
+      { "lane": 3, "db": 0 },
+      { "lane": 4, "db": -2 }
+    ],
     "beams": [
       { "deg": 0, "power_db": -46.0, "snr_db": 1.2 },
       { "deg": 30, "power_db": -43.9, "snr_db": 3.0 }
@@ -822,6 +830,15 @@ microphone array geometry is defined in.
   Near 0 dB the sound field is diffuse and `doa_deg` means little.
 - `selected_deg`: the beam currently feeding the voice pipeline; `locked` is
   true when it has been pinned rather than chosen automatically.
+- `lane_levels`: the most recent one-second level of each lane in the current
+  microphone set, in dB relative to the loudest lane (so the loudest reads 0).
+  These are the pre-beamformer lanes and are not affected by the digital gain.
+- `occluded_lanes`: lanes the watch found more than 12 dB below the median
+  lane for three consecutive seconds. A covered or failed lane is left out of
+  the `average` mix and out of the automatic `single` pick; it is still part
+  of the beamformer, which keeps the microphone set it was designed for. The
+  list clears once the lane has been back at array level for two seconds.
+- `lane_windows`: how many one-second windows the watch has evaluated.
 - `running` is `false` (with a `reason`) when no beamformed stream is open.
 - The mock backend returns a simulated source circling the device every 20 s,
   with `"simulated": true`.
