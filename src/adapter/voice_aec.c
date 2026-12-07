@@ -34,10 +34,9 @@ int le_voice_aec_init(struct le_voice_aec *aec,
     aec->echo_state = state;
     aec->frame_samples = frame_samples;
     aec->filter_samples = filter_samples;
-    if (le_voice_aec_set_post(aec, LE_VOICE_AEC_POST_ALL) < 0) {
-        le_voice_aec_destroy(aec);
-        return -1;
-    }
+    /* The post-filter is an extra: without the suppressor the canceller
+     * still runs, with the low cut alone. */
+    (void)le_voice_aec_set_post(aec, LE_VOICE_AEC_POST_ALL);
     return 0;
 }
 
@@ -80,16 +79,17 @@ static void *suppress_create(struct le_voice_aec *aec)
 
     if (!pp)
         return NULL;
-    value = LE_VOICE_AEC_NOISE_SUPPRESS_DB;
+    /* Only the echo link is required.  The rest tune it, and a speexdsp
+     * built for fixed point (the device's) rejects some requests, such as
+     * AGC, which it does not have and which is off by default anyway. */
     if (speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_STATE,
-                             aec->echo_state) != 0 ||
-        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_AGC, &off) != 0 ||
-        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_DEREVERB, &off) != 0 ||
-        speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_NOISE_SUPPRESS,
-                             &value) != 0) {
+                             aec->echo_state) != 0) {
         speex_preprocess_state_destroy(pp);
         return NULL;
     }
+    (void)speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_DEREVERB, &off);
+    value = LE_VOICE_AEC_NOISE_SUPPRESS_DB;
+    (void)speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_NOISE_SUPPRESS, &value);
     value = LE_VOICE_AEC_SUPPRESS_DB;
     (void)speex_preprocess_ctl(pp, SPEEX_PREPROCESS_SET_ECHO_SUPPRESS, &value);
     value = LE_VOICE_AEC_SUPPRESS_ACTIVE_DB;
