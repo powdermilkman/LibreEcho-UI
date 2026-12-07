@@ -5,6 +5,7 @@
 #include "knock_detector.h"
 #include "smoke_alarm_detector.h"
 #include "voice_aec.h"
+#include "false_wake_guard.h"
 #include "voice_aec_guard.h"
 #include "voice_clip_store.h"
 #include "voice_dsp.h"
@@ -127,6 +128,9 @@ struct waked_ipc {
   unsigned int knock_held_frames;
   int knock_held;
   unsigned int smoke_alarm_count;
+  /* Wakes refused for clipping, a thump or silence (false_wake_guard.h). */
+  struct le_false_wake_guard false_wake_guard;
+  unsigned int false_wake_count;
   /* The stop word is armed while any owner holds it: esphomed while a reply
    * or announcement plays, timerd while a timer rings. Each hold lapses on
    * its own, so an owner that dies cannot leave the model running. */
@@ -758,19 +762,15 @@ static uint64_t monotonic_milliseconds(void) {
   return monotonic_nanoseconds() / 1000000ULL;
 }
 
-/* Level of the ARB_LEVEL_SAMPLES before the detection and the wake word's
- * signal-to-noise ratio over the whole preroll before it. */
-static int wake_level(const struct waked_ipc *ipc, uint64_t detection_sample,
-                      int *snr) {
-  static int16_t window[PREROLL_SAMPLES];
+/* Copy up to PREROLL_SAMPLES of cleaned audio ending at detection_sample
+ * into window; returns how many samples it copied. */
+static size_t preroll_window(const struct waked_ipc *ipc,
+                             uint64_t detection_sample, int16_t *window) {
   uint64_t end = detection_sample, start, held;
-  size_t level_count;
-
-  *snr = 0;
   size_t count, i, position;
 
   if (!ipc->preroll || !ipc->samples_written)
-    return LE_WAKE_ARB_LEVEL_MIN;
+    return 0;
   if (end > ipc->samples_written)
     end = ipc->samples_written;
   held = ipc->samples_written < PREROLL_SAMPLES ? ipc->samples_written
@@ -779,7 +779,7 @@ static int wake_level(const struct waked_ipc *ipc, uint64_t detection_sample,
   if (start < ipc->samples_written - held)
     start = ipc->samples_written - held;
   if (end <= start)
-    return LE_WAKE_ARB_LEVEL_MIN;
+    return 0;
   count = (size_t)(end - start);
   /* *preroll_position is where sample samples_written goes next. */
   position = (*ipc->preroll_position + PREROLL_SAMPLES -
@@ -787,9 +787,47 @@ static int wake_level(const struct waked_ipc *ipc, uint64_t detection_sample,
              PREROLL_SAMPLES;
   for (i = 0; i < count; ++i)
     window[i] = ipc->preroll[(position + i) % PREROLL_SAMPLES];
+  return count;
+}
+
+/* Level of the ARB_LEVEL_SAMPLES before the detection and the wake word's
+ * signal-to-noise ratio over the whole preroll before it. */
+static int wake_level(const struct waked_ipc *ipc, uint64_t detection_sample,
+                      int *snr) {
+  static int16_t window[PREROLL_SAMPLES];
+  size_t count = preroll_window(ipc, detection_sample, window), level_count;
+
+  *snr = 0;
+  if (!count)
+    return LE_WAKE_ARB_LEVEL_MIN;
   *snr = le_wake_snr(window, count);
   level_count = count < ARB_LEVEL_SAMPLES ? count : ARB_LEVEL_SAMPLES;
   return le_wake_level(window + count - level_count, level_count);
+}
+
+/* A detection from the wake model that the second before it does not
+ * support: clipped, a lone thump, or silence.  Logged and counted. */
+static int false_wake_refused(struct waked_ipc *ipc,
+                              const struct le_wake_event *event) {
+  static int16_t window[PREROLL_SAMPLES];
+  struct le_false_wake_result result;
+  size_t count;
+
+  if (!ipc->false_wake_guard.enabled)
+    return 0;
+  count = preroll_window(ipc, event->detection_sample, window);
+  if (!le_false_wake_guard_evaluate(&ipc->false_wake_guard, window, count,
+                                    event->score, &result))
+    return 0;
+  ++ipc->false_wake_count;
+  fprintf(stderr,
+          "waked: wake refused (%s) sample=%llu score=%.6f mic_clip=%.4f "
+          "clean_clip=%.4f transient=%.1f loud_frames=%u rms=%.1f\n",
+          le_false_wake_reason(&result),
+          (unsigned long long)event->detection_sample, event->score,
+          result.raw_clip_ratio, result.clean_clip_ratio,
+          result.transient_ratio, result.loud_frames, result.rms);
+  return 1;
 }
 
 static void publish_wake_yielded(struct waked_ipc *ipc,
@@ -1040,6 +1078,7 @@ static void handle_control_client(struct waked_ipc *ipc,
              "\"dropped_blocks\":%llu,\"max_inference_us\":%u,"
              "\"knock_enabled\":%s,\"knock_count\":%u,\"knock_held_frames\":%u,"
              "\"smoke_alarm_enabled\":%s,\"smoke_alarm_count\":%u,"
+             "\"false_wake_guard\":%s,\"false_wake_count\":%u,"
              "\"nearest_answers\":%s,"
              "\"stop_word\":\"%s\",\"stop_armed\":%s,\"stop_count\":%u,"
              "\"stop_sensitivity\":%d,"
@@ -1064,7 +1103,9 @@ static void handle_control_client(struct waked_ipc *ipc,
              max_inference_us, ipc->knock.enabled ? "true" : "false",
              ipc->knock_count, ipc->knock_held_frames,
              ipc->smoke_alarm.enabled ? "true" : "false",
-             ipc->smoke_alarm_count, arbitration,
+             ipc->smoke_alarm_count,
+             ipc->false_wake_guard.enabled ? "true" : "false",
+             ipc->false_wake_count, arbitration,
              stop_loaded ? "available" : "missing",
              ipc->stop_armed ? "true" : "false", ipc->stop_count,
              ipc->stop_sensitivity,
@@ -1191,6 +1232,21 @@ static void handle_control_client(struct waked_ipc *ipc,
       (void)respond(client_fd, id, 1,
                     enabled ? "{\"enabled\":true}" : "{\"enabled\":false}");
     }
+  } else if (!strcmp(command, "set_false_wake_guard")) {
+    size_t length = args ? strnlen(args, LE_ADAPTER_MSG_MAX) : 0;
+    int enabled = 0;
+
+    if (!args || length == LE_ADAPTER_MSG_MAX ||
+        !json_valid_object(args, length) ||
+        json_duplicate_key(args, length, "enabled") ||
+        json_get_top_level_bool(args, length, "enabled", &enabled) != 1)
+      (void)respond(client_fd, id, 0,
+                    "enabled must be a single top-level boolean");
+    else {
+      le_false_wake_guard_set_enabled(&ipc->false_wake_guard, enabled);
+      (void)respond(client_fd, id, 1,
+                    enabled ? "{\"enabled\":true}" : "{\"enabled\":false}");
+    }
   } else if (!strcmp(command, "set_stop")) {
     size_t length = args ? strnlen(args, LE_ADAPTER_MSG_MAX) : 0;
     char owner[16];
@@ -1265,6 +1321,9 @@ process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
   size_t dump_count = LE_VOICE_AEC_FRAME_SAMPLES;
 
   metrics->playback_active = playback_active;
+  /* Microphone clipping before the deferred gain: real overload only. */
+  le_false_wake_guard_observe(&ipc->false_wake_guard, microphone,
+                              LE_VOICE_AEC_FRAME_SAMPLES);
   /* The guard places the reference by when this frame was captured, which
    * the main loop estimates from when its read burst arrived. */
   (void)le_voice_aec_guard_update(guard, aec, reference, playback_active,
@@ -1401,6 +1460,7 @@ static int run_waked(const struct waked_config *config) {
   memset(&ipc, 0, sizeof(ipc));
   le_knock_detector_init(&ipc.knock);
   le_smoke_alarm_detector_init(&ipc.smoke_alarm);
+  le_false_wake_guard_set_enabled(&ipc.false_wake_guard, 1);
   ipc.listen_fd = -1;
   ipc.event_pipe[0] = -1;
   ipc.event_pipe[1] = -1;
@@ -1576,7 +1636,7 @@ static int run_waked(const struct waked_config *config) {
              (ssize_t)sizeof(event))
         if (event.stop)
           publish_stop_event(&ipc, &event);
-        else
+        else if (!false_wake_refused(&ipc, &event))
           wake_detected_here(&ipc, &event);
     }
     stop_update(&ipc, &wake_worker);
