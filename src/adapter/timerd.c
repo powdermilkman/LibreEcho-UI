@@ -1483,7 +1483,7 @@ static int dispatch(struct context *ctx, const char *cmd, const char *args,
         char label[LE_TIMER_LABEL_MAX * 2] = "";
         char kind[16] = "";
         int kind_result = args ? json_get_string(args, "kind", kind, sizeof(kind)) : 0;
-        int count = 0;
+        int count = 0, countdowns = 0, remote = 0;
         size_t i;
 
         if (kind_result < 0 || !kind_valid(kind_result == 1 ? kind : ""))
@@ -1509,10 +1509,21 @@ static int dispatch(struct context *ctx, const char *cmd, const char *args,
                 json_escape(label, sizeof(label), timer->label);
             }
         }
+        /* countdowns and remote (Home Assistant timers, any state) let a
+           caller such as esphomed's auto restart tell whether a reboot would
+           lose a timer; they ignore the kind filter. */
+        for (i = 0; i < LE_TIMER_MAX; ++i)
+            if (ctx->timers.timers[i].state != LE_TIMER_STATE_FREE &&
+                ctx->timers.timers[i].kind != LE_TIMER_ALARM)
+                ++countdowns;
+        for (i = 0; i < REMOTE_TIMER_MAX; ++i)
+            if (ctx->remote_timers[i].state != LE_TIMER_STATE_FREE)
+                ++remote;
         snprintf(data, sizeof(data),
                  "{\"count\":%d,\"id\":%u,\"seconds_remaining\":%lld,"
-                 "\"label\":\"%s\"}",
-                 count, soonest_id, soonest < 0 ? 0 : soonest, label);
+                 "\"label\":\"%s\",\"countdowns\":%d,\"remote\":%d}",
+                 count, soonest_id, soonest < 0 ? 0 : soonest, label,
+                 countdowns, remote);
         return le_adapter_respond_ok(out, size, id, data);
     }
 

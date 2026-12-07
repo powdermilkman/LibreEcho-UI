@@ -201,6 +201,8 @@ make build/test-sound-activity
 ./build/test-sound-activity
 make build/test-sleep-timer
 ./build/test-sleep-timer
+make build/test-auto-restart
+./build/test-auto-restart
 make build/test-knock-detector
 ./build/test-knock-detector
 make build/test-smoke-alarm-detector
