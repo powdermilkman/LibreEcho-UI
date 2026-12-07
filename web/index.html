@@ -12,8 +12,8 @@
 <meta name="apple-mobile-web-app-title" content="LibreEcho" />
 <meta name="mobile-web-app-capable" content="yes" />
 <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml" />
-<link rel="stylesheet" href="/css/app.css?rev=43" />
-<link rel="stylesheet" href="/css/theme-setup.css?rev=1" />
+<link rel="stylesheet" href="/css/app.css?rev=44" />
+<link rel="stylesheet" href="/css/theme-setup.css?rev=2" />
 <link rel="stylesheet" href="/css/tuner.css?rev=1" />
 <script src="/js/theme.js?rev=2"></script>
 </head>
@@ -27,6 +27,7 @@
   <symbol id="wifi" viewBox="0 0 24 24"><path d="M2.5 8.5a15 15 0 0 1 19 0M5.5 12a10.2 10.2 0 0 1 13 0M8.7 15.4a5.2 5.2 0 0 1 6.6 0M12 19h.01"/></symbol>
   <symbol id="bluetooth" viewBox="0 0 24 24"><path d="M12 3v18l5-5-5-5 5-5-5-5M6 7l12 10M6 17 18 7"/></symbol>
   <symbol id="shield" viewBox="0 0 24 24"><path d="M12 3 20 6v5c0 5-3.2 8.6-8 10-4.8-1.4-8-5-8-10V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="home-assistant" viewBox="0 0 24 24"><path d="M12 3 3 12h2.5v8h13v-8H21z"/><circle cx="12" cy="10" r="1.4"/><circle cx="9.3" cy="14.5" r="1.4"/><circle cx="14.7" cy="14.5" r="1.4"/><path d="M12 11.4V20M9.3 15.9 12 18M14.7 15.9 12 18"/></symbol>
   <symbol id="puzzle" viewBox="0 0 24 24"><path d="M8 3h5v4a2 2 0 1 0 4 0V3h4v6h-4a2 2 0 1 0 0 4h4v8h-8v-4a2 2 0 1 0-4 0v4H3v-8h4a2 2 0 1 0 0-4H3V3z"/></symbol>
   <symbol id="gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1-2.8 2.8-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.6v.2h-4V21a1.7 1.7 0 0 0-1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1L4.2 17l.1-.1a1.7 1.7 0 0 0 .3-1.9A1.7 1.7 0 0 0 3 14H2.8v-4H3a1.7 1.7 0 0 0 1.6-1 1.7 1.7 0 0 0-.3-1.9L4.2 7 7 4.2l.1.1A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3V2.8h4V3a1.7 1.7 0 0 0 1 1.6 1.7 1.7 0 0 0 1.9-.3l.1-.1L19.8 7l-.1.1a1.7 1.7 0 0 0-.3 1.9 1.7 1.7 0 0 0 1.6 1h.2v4H21a1.7 1.7 0 0 0-1.6 1z"/></symbol>
   <symbol id="log" viewBox="0 0 24 24"><path d="M6 2.5h8l4 4V21.5H6zM14 2.5v5h5M9 12h6M9 16h6"/></symbol>
@@ -43,18 +44,19 @@
   </aside>
   <main>
     <header><button class="menu-btn" id="menu" data-i18n-aria="header.menu_aria" aria-label="Toggle navigation">☰</button><div><p class="header-device" id="header-device" hidden></p><h1 id="page-title">Overview</h1><p id="page-subtitle">Your LibreEcho at a glance</p></div><div class="header-actions"><span class="backend-badge" id="backend-badge" data-i18n="status.connecting_short">Connecting</span><button id="reboot" class="outline-btn">↻&nbsp; <span data-i18n="header.reboot">Reboot</span></button><button class="icon-btn" id="theme" data-i18n-aria="header.theme_aria" aria-label="Toggle colour theme">☼</button><button class="outline-btn auth-control" id="auth-control" type="button" data-i18n="auth.sign_in">Sign in</button></div></header>
+    <nav class="page-tabs" id="page-tabs" role="tablist" aria-label="Pages in this section" hidden></nav>
     <section id="content" aria-live="polite"><div class="panel loading" data-i18n="status.loading">Loading device state…</div></section>
   </main>
 </div>
 <div id="bt-pairing-live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
 <div class="toast" id="toast">Saved</div>
 <script src="/js/i18n.js?rev=1"></script>
-<script src="/js/i18n-en.js?rev=3"></script>
-<script src="/js/i18n-de.js?rev=4"></script>
+<script src="/js/i18n-en.js?rev=4"></script>
+<script src="/js/i18n-de.js?rev=5"></script>
 <script src="/js/bluetooth.js?rev=36"></script>
 <script src="/js/timezones.js?rev=1"></script>
 <script src="/js/timezone-ui.js?rev=2"></script>
-<script src="/js/app.js?rev=53"></script>
+<script src="/js/app.js?rev=54"></script>
 <script src="/js/integrations-ui.js?rev=42"></script>
 <script src="/js/privacy-ui.js?rev=46"></script>
 <script src="/js/threshold-tuner.js?rev=2"></script>
