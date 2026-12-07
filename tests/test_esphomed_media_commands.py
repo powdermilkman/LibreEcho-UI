@@ -139,7 +139,7 @@ class Commands(Daemon):
   # Out-of-range volumes are still a protocol error.
   self.s.sendall(media_volume(1.5))
   with self.assertRaises((EOFError,OSError)):
-   for _ in range(50):receive(self.s)
+   for _ in range(100):receive(self.s)
 
  def test_mute_clears_when_the_volume_is_raised_elsewhere(self):
   audio=self.adapters['audio'];audio.track=True;audio.volume=40;self.hello();self.s.sendall(frame(20));time.sleep(.5)

@@ -207,6 +207,21 @@ jq -e '.room == "Office"' "$CFG" >/dev/null
 curl -fsS -X PUT "$URL/api/v1/device" -H "$CSRF" -H 'Content-Type: application/json' \
     --data '{"room":""}' | jq -e '.data.room == ""' >/dev/null
 jq -e '.room == ""' "$CFG" >/dev/null
+# Household settings from Home Assistant (esphomed keys 200-237): esphomed writes the
+# button and noise suppression settings straight into the file. The API shows them,
+# and a later unrelated save keeps them instead of writing back its own copy.
+jq '.button_tones = true | .knock_commands = true | .button_action = "listen" | .button_action_long = "next" | .voice_noise_suppression = true' "$CFG" >"$CFG.tmp" && cat "$CFG.tmp" >"$CFG" && rm -f "$CFG.tmp"
+curl -fsS "$URL/api/v1/voice-pipeline" | jq -e '.data.listening.noise_suppression == true' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/ui/preferences" -H "$CSRF" -H 'Content-Type: application/json' \
+    --data '{"color_mode":"light"}' >/dev/null
+jq -e '.button_tones == true and .knock_commands == true and .button_action == "listen" and .button_action_long == "next" and .voice_noise_suppression == true' "$CFG" >/dev/null
+curl -fsS -X PUT "$URL/api/v1/buttons" -H "$CSRF" -H 'Content-Type: application/json' --data '{"mute_brightness":50}' \
+    | jq -e '.data.tones == true and .data.knock_commands == true and .data.action == "listen" and .data.action_long == "next"' >/dev/null
+# An invalid value in the file is ignored: the API keeps what it had.
+jq '.button_action = "explode"' "$CFG" >"$CFG.tmp" && cat "$CFG.tmp" >"$CFG" && rm -f "$CFG.tmp"
+curl -fsS -X PUT "$URL/api/v1/buttons" -H "$CSRF" -H 'Content-Type: application/json' --data '{"mute_brightness":51}' \
+    | jq -e '.data.action == "listen"' >/dev/null
+jq -e '.button_action == "listen"' "$CFG" >/dev/null
 mode=$(stat -c '%a' "$CFG" 2>/dev/null || stat -f '%Lp' "$CFG")
 [ "$mode" = 600 ]
 echo 'config: ok'

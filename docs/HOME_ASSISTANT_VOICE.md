@@ -505,6 +505,47 @@ visualizer** setting, so music brings it straight back. The hold is released
 when Home Assistant disconnects. In Home Assistant the per-Echo switch **Music
 visuals off for audiobooks** (on by default) turns this off.
 
+### Household settings
+
+Settings that used to be reachable only in the control centre are also
+Home Assistant entities, all in the config category, so the ha-libreecho
+**Settings** tab can keep every Echo in the house on one household value while
+any Echo keeps its own. They are read back from where the device keeps them and
+written through the same command or file the web API uses, so the control
+centre and Home Assistant always agree, and a change made on the Echo is
+reported to Home Assistant (the integration then marks it as that Echo's own
+value).
+
+| Key | Entity | Type | Kept by |
+| --- | --- | --- | --- |
+| 200 | Stop word sensitivity | number 0-100 | waked (`set_stop_sensitivity`) |
+| 202 | Noise suppression | switch | web config `voice_noise_suppression` |
+| 203 | Whisper volume | number 10-100 % | web config `voice_whisper_volume` |
+| 204 | Follow-up listen time | number 2-15 s | web config `voice_followup_seconds` |
+| 205-208 | Listen, follow-up, end and error tones | switches | web config `voice_sound_*` |
+| 209 | Button tones | switch | web config `button_tones` |
+| 210 | Ducking level | number 0-100 % | audiod (`set_duck_percent`) |
+| 211 | Volume leveling | switch | audiod (`set_volume_leveling`) |
+| 212-216 | Equalizer preset, bass, low mid, high mid, treble | select, numbers -6 to +6 dB in 0.5 dB steps | audiod (`set_tone`) |
+| 217 | Speaker boost | select Off, +3 dB, +6 dB | audiod (`set_boost`) |
+| 218-219 | Idle light, idle light auto-off | selects | ledd (`set_idle_mode`) |
+| 220-223 | Music visualizer, speech-reactive ring, speech style, ring points at talker | switches, select | ledd |
+| 224-225 | Do not disturb indicator, announcements during Do not disturb | switches | dnd.json |
+| 226-227 | Action button press and long press | selects | web config `button_action`, `button_action_long` |
+| 228 | Knock commands | switch | web config `knock_commands` |
+| 229-234 | Sound events, voice heard, room level, sound activity, speech text sensors, Bluetooth proxy | switches | web config (the Home Assistant options) |
+| 237 | Sunrise alarm lead | number 0-30 min (0 off, else 5-30) | timerd (`sunrise_set`) |
+
+Keys 201, 235 and 236 are not used: Home Assistant's own wake word select
+already covers the wake phrase, and update settings stay on the device. A
+value the device refuses (out of range, an unknown option, a daemon that is
+down) is answered with the current state, so Home Assistant's control snaps
+back without dropping the connection. Switching knock commands or one of the
+Home Assistant options changes which entities exist, so the connection
+restarts once and Home Assistant lists the entities again. The web daemon
+reads the button and noise suppression keys back from the file before each
+request, so a change from Home Assistant is not undone by a later web save.
+
 ### Cancelling a request
 
 A request can be cancelled at any stage, and the light ring then goes straight

@@ -20,7 +20,7 @@ class Settings(Daemon):
   self.adapters['led'].track=self.adapters['wake'].track=self.adapters['audio'].track=True
   self.adapters['led'].status={'brightness':40};self.adapters['wake'].status={'sensitivity':55}
  def subscribe(self):
-  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(48)];self.s.sendall(frame(20))
+  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(83)];self.s.sendall(frame(20))
  def calls(self,kind,cmd):return [r for r in self.adapters[kind].calls if r['cmd']==cmd]
  def wait_call(self,kind,cmd,seconds=3):
   end=time.monotonic()+seconds
@@ -130,14 +130,14 @@ class SettingsCommands(Settings):
   self.subscribe();self.number_states(1)
   self.s.sendall(number_command(LED_BRIGHTNESS,150))
   with self.assertRaises(EOFError,msg='an out-of-range value closes the client'):
-   for _ in range(50):receive(self.s)
+   for _ in range(100):receive(self.s)
   time.sleep(.1);self.assertEqual(self.calls('led','set_brightness'),[])
 
  def test_fractional_number_is_rejected_before_any_change(self):
   self.subscribe();self.number_states(1)
   self.s.sendall(number_command(SENSITIVITY,33.5))
   with self.assertRaises(EOFError,msg='a fractional value closes the client'):
-   for _ in range(50):receive(self.s)
+   for _ in range(100):receive(self.s)
   time.sleep(.1);self.assertEqual(self.calls('wake','set_sensitivity'),[])
 
 class SensitivityPersists(Settings):
