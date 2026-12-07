@@ -42,12 +42,20 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sendspin/config.h>
+#include <sendspin/artwork_role.h>
+#include <sendspin/color_role.h>
 #include <sendspin/controller_role.h>
+#include <sendspin/metadata_role.h>
 #include <sendspin/player_role.h>
+
+#include <cerrno>
+#include <mutex>
+#include <vector>
 
 #include "sendspin/control_server.h"
 #include "sendspin/discovery_lease.h"
 #include "sendspin/lead_policy.h"
+#include "sendspin/now_playing.h"
 #include "sendspin/sdk_persistence.h"
 #include "sendspin/sdk_player_listener.h"
 #include "sendspin/transport.h"
@@ -104,6 +112,8 @@ void usage(std::FILE* out) {
         "  --quiet                   suppress the readiness line\n"
         "  --control-socket PATH     local status/pairing socket for the Web UI\n"
         "                            (--run; default /run/libreecho/sendspin.sock)\n"
+        "  --artwork-file PATH       where the current album cover is written as JPEG\n"
+        "                            (--run; default /run/libreecho/sendspin-artwork.jpg)\n"
         "  --state-file PATH         0600 file holding the player identity and\n"
         "                            pairings (--run; without it nothing persists)\n"
         "  --unpaired-access on|off play without pairing (--run): on accepts servers\n"
@@ -133,6 +143,7 @@ struct Options {
     bool quiet = false;
     std::string state_file;
     std::string control_socket = "/run/libreecho/sendspin.sock";
+    std::string artwork_file = "/run/libreecho/sendspin-artwork.jpg";
     // Owner choice from the Web UI: -1 leaves the stored setting alone, 0 or 1 is applied.
     int unpaired_access = -1;
     // Development only. Never set by the shipped service definition.
@@ -212,6 +223,8 @@ int parse_args(int argc, char** argv, Options* opts) {
             opts->quiet = true;
         } else if (std::strcmp(a, "--control-socket") == 0 && i + 1 < argc) {
             opts->control_socket = argv[++i];
+        } else if (std::strcmp(a, "--artwork-file") == 0 && i + 1 < argc) {
+            opts->artwork_file = argv[++i];
         } else if (std::strcmp(a, "--state-file") == 0 && i + 1 < argc) {
             opts->state_file = argv[++i];
         } else if (std::strcmp(a, "--unpaired-access") == 0) {
@@ -347,6 +360,76 @@ struct ControllerState : ::sendspin::ControllerRoleListener {
     }
 };
 
+// Track metadata from the server (Music Assistant): what the Web UI's Now
+// playing card and Home Assistant show. Delivered on the main loop thread.
+struct MetadataState : ::sendspin::MetadataRoleListener {
+    libreecho::sendspin::NowPlaying now;
+    void on_metadata(const ::sendspin::ServerMetadataStateObject& m) override {
+        libreecho::sendspin::NowPlaying next;
+        next.known = true;
+        next.title = m.title.value_or("");
+        next.artist = m.artist.value_or("");
+        next.album_artist = m.album_artist.value_or("");
+        next.album = m.album.value_or("");
+        now = std::move(next);
+    }
+    void on_metadata_clear() override { now = {}; }
+};
+
+// The server's per-track palette (Sendspin color role), for the light ring.
+struct ColorState : ::sendspin::ColorRoleListener {
+    libreecho::sendspin::Palette palette;
+    static void take(const std::optional<::sendspin::RgbColor>& in, bool* has,
+                     libreecho::sendspin::Rgb* out) {
+        *has = in.has_value();
+        if (in) *out = {(*in)[0], (*in)[1], (*in)[2]};
+    }
+    void on_color(const ::sendspin::ServerColorStateObject& c) override {
+        libreecho::sendspin::Palette next;
+        take(c.primary, &next.has_primary, &next.primary);
+        take(c.accent, &next.has_accent, &next.accent);
+        palette = next;
+    }
+    void on_color_clear() override { palette = {}; }
+};
+
+// The album cover, written to one file that readers re-fetch when the status
+// reply's artwork counter changes. The image arrives whole on the SDK's decode
+// thread and is written when the server says to show it, on the main loop.
+struct ArtworkFile : ::sendspin::ArtworkRoleListener {
+    explicit ArtworkFile(std::string file) : path(std::move(file)) { remove(); }
+    void on_image_decode(uint8_t, const uint8_t* data, size_t length,
+                         ::sendspin::SendspinImageFormat format) override {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (format == ::sendspin::SendspinImageFormat::JPEG)
+            pending.assign(data, data + length);
+        else
+            pending.clear();
+    }
+    void on_image_display(uint8_t, uint32_t) override {
+        std::vector<uint8_t> image;
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            image.swap(pending);
+        }
+        if (image.empty()) return;
+        if (libreecho::sendspin::write_file_atomic(path, image.data(), image.size()))
+            serial = serial == UINT32_MAX ? 1 : serial + 1;
+        else
+            remove();
+    }
+    void on_image_clear(uint8_t) override { remove(); }
+    void remove() {
+        if (!path.empty() && ::unlink(path.c_str()) != 0 && errno != ENOENT)
+            std::fprintf(stderr, "sendspind: cannot remove %s\n", path.c_str());
+        serial = 0;
+    }
+    std::string path;
+    std::mutex mutex;
+    std::vector<uint8_t> pending;
+    uint32_t serial = 0;  // 0: no cover on disk
+};
+
 int run_companion(const Options& opts) {
     EngineSinkSession session(opts.session);
     if (session.connect() != SinkResult::Ok) {
@@ -442,6 +525,28 @@ int run_companion(const Options& opts) {
     ControllerState controller_state;
     ::sendspin::ControllerRole& controller = client.add_controller();
     controller.set_listener(&controller_state);
+    // Metadata and the album cover, for the Now playing card and the ring.
+    MetadataState metadata_state;
+    ::sendspin::MetadataRole& metadata = client.add_metadata();
+    metadata.set_listener(&metadata_state);
+    ColorState color_state;
+    ::sendspin::ColorRole& color = client.add_color();
+    color.set_listener(&color_state);
+    ArtworkFile artwork_file(opts.artwork_file);
+    ::sendspin::ArtworkRoleConfig artwork_cfg;
+    {
+        ::sendspin::ImageSlotPreference slot;
+        slot.source = ::sendspin::SendspinImageSource::ALBUM;
+        slot.format = ::sendspin::SendspinImageFormat::JPEG;
+        slot.width = 300;
+        slot.height = 300;
+        // Well inside the Web daemon's 128 KiB response; a 300x300 JPEG is
+        // typically 15-40 KB.
+        slot.max_image_bytes = 96U * 1024U;
+        artwork_cfg.preferred_formats.push_back(slot);
+    }
+    ::sendspin::ArtworkRole& artwork = client.add_artwork(artwork_cfg);
+    artwork.set_listener(&artwork_file);
     const auto transport_state = [&]() {
         libreecho::sendspin::TransportState state;
         state.connected = client.is_connected();
@@ -523,6 +628,17 @@ int run_companion(const Options& opts) {
             data += ",\"playback\":";
             data += !transport.connected ? "null" : transport.playing ? "\"playing\"" : "\"stopped\"";
             data += ",\"controls\":" + libreecho::sendspin::transport_controls_json(transport);
+            libreecho::sendspin::NowPlaying now = metadata_state.now;
+            if (connected && now.known) {
+                now.duration_ms = metadata.get_track_duration_ms();
+                now.progress_ms = metadata.get_track_progress_ms();
+            } else {
+                now.known = false;
+            }
+            data += ",\"now_playing\":" +
+                    libreecho::sendspin::now_playing_json(now, connected ? artwork_file.serial : 0);
+            data += ",\"color\":" + libreecho::sendspin::palette_json(
+                connected ? color_state.palette : libreecho::sendspin::Palette{});
             return data + "}";
         }
         if (command == "transport") {
@@ -610,6 +726,7 @@ int run_companion(const Options& opts) {
 
     discovery.withdraw();
     client.stop();
+    artwork_file.remove();
     session.disconnect();
     if (!opts.quiet) {
         std::fprintf(stdout, "sendspind: stopped\n");

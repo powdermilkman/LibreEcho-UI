@@ -29,7 +29,7 @@
 #
 # The pinned SDK is consumed exactly as-is (add_subdirectory); FreeContent source
 # overrides replace every network fetch, so a configure can never reach the network.
-# Roles other than `player` and `controller`, the Opus decoder, the SDK's examples and the SDK's own
+# Roles other than `player`, `controller`, `metadata`, `artwork` and `color`, the Opus decoder, the SDK's examples and the SDK's own
 # GoogleTest suite are all switched off.
 
 cmake_minimum_required(VERSION 3.20)
@@ -62,9 +62,9 @@ set(FETCHCONTENT_FULLY_DISCONNECTED ON CACHE BOOL "" FORCE)
 # ---- Pin the SDK's build shape ------------------------------------------------
 set(SENDSPIN_ENABLE_PLAYER     ON  CACHE BOOL "" FORCE)
 set(SENDSPIN_ENABLE_CONTROLLER ON  CACHE BOOL "" FORCE)
-set(SENDSPIN_ENABLE_METADATA   OFF CACHE BOOL "" FORCE)
-set(SENDSPIN_ENABLE_COLOR      OFF CACHE BOOL "" FORCE)
-set(SENDSPIN_ENABLE_ARTWORK    OFF CACHE BOOL "" FORCE)
+set(SENDSPIN_ENABLE_METADATA   ON  CACHE BOOL "" FORCE)
+set(SENDSPIN_ENABLE_COLOR      ON  CACHE BOOL "" FORCE)
+set(SENDSPIN_ENABLE_ARTWORK    ON  CACHE BOOL "" FORCE)
 set(SENDSPIN_ENABLE_VISUALIZER OFF CACHE BOOL "" FORCE)
 set(SENDSPIN_ENABLE_OPUS       OFF CACHE BOOL "" FORCE)  # PCM-only spike
 set(BUILD_EXAMPLES             OFF CACHE BOOL "" FORCE)

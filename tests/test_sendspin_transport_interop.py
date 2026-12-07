@@ -6,7 +6,8 @@ sendspind, is played to by the pinned aiosendspin server. The lane sends the
 companion's `transport` control command, as buttond does for the Action
 button, and checks that the server receives each controller command, that the
 status report follows the group's playback state, and that requests the server
-cannot serve are refused.
+cannot serve are refused. It also checks what is playing: the track
+metadata, the colour palette and the album cover file sendspind writes.
 
 Requires SENDSPIN_PLATFORM_DIR, SENDSPIN_ARCHIVE_DIR and
 SENDSPIN_SERVER_PYTHON (a Python with aiosendspin's dependencies; the
@@ -116,11 +117,12 @@ def main():
         # A short path: AF_UNIX names are limited to 107 bytes.
         control_dir = Path(tempfile.mkdtemp(prefix='sst-'))
         control_path = control_dir / 'c.sock'
+        artwork_path = work / 'artwork.jpg'
         player_out = (work / 'sendspind.log').open('wb')
         procs.append(subprocess.Popen(
             [str(build / 'sendspind'), '--run', '--dev-allow-unpaired', '--quiet',
              '--socket', str(sink), '--port', str(PORT), '--name', 'transport-lane',
-             '--control-socket', str(control_path)], stdout=player_out, stderr=player_out))
+             '--control-socket', str(control_path), '--artwork-file', str(artwork_path)], stdout=player_out, stderr=player_out))
         interop.wait_listening(PORT)
 
         def status():
@@ -149,6 +151,22 @@ def main():
         wait_for('the server to offer its commands and play',
                  lambda: status().get('controls') == wanted and status().get('playback') == 'playing', 40)
         expect(True, 'status lists the offered controls in order and reports playing')
+
+        # What is playing: metadata, palette and cover, as Music Assistant sends them.
+        now = wait_for('track metadata', lambda: status().get('now_playing'), 20)
+        expect(now.get('title') == 'Wonderwall' and now.get('artist') == 'Oasis' and
+               now.get('album') == "(What's the Story) Morning Glory?",
+               'status carries the title, artist and album')
+        expect(now.get('duration_ms') == 258000 and 0 < now.get('progress_ms', 0) <= 258000,
+               'status carries the duration and a running position')
+        expect(wait_for('the palette', lambda: status().get('color'), 20) ==
+               {'primary': [200, 40, 10], 'accent': [20, 90, 220]},
+               'status carries the primary and accent colours')
+        serial = wait_for('the album cover', lambda: (status().get('now_playing') or {}).get('artwork'), 20)
+        cover = artwork_path.read_bytes() if artwork_path.exists() else b''
+        expect(serial >= 1 and cover[:2] == b'\xff\xd8' and len(cover) < 96 * 1024,
+               'the album cover is written as a JPEG and the status counts it')
+        expect(oct(artwork_path.stat().st_mode & 0o777) == '0o644', 'the cover is readable by the Web daemon')
 
         reply = transport('toggle')
         expect(reply.get('ok') and reply['data'] == {'sent': 'pause'}, 'toggle while playing sends pause')
@@ -186,6 +204,8 @@ def main():
         gone = status()
         expect(gone.get('controls') == [] and gone.get('playback') is None,
                'after the server leaves there are no controls')
+        expect(gone.get('now_playing') is None and gone.get('color') is None,
+               'after the server leaves nothing is reported as playing')
         expect(transport('play').get('ok') is False, 'after the server leaves, play is refused')
     except Exception as exc:  # evidence stays in the work directory
         failures.append(str(exc))
