@@ -619,3 +619,350 @@ void le_music_render_at(const struct le_music_scene *scene,
     if (scene->effect != LE_EFFECT_NONE)
         le_render_effect(out, scene, primary, accent);
 }
+
+/* ---- Calm music looks ------------------------------------------------- */
+
+static const struct led_rgb calm_default[2] = {
+    {255, 138, 60}, {255, 86, 118}
+};
+
+void le_calm_init(struct le_calm_state *state)
+{
+    memset(state, 0, sizeof(*state));
+    memcpy(state->to, calm_default, sizeof(calm_default));
+    state->to_count = 2;
+    memcpy(state->from, calm_default, sizeof(calm_default));
+    state->from_count = 2;
+    state->blob[1] = 0.4;
+    state->blob[2] = 0.7;
+}
+
+void le_calm_reset_level(struct le_calm_state *state)
+{
+    state->level = 0.0;
+    state->pulse = 0.0;
+    state->have_average = 0;
+    state->presence = 0.0;
+    state->have_last = 0;
+}
+
+static double calm_wrap(double x)
+{
+    x -= (double)(long)x;
+    if (x < 0.0)
+        x += 1.0;
+    return x;
+}
+
+static double calm_smooth(double t)
+{
+    if (t <= 0.0)
+        return 0.0;
+    if (t >= 1.0)
+        return 1.0;
+    return t * t * (3.0 - 2.0 * t);
+}
+
+/* Hue in degrees, saturation and value 0..1. */
+static void calm_to_hsv(const struct led_rgb *c, double *h, double *s,
+                        double *v)
+{
+    double r = c->r / 255.0, g = c->g / 255.0, b = c->b / 255.0;
+    double mx = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    double mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    double d = mx - mn;
+
+    *v = mx;
+    *s = mx > 0.0 ? d / mx : 0.0;
+    if (d <= 0.0)
+        *h = 0.0;
+    else if (mx == r)
+        *h = 60.0 * ((g - b) / d);
+    else if (mx == g)
+        *h = 60.0 * ((b - r) / d + 2.0);
+    else
+        *h = 60.0 * ((r - g) / d + 4.0);
+    if (*h < 0.0)
+        *h += 360.0;
+}
+
+static struct led_rgb calm_from_hsv(double h, double s, double v)
+{
+    double c = v * s, hp = h / 60.0, x, r = 0, g = 0, b = 0, m;
+    double f = hp - 2.0 * (double)(long)(hp / 2.0);   /* hp mod 2 */
+    struct led_rgb out;
+
+    x = c * (1.0 - (f > 1.0 ? f - 1.0 : 1.0 - f));
+    if (hp < 1.0) { r = c; g = x; }
+    else if (hp < 2.0) { r = x; g = c; }
+    else if (hp < 3.0) { g = c; b = x; }
+    else if (hp < 4.0) { g = x; b = c; }
+    else if (hp < 5.0) { r = x; b = c; }
+    else { r = c; b = x; }
+    m = v - c;
+    out.r = (unsigned int)((r + m) * 255.0 + 0.5);
+    out.g = (unsigned int)((g + m) * 255.0 + 0.5);
+    out.b = (unsigned int)((b + m) * 255.0 + 0.5);
+    return out;
+}
+
+unsigned int le_calm_prepare_palette(const struct led_rgb *in,
+                                     unsigned int count,
+                                     struct led_rgb out[LE_CALM_MAX_COLOURS])
+{
+    double hues[LE_CALM_MAX_COLOURS];
+    unsigned int n = 0, i, k, greys = 0;
+
+    for (i = 0; i < count && n < LE_CALM_MAX_COLOURS; i++) {
+        double h, s, v;
+        int duplicate = 0;
+
+        calm_to_hsv(&in[i], &h, &s, &v);
+        if (s < 0.18 || v < 0.08) {
+            greys++;
+            continue;
+        }
+        for (k = 0; k < n; k++) {
+            double dh = h > hues[k] ? h - hues[k] : hues[k] - h;
+            if (dh > 180.0)
+                dh = 360.0 - dh;
+            if (dh < 20.0)
+                duplicate = 1;
+        }
+        if (duplicate)
+            continue;
+        s *= 1.25;
+        if (s < 0.45)
+            s = 0.45;
+        if (s > 1.0)
+            s = 1.0;
+        hues[n] = h;
+        out[n++] = calm_from_hsv(h, s, 1.0);
+    }
+    /* All grey or black art: a soft warm white rather than nothing. */
+    if (!n && greys) {
+        out[0] = (struct led_rgb){255, 176, 112};
+        n = 1;
+    }
+    return n;
+}
+
+/* Colour at x (turns) round a closed loop through the palette. */
+static void calm_sample(const struct led_rgb *p, unsigned int n, double x,
+                        double rgb[3])
+{
+    double f, t;
+    unsigned int i;
+    const struct led_rgb *a, *b;
+
+    if (!n) {
+        rgb[0] = rgb[1] = rgb[2] = 0.0;
+        return;
+    }
+    f = calm_wrap(x) * n;
+    i = (unsigned int)f;
+    if (i >= n)
+        i = n - 1;
+    t = calm_smooth(f - i);
+    a = &p[i];
+    b = &p[(i + 1) % n];
+    rgb[0] = a->r + (b->r - (double)a->r) * t;
+    rgb[1] = a->g + (b->g - (double)a->g) * t;
+    rgb[2] = a->b + (b->b - (double)a->b) * t;
+}
+
+static void calm_colour(const struct le_calm_state *state, double fade,
+                        double x, double rgb[3])
+{
+    double to[3];
+    int k;
+
+    /* A zeroed state (never initialised) shows the default palette. */
+    if (state->to_count)
+        calm_sample(state->to, state->to_count, x, to);
+    else
+        calm_sample(calm_default, 2, x, to);
+    if (fade >= 1.0 || !state->from_count) {
+        memcpy(rgb, to, sizeof(to));
+        return;
+    }
+    calm_sample(state->from, state->from_count, x, rgb);
+    for (k = 0; k < 3; k++)
+        rgb[k] += (to[k] - rgb[k]) * fade;
+}
+
+static double calm_fade(const struct le_calm_state *state, double now)
+{
+    if (!state->fading)
+        return 1.0;
+    return calm_smooth((now - state->fade_started) / LE_CALM_FADE_SECONDS);
+}
+
+void le_calm_set_palette(struct le_calm_state *state,
+                         const struct led_rgb *colours, unsigned int count,
+                         double now)
+{
+    double fade = calm_fade(state, now);
+    unsigned int i, n = state->to_count;
+
+    if (!count) {
+        colours = calm_default;
+        count = 2;
+    }
+    if (count > LE_CALM_MAX_COLOURS)
+        count = LE_CALM_MAX_COLOURS;
+    if (count == state->to_count && !state->fading &&
+        !memcmp(colours, state->to, count * sizeof(*colours)))
+        return;
+    /* Start from what is showing now, even mid-fade: sample the current
+       blend at the old palette's own stops so its look is kept. */
+    if (n < 1)
+        n = 1;
+    for (i = 0; i < n && i < LE_CALM_MAX_COLOURS; i++) {
+        double rgb[3];
+        calm_colour(state, fade, (double)i / n, rgb);
+        state->from[i] = (struct led_rgb){(unsigned int)(rgb[0] + 0.5),
+                                          (unsigned int)(rgb[1] + 0.5),
+                                          (unsigned int)(rgb[2] + 0.5)};
+    }
+    state->from_count = i;
+    memcpy(state->to, colours, count * sizeof(*colours));
+    state->to_count = count;
+    state->fade_started = now;
+    state->fading = 1;
+}
+
+static void calm_put(struct led_rgb *px, const double rgb[3], double a)
+{
+    double v[3];
+    int k;
+
+    if (a < 0.0)
+        a = 0.0;
+    if (a > 1.0)
+        a = 1.0;
+    for (k = 0; k < 3; k++) {
+        v[k] = rgb[k] * a + 0.5;
+        if (v[k] > 255.0)
+            v[k] = 255.0;
+    }
+    px->r = (unsigned int)v[0];
+    px->g = (unsigned int)v[1];
+    px->b = (unsigned int)v[2];
+}
+
+/* First-order follower: moves value toward target over about tau. */
+static double calm_follow(double value, double target, double tau, double dt)
+{
+    return value + (target - value) * (dt / (tau + dt));
+}
+
+void le_calm_render(struct le_calm_state *state, enum le_calm_look look,
+                    double loudness, double beat, double now,
+                    struct led_rgb out[LE_LED_PIXELS])
+{
+    static const double blob_speed[3] = {0.031, -0.022, 0.017};
+    double dt = state->have_last ? now - state->last : 0.0;
+    double fade, a, target, speed, glow;
+    unsigned int i;
+    int k;
+
+    if (dt < 0.0)
+        dt = 0.0;
+    if (dt > 0.25)
+        dt = 0.25;
+    state->last = now;
+    state->have_last = 1;
+    if (beat < 0.0)
+        beat = 0.0;
+    if (beat > 1.0)
+        beat = 1.0;
+
+    if (loudness < 0.0) {
+        target = 0.0;
+    } else {
+        if (loudness > 1.0)
+            loudness = 1.0;
+        if (!state->have_average) {
+            state->average = loudness;
+            state->have_average = 1;
+        }
+        state->average = calm_follow(state->average, loudness,
+                                     LE_CALM_AVERAGE_SECONDS, dt);
+        /* Relative to the song's own level, so a loud master still breathes;
+           a little of the absolute level keeps quiet songs gentler. */
+        target = 0.40 + 0.30 * state->average +
+                 1.6 * (loudness - state->average);
+        if (target < 0.0)
+            target = 0.0;
+        if (target > 1.0)
+            target = 1.0;
+    }
+    state->level = calm_follow(state->level, target,
+                               target > state->level ? LE_CALM_RISE_SECONDS
+                                                     : LE_CALM_FALL_SECONDS,
+                               dt);
+    state->pulse = calm_follow(state->pulse, beat,
+                               beat > state->pulse ? LE_CALM_PULSE_RISE_SECONDS
+                                                   : LE_CALM_PULSE_FALL_SECONDS,
+                               dt);
+    speed = 1.0 / 50.0 + state->level / 30.0 + state->pulse / 40.0;
+    state->phase = calm_wrap(state->phase + dt * speed);
+    for (k = 0; k < 3; k++)
+        state->blob[k] = calm_wrap(state->blob[k] + blob_speed[k] * dt *
+                                   (0.6 + 1.6 * state->level +
+                                    state->pulse));
+    fade = calm_fade(state, now);
+    if (fade >= 1.0)
+        state->fading = 0;
+    state->presence += dt / LE_CALM_FADE_IN_SECONDS;
+    if (state->presence > 1.0)
+        state->presence = 1.0;
+    glow = state->level * (1.0 - LE_CALM_PULSE_DEPTH * 0.5) +
+           state->pulse * LE_CALM_PULSE_DEPTH;
+    if (glow > 1.0)
+        glow = 1.0;
+    a = loudness < 0.0 ? state->level
+                       : LE_CALM_FLOOR + (1.0 - LE_CALM_FLOOR) * glow;
+    a *= calm_smooth(state->presence);
+
+    for (i = 0; i < LE_LED_PIXELS; i++) {
+        double x = (double)i / LE_LED_PIXELS, rgb[3];
+
+        if (look == LE_CALM_BREATHE) {
+            calm_colour(state, fade, state->phase * 0.6, rgb);
+            calm_put(&out[i], rgb, a);
+        } else if (look == LE_CALM_DRIFT) {
+            double w = 1.0 + 1.2 * state->level + 0.8 * state->pulse, acc[3];
+
+            calm_colour(state, fade, 0.0, rgb);
+            for (k = 0; k < 3; k++)
+                acc[k] = rgb[k] * 0.18;
+            for (k = 0; k < 3; k++) {
+                double d = x - state->blob[k], q, wt;
+                int j;
+
+                if (d < 0.0)
+                    d = -d;
+                if (d > 0.5)
+                    d = 1.0 - d;
+                q = d * LE_LED_PIXELS / w;
+                wt = 1.0 / (1.0 + q * q);
+                wt *= wt;
+                calm_colour(state, fade, (double)k / 3.0, rgb);
+                for (j = 0; j < 3; j++)
+                    acc[j] += rgb[j] * wt;
+            }
+            calm_put(&out[i], acc, a);
+        } else {
+            /* A gentle swell runs round with the colours, so a one-colour
+               album still moves. */
+            double s = calm_wrap(x - state->phase * 2.0), wave;
+
+            s = s < 0.5 ? s * 2.0 : (1.0 - s) * 2.0;
+            wave = 0.80 + 0.20 * calm_smooth(s);
+            calm_colour(state, fade, x + state->phase, rgb);
+            calm_put(&out[i], rgb, a * wave);
+        }
+    }
+}

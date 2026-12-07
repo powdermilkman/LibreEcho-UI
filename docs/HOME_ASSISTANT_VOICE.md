@@ -535,6 +535,7 @@ value).
 | 228 | Knock commands | switch | web config `knock_commands` |
 | 229-234 | Sound events, voice heard, room level, sound activity, speech text sensors, Bluetooth proxy | switches | web config (the Home Assistant options) |
 | 237 | Sunrise alarm lead | number 0-30 min (0 off, else 5-30) | timerd (`sunrise_set`) |
+| 241 | Music style | select Lively / Tide / Breathe / Drift (Lively) | ledd `set_music_style` |
 
 Keys 201, 235 and 236 are not used: Home Assistant's own wake word select
 already covers the wake phrase, and update settings stay on the device. A
