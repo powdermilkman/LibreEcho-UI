@@ -662,7 +662,8 @@ int main(void)
         CHECK(adapter != NULL);
         CHECK(le_adapter_call(adapter, "status", "{}", response,
                               sizeof(response)) == LE_ADAPTER_OK);
-        CHECK(strstr(response, "\"microphone_lane_aec\":false") != NULL);
+        /* Per-microphone cancelling is on by default; ring follow is off. */
+        CHECK(strstr(response, "\"microphone_lane_aec\":true") != NULL);
         CHECK(strstr(response, "\"ring_follow_voice\":false") != NULL);
         le_adapter_close(adapter);
         adapter = le_adapter_connect(socket_path, 250);
@@ -726,8 +727,10 @@ int main(void)
                               "{\"selected_deg\":90,\"locked\":true,"
                               "\"hold\":false,\"switches\":3,"
                               "\"held_switches\":0,"
-                              "\"power\":[1,1,1,1,1,1,1,1,1,1,1,1],"
-                              "\"floor\":[1,1,1,1,1,1,1,1,1,1,1,1]}",
+                              "\"power\":[4.8e+09,1e+09,1e+09,1e+09,1e+09,"
+                              "1e+09,1e+09,1e+09,1e+09,1e+09,1e+09,1e+09],"
+                              "\"floor\":[1e+07,1e+07,1e+07,1e+07,1e+07,1e+07,"
+                              "1e+07,1e+07,1e+07,1e+07,1e+07,1e+07]}",
                               response, sizeof(response)) == LE_ADAPTER_OK);
         le_adapter_close(adapter);
         adapter = le_adapter_connect(socket_path, 250);
@@ -739,6 +742,9 @@ int main(void)
         CHECK(strstr(response, "\"ring_follow\":true") != NULL);
         CHECK(strstr(response, "\"source\":\"per-microphone-aec\"") != NULL);
         CHECK(strstr(response, "\"selected_deg\":90") != NULL);
+        if (!strstr(response, "\"snr_db\":20.0"))
+            fprintf(stderr, "beams: %s\n", response);
+        CHECK(strstr(response, "\"snr_db\":20.0") != NULL);
         CHECK(strstr(response, "\"locked\":true") != NULL);
         adapter = le_adapter_connect(socket_path, 250);
         CHECK(adapter != NULL);
