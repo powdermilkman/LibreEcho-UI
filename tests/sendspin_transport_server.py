@@ -2,7 +2,8 @@
 """Sendspin server for the transport lane (tests/test_sendspin_transport_interop.py).
 
 Connects to one player, trusts it unpaired, offers play, pause, next and
-previous, and streams quiet audio. It acts on the controller commands the
+previous, and streams quiet audio. It also sends what is playing, as Music
+Assistant does: track metadata, a colour palette and an album cover. It acts on the controller commands the
 player sends, as Music Assistant does: pause stops the stream, play starts it
 again. Every command is printed as "event <name>" so the lane can check what
 the player asked for. Runs with the pinned aiosendspin until --seconds pass.
@@ -11,11 +12,15 @@ import argparse
 import asyncio
 import time
 
+from PIL import Image
+
 from aiosendspin.models.types import MediaCommand
 from aiosendspin.noise.keys import Identity
 from aiosendspin.noise.trust_store import InMemoryServerPairingStore
 from aiosendspin.server import ClientAddedEvent, SendspinServer
 from aiosendspin.server.audio import AudioFormat
+from aiosendspin.server.roles.color.state import Color
+from aiosendspin.server.roles.metadata.state import Metadata
 from aiosendspin.server.roles.controller.events import (
     ControllerNextEvent, ControllerPauseEvent, ControllerPlayEvent,
     ControllerPreviousEvent, ControllerStopEvent)
@@ -60,6 +65,11 @@ async def main():
     group.add_event_listener(on_group_event)
     group.group_role('controller').set_supported_commands(
         [MediaCommand.PLAY, MediaCommand.PAUSE, MediaCommand.NEXT, MediaCommand.PREVIOUS])
+    group.group_role('metadata').set_metadata(Metadata(
+        title='Wonderwall', artist='Oasis', album="(What's the Story) Morning Glory?",
+        track_progress=1000, track_duration=258000, playback_speed=1000))
+    group.group_role('color').set_color(Color(primary=(200, 40, 10), accent=(20, 90, 220)))
+    await group.group_role('artwork').set_album_artwork(Image.new('RGB', (640, 640), (200, 40, 10)))
     print('ready', flush=True)
     fmt = AudioFormat(sample_rate=RATE, bit_depth=16, channels=2)
     silence = bytes(CHUNK * 4)

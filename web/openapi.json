@@ -2719,7 +2719,7 @@
      "LED and buttons"
     ],
     "summary": "Read LED state",
-    "description": "Returns available LED state. On images without ledd, the 200 response contains data.available=false and data.unavailable=true. The data object also carries idle_mode and the sleep_light, output (effective_brightness/frame_load/max_load/limited/slew_limited) and music (active/grammar/mood/effect/session) objects, matching ledd status exactly. speech_reactive is the stored preference for the ring following the assistant's voice while a reply plays (default true) and speech_style its look: glow (default), bloom or drift. ring_aim (default true) leans the listening pulse and the speaking look towards the talker, from micd's beam direction. auto_brightness (default false) scales the whole ring with the room light from the light sensor; room_light reports the last lux reading (-1 off or none) and scale_percent, the share of the brightness drawn now.",
+    "description": "Returns available LED state. On images without ledd, the 200 response contains data.available=false and data.unavailable=true. The data object also carries idle_mode and the sleep_light, output (effective_brightness/frame_load/max_load/limited/slew_limited) and music (active/grammar/mood/effect/session) objects, matching ledd status exactly. speech_reactive is the stored preference for the ring following the assistant's voice while a reply plays (default true) and speech_style its look: glow (default), bloom or drift. music_style is the music visualizer's look: lively (default) or the calm, album-coloured tide, breathe or drift. ring_aim (default true) leans the listening pulse and the speaking look towards the talker, from micd's beam direction. auto_brightness (default false) scales the whole ring with the room light from the light sensor; room_light reports the last lux reading (-1 off or none) and scale_percent, the share of the brightness drawn now.",
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
@@ -2733,7 +2733,7 @@
     "tags": [
      "LED and buttons"
     ],
-    "summary": "Update LED colour, brightness, music visualizer, speech_reactive, speech_style (glow, bloom, drift), ring_aim or auto_brightness preference",
+    "summary": "Update LED colour, brightness, music visualizer, speech_reactive, speech_style (glow, bloom, drift), music_style (lively, tide, breathe, drift), ring_aim or auto_brightness preference",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -3236,7 +3236,7 @@
       "$ref": "#/components/responses/Error"
      }
     },
-    "description": "metadata.station is the station name when internet radio is playing: the name from the stored station list when the URL matches one, otherwise the stream's own icy-name. metadata.title for radio is the ICY StreamTitle the station interleaved into the stream, and is null when the station sends none -- no title is invented from the URL.\n\ntransport reports what this device can actually do to whatever is playing: {play, pause, stop, reason}. pause is always false. A live radio stream has no buffered position to resume from, so radiod can only stop and reconnect; AirPlay and Bluetooth playback is driven by the phone that started it (airplayd exposes status and an enable switch only, and the Bluetooth stack here is an AVRCP target, which answers transport commands and cannot send them). reason is the sentence to show beside a control that is disabled."
+    "description": "state is idle, playing, paused (Music Assistant only: its queue is stopped but still names a track, and play resumes it), system, announcing or alarm. source is radio, airplay2, bluetooth, sendspin (Music Assistant) or another integration when known.\n\nmetadata.station is the station name when internet radio is playing: the name from the stored station list when the URL matches one, otherwise the stream's own icy-name. metadata.title for radio is the ICY StreamTitle the station interleaved into the stream, and is null when the station sends none -- no title is invented from the URL.\n\nFor Music Assistant (source sendspin) title, artist and album come from the Sendspin metadata role. metadata.duration_ms and metadata.position_ms are the track length and position in milliseconds (both null when unknown, for a live stream, or for any other source). metadata.artwork_url is the current album cover, /api/v1/playback/artwork?v=N, where N changes with every new cover, or null when there is none.\n\ntransport reports what this device can actually do to whatever is playing: {play, pause, stop, next, previous, reason}. For Music Assistant play, pause, next and previous follow what the server says it offers (pause only while playing, play only while paused) and stop is false. For every other source pause, next and previous are false: a live radio stream has no buffered position to resume from, so radiod can only stop and reconnect; AirPlay and Bluetooth playback is driven by the phone that started it (airplayd exposes status and an enable switch only, and the Bluetooth stack here is an AVRCP target, which answers transport commands and cannot send them). reason is the sentence to show beside a control that is disabled."
    }
   },
   "/playback/transport": {
@@ -3244,8 +3244,8 @@
     "tags": [
      "Audio"
     ],
-    "summary": "Start or stop what is playing",
-    "description": "Body is {\"action\":\"play\"|\"pause\"|\"stop\"}. The successful response is the same document as GET /api/v1/playback, taken after the action.\n\n\"stop\" stops internet radio. \"play\" starts the last station started in this session again -- a fresh connection that rejoins the broadcast live, not a resume. That station is held in memory only and is forgotten on restart, so after a reboot there is nothing to start again.\n\n\"pause\" is accepted and answered 501 with the reason rather than rejected as an unknown action: no source on this device can be paused. Read the transport block from GET /api/v1/playback before offering a control, so a button that cannot work is disabled with its reason instead of failing when pressed.",
+    "summary": "Start, stop, pause or skip what is playing",
+    "description": "Body is {\"action\":\"play\"|\"pause\"|\"stop\"|\"next\"|\"previous\"}. The successful response is the same document as GET /api/v1/playback, taken after the action.\n\nWhile Music Assistant (source sendspin) is the source, play, pause, next and previous are sent to it through the Sendspin controller role, and only when the transport block offers them; anything else is 409. Music Assistant reports the change on its next update, so the state in the response may still be the old one.\n\nOtherwise \"stop\" stops internet radio. \"play\" starts the last station started in this session again -- a fresh connection that rejoins the broadcast live, not a resume. That station is held in memory only and is forgotten on restart, so after a reboot there is nothing to start again.\n\n\"pause\" is answered 501 with the reason for every source other than Music Assistant, and \"next\" and \"previous\" 409. Read the transport block from GET /api/v1/playback before offering a control, so a button that cannot work is disabled with its reason instead of failing when pressed.",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"
@@ -3266,7 +3266,9 @@
           "enum": [
            "play",
            "pause",
-           "stop"
+           "stop",
+           "next",
+           "previous"
           ]
          }
         }
@@ -3291,6 +3293,34 @@
       "$ref": "#/components/responses/Error"
      },
      "503": {
+      "$ref": "#/components/responses/Error"
+     }
+    }
+   }
+  },
+  "/playback/artwork": {
+   "get": {
+    "tags": [
+     "Audio"
+    ],
+    "summary": "Read the album cover of the Music Assistant track playing now",
+    "description": "The cover Music Assistant sent over the Sendspin artwork role, as a JPEG of at most 96 KiB (300x300). GET /api/v1/playback names it as metadata.artwork_url with a ?v= counter that changes with each cover, so a client fetches it once per cover. 404 when no cover is showing. The request needs the same authentication as any other API call, so a browser fetches it with its bearer token and shows it from a blob: URL.",
+    "responses": {
+     "200": {
+      "description": "The album cover",
+      "content": {
+       "image/jpeg": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     },
+     "404": {
+      "$ref": "#/components/responses/Error"
+     },
+     "405": {
       "$ref": "#/components/responses/Error"
      }
     }
@@ -4295,7 +4325,7 @@
      "System"
     ],
     "summary": "Set the timezone",
-    "description": "A POSIX TZ string such as CST6CDT,M3.2.0,M11.1.0; there is no zoneinfo database on the device, so IANA names are not accepted as timezone. name optionally records the IANA name for the picker. Angle-bracket names (<+04>-4) are stored as letters (LST-4). source home_assistant makes esphomed store the zone Home Assistant reports over ESPHome; timezone is optional then. Daemons that render or schedule by local time (including timerd, which reschedules pending alarms and reminders to the same local time) follow the change within seconds (applies: now); others at the next boot.",
+    "description": "A POSIX TZ string such as CST6CDT,M3.2.0,M11.1.0; there is no zoneinfo database on the device, so IANA names such as America/Chicago are rejected with 400 as timezone (libc would silently run on UTC). name optionally records the IANA name for the picker. Angle-bracket names (<+04>-4) are stored as letters (LST-4). source home_assistant makes esphomed store the zone Home Assistant reports over ESPHome; timezone is optional then. Daemons that render or schedule by local time (including timerd, which reschedules pending alarms and reminders to the same local time) follow the change within seconds (applies: now); others at the next boot.",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"

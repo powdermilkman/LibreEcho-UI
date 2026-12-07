@@ -103,6 +103,7 @@ class Adapter:
    if cmd=='set_reply_volume' and not self.fail:self.reply=req['args'].get('volume')
    data={'muted':self.muted,'volume':getattr(self,'volume',66),'output_available':True,**({'reply_volume':self.reply,'reply_volume_custom':True} if self.reply is not None else {})} if self.kind=='audio' else {'playing':False,'paused':False,'url':'','title':'','station':''}
    if cmd=='status' and getattr(self,'status',None) is not None:data=self.status
+   if cmd in getattr(self,'replies',{}):data=self.replies[cmd]
    # timerd's sunrise lead (household settings): tests set .sunrise.
    if cmd=='sunrise_get' and getattr(self,'sunrise',None) is not None:data=self.sunrise
    # micd beam snapshot (ring aimed at the talker): tests set .beams.
@@ -160,7 +161,7 @@ class Fixture(Daemon):
  def test_hello_auth_device_list_ping_disconnect(self):
   self.hello();self.s.sendall(frame(3)+frame(9));t,b=receive(self.s);self.assertEqual(t,10);self.assertIn(b'fixture-satellite',b);self.assertIn(num(17,61),b)
   self.assertNotIn(var((16<<3)|2),b,'no room configured: DeviceInfo has no suggested_area')
-  self.s.sendall(frame(11));listed=[receive(self.s) for _ in range(87)];self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,17,18,97,17,17,103,103,52,49,18,16,107,107,107,49,17,49,49,17,17,17,17,17,49,17,52,49,49,49,49,52,52,52,17,17,52,17,17,17,17,52,52,17,17,17,17,17,17,17,49,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,19])
+  self.s.sendall(frame(11));listed=[receive(self.s) for _ in range(91)];self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,17,18,97,17,17,103,103,52,49,18,16,107,107,107,49,17,49,49,17,17,17,17,17,49,17,52,49,49,49,49,52,52,52,17,17,52,17,17,17,17,52,52,17,17,17,17,17,17,17,49,17,52,49,52,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,19])
   button=listed[2][1];self.assertIn(b'\x15'+struct.pack('<I',404),button);self.assertIn(text(3,'Cancel request'),button)
   self.s.sendall(frame(7));self.assertEqual(receive(self.s),(8,b''));self.s.sendall(frame(5));self.assertEqual(receive(self.s),(6,b''))
  def test_oversize_malformed_and_client_limit(self):

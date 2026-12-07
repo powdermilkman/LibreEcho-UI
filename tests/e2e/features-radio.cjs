@@ -1,7 +1,7 @@
 'use strict';
 /*
  * Browser verification for the System > Features toggle, the feature-gated
- * Simulation nav entry, and the Integrations page's kept cards.
+ * Simulation nav entry, and the Home Assistant page's kept cards.
  *
  * The first pass refuses /system/features to check the graceful-degradation
  * path; the rest supplies responses with page.route().
@@ -38,8 +38,21 @@ async function flip(locator) {
   await locator.evaluate(el => el.closest('label').click());
 }
 
+/* The menu lists five sections; the other pages are tabs inside them. Open a
+   page the way a person does: its section in the menu, then its tab. */
+async function openPage(page, name) {
+  const section = await page.evaluate(n => pageSection(n), name);
+  const item = page.locator('#nav .nav-item').getByText(section, { exact: true });
+  await item.waitFor({ state: 'visible', timeout: 5000 });
+  await item.click();
+  /* A section reopens on its last tab, so pick the tab whenever there is one. */
+  const tab = page.locator('#page-tabs .tab').getByText(name, { exact: true });
+  if (section !== name) await tab.waitFor({ state: 'visible', timeout: 5000 });
+  if (await tab.count()) await tab.click();
+}
+
 async function navNames(page) {
-  return page.$$eval('#nav .nav-item', els => els.map(e => e.textContent.trim()));
+  return page.evaluate(() => navItems().map(([n]) => n));
 }
 
 const INTEGRATION_CARDS = ['Voice Assistants', 'Home Assistant', 'Local REST API',
@@ -68,7 +81,7 @@ async function main() {
     'Simulation must be hidden when the feature endpoint is unavailable');
   pass('endpoint unavailable: Simulation nav entry hidden, page still loads');
 
-  await page.locator('#nav').getByText('System', { exact: true }).click();
+  await openPage(page, 'System');
   await waitForPage(page, 'System');
   const featuresPanel = page.locator('.setting-panel', { has: page.getByRole('heading', { name: 'Features' }) });
   await featuresPanel.waitFor({ timeout: 5000 });
@@ -76,8 +89,8 @@ async function main() {
   assert.equal(await page.locator('#feature-simulation').count(), 0);
   pass('endpoint unavailable: Features panel explains rather than throwing');
 
-  await page.locator('#nav').getByText('Integrations', { exact: true }).click();
-  await waitForPage(page, 'Integrations');
+  await openPage(page, 'Home Assistant');
+  await waitForPage(page, 'Home Assistant');
   assert.equal(await page.locator('.radio-stations').count(), 0);
   pass('integrations: the internet radio station list is gone');
 
@@ -114,12 +127,12 @@ async function main() {
   pass('features: save enables when dirty');
 
   await page.locator('#save-features').click();
-  await page.waitForFunction(() => [...document.querySelectorAll('#nav .nav-item')].some(e => e.textContent.trim() === 'Simulation'), null, { timeout: 8000 });
+  await page.waitForFunction(() => navItems().some(([n]) => n === 'Simulation'), null, { timeout: 8000 });
   /* The panel saves every feature it shows, so HTTPS rides along unchanged. */
   assert.deepEqual(puts.features, [{ simulation: true, https: false }]);
   pass('features on: PUT sent, Simulation entry appears without a reload');
 
-  await page.locator('#nav').getByText('Simulation', { exact: true }).click();
+  await openPage(page, 'Simulation');
   await waitForPage(page, 'Simulation');
   pass('Simulation page reachable while the feature is on');
 
@@ -133,7 +146,7 @@ async function main() {
   assert.equal(await page.locator('#feature-simulation').isChecked(), true);
   await flip(page.locator('#feature-simulation'));
   await page.locator('#save-features').click();
-  await page.waitForFunction(() => ![...document.querySelectorAll('#nav .nav-item')].some(e => e.textContent.trim() === 'Simulation'), null, { timeout: 8000 });
+  await page.waitForFunction(() => !navItems().some(([n]) => n === 'Simulation'), null, { timeout: 8000 });
   assert.deepEqual(puts.features[1], { simulation: false, https: false });
   pass('features off again: Simulation entry disappears without a reload');
 
@@ -205,7 +218,8 @@ async function main() {
   const assistantRequests = [];
   page.on('request', request => { if (/\/api\/v1\/(assistant|live)(\/|$|\?)/.test(request.url())) assistantRequests.push(request.url()); });
   await page.goto('/integrations');
-  await waitForPage(page, 'Integrations');
+  await waitForPage(page, 'Home Assistant');
+  assert.equal(new URL(page.url()).pathname, '/home-assistant', 'the old Integrations address opens Home Assistant');
   await page.locator('.integration-grid').waitFor({ timeout: 5000 });
   for (const selector of ['.weather-provider', '.assistant-provider', '#assistant-auth-start',
     '#use-device-provider', '#use-live-provider', '#use-local-provider', '#wx-location'])

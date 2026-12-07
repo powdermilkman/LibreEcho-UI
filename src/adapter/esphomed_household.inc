@@ -1,4 +1,4 @@
-/* Household settings as Home Assistant entities (keys 200-237, and 140 for auto ring brightness).
+/* Household settings as Home Assistant entities (keys 200-241, and 140 for auto ring brightness).
  *
  * ha-libreecho keeps one household value per setting and pushes it to every
  * Echo that follows it (its Settings tab). These are the settings that only the
@@ -17,6 +17,11 @@
  * Assistant's own wake word select covers it), 235 and 236 (updates) are not
  * used. */
 #include "../owner_eq.h"
+#include "auto_restart.h"
+/* Restart for updates defaults (Austin, 2026-12-07): on, during Do not disturb, after 30 idle minutes. */
+#define AUTO_RESTART_DEFAULT_ON 1
+#define AUTO_RESTART_DEFAULT_WINDOW LE_AUTO_RESTART_DND
+#define AUTO_RESTART_DEFAULT_IDLE 30
 #define HS_JOB 30          /* a daemon write; target = index << 16 | value */
 #define HS_SUNRISE_JOB 31  /* timerd sunrise_get */
 enum {HS_SWITCH,HS_NUMBER,HS_SELECT};
@@ -25,10 +30,13 @@ struct hs_def {unsigned key;const char *id,*label,*icon;unsigned char type,src;c
 static const char *const hs_idle_opts[]={"off","indicator","always"},*const hs_idle_labels[]={"Off","Indicator","Always on"};
 static const char *const hs_off_opts[]={"0","5","10","30","60"},*const hs_off_labels[]={"Never","5 minutes","10 minutes","30 minutes","1 hour"};
 static const char *const hs_style_opts[]={"glow","bloom","drift"},*const hs_style_labels[]={"Glow","Bloom","Drift"};
+static const char *const hs_music_opts[]={"lively","tide","breathe","drift"},*const hs_music_labels[]={"Lively","Tide","Breathe","Drift"};
 static const char *const hs_action_opts[]={"sound","listen","playpause","next","previous","disabled","same"};
 static const char *const hs_action_labels[]={"Play a sound","Start listening","Play or pause","Next track","Previous track","Do nothing","Same as a press"};
 static const char *const hs_eq_opts[]={"flat","bass_boost","treble_boost","vocal","loudness","late_night","warm","custom"};
 static const char *const hs_eq_labels[]={"Flat","Bass boost","Treble boost","Vocal","Loudness","Late night","Warm","Custom"};
+/* Same order as enum le_auto_restart_window. */
+static const char *const hs_restart_opts[]={"idle","dnd"},*const hs_restart_labels[]={"When idle","During Do not disturb"};
 static const char *const hs_boost_opts[]={"0","3","6"},*const hs_boost_labels[]={"Off","+3 dB","+6 dB"};
 #define HS_OPTS(o,l) o,l,NELEM(o)
 static const struct hs_def hs_defs[]={
@@ -68,7 +76,12 @@ static const struct hs_def hs_defs[]={
  {232,"sound_activity_sensor","Sound activity sensor","mdi:bed-clock",HS_SWITCH,HS_CFG_BOOL,"esphome_sound_activity_sensor",0,1,0,1,"",NULL,NULL,0,1},
  {233,"speech_text_sensors","Speech text sensors","mdi:message-text-outline",HS_SWITCH,HS_CFG_BOOL,"esphome_speech_text_sensors",0,1,0,1,"",NULL,NULL,0,1},
  {234,"bluetooth_proxy","Bluetooth proxy","mdi:bluetooth",HS_SWITCH,HS_CFG_BOOL,"esphome_bluetooth_proxy",0,1,0,1,"",NULL,NULL,0,1},
- {237,"sunrise_alarm_lead","Sunrise alarm lead","mdi:weather-sunset-up",HS_NUMBER,HS_TIMER,"lead_minutes",0,30,0,1,"min",NULL,NULL,0,0}};
+ {237,"sunrise_alarm_lead","Sunrise alarm lead","mdi:weather-sunset-up",HS_NUMBER,HS_TIMER,"lead_minutes",0,30,0,1,"min",NULL,NULL,0,0},
+ /* Restart to finish an installed update (auto_restart.h, esphomed_auto_restart.inc). */
+ {238,"auto_restart_for_updates","Auto restart for updates","mdi:restart",HS_SWITCH,HS_CFG_BOOL,"auto_restart_updates",0,1,AUTO_RESTART_DEFAULT_ON,1,"",NULL,NULL,0,0},
+ {239,"auto_restart_when","Auto restart when","mdi:restart-alert",HS_SELECT,HS_CFG_STR,"auto_restart_window",0,0,AUTO_RESTART_DEFAULT_WINDOW,1,"",HS_OPTS(hs_restart_opts,hs_restart_labels),0},
+ {240,"auto_restart_idle_time","Auto restart idle time","mdi:timer-sand-complete",HS_NUMBER,HS_CFG_INT,"auto_restart_idle_minutes",LE_AUTO_RESTART_IDLE_MIN,LE_AUTO_RESTART_IDLE_MAX,AUTO_RESTART_DEFAULT_IDLE,1,"min",NULL,NULL,0,0},
+ {241,"music_style","Music style","mdi:music-circle-outline",HS_SELECT,HS_LED,"music_style",0,0,0,1,"",HS_OPTS(hs_music_opts,hs_music_labels),0}};
 #define HS_COUNT NELEM(hs_defs)
 static struct {int known[HS_COUNT],value[HS_COUNT],sent_known[HS_COUNT],sent_value[HS_COUNT],sent_any;} H;
 static void voice_sounds_poll(void);
@@ -114,7 +127,7 @@ static void hs_audio_status(const char *rx){int x;
   for(unsigned i=0;i<HS_COUNT;i++){const struct hs_def *d=&hs_defs[i];if(d->src==HS_EQ_PRESET){x=hs_option(i,canonical);hs_set(i,x<0?7:x);}
    else if(d->src==HS_EQ_BAND)for(int b=0;b<LE_EQ_BANDS;b++)if(!strcmp(d->field,le_eq_band_name(b)))hs_set(i,halves[b]);}}}
  hs_sync();}
-/* ledd status: visualizer_enabled, speech_reactive, speech_style, ring_aim, auto_brightness, idle_mode, idle_auto_off.minutes. */
+/* ledd status: visualizer_enabled, speech_reactive, speech_style, music_style, ring_aim, auto_brightness, idle_mode, idle_auto_off.minutes. */
 static void hs_led_status(const char *rx){int x;char s[16];
  for(unsigned i=0;i<HS_COUNT;i++){const struct hs_def *d=&hs_defs[i];if(d->src!=HS_LED)continue;
   if(d->type==HS_SWITCH)hs_set(i,json_get_bool(rx,d->field,&x)>0?!!x:d->def);
@@ -160,7 +173,7 @@ static int hs_apply(unsigned i,int v){const struct hs_def *d=&hs_defs[i];char ar
    int mode=!strcmp(d->field,"idle_mode")?v:(H.known[m]?H.value[m]:hs_defs[m].def),off=!strcmp(d->field,"idle_auto_off")?v:(H.known[o]?H.value[o]:-1);
    if(off>=0)snprintf(args,sizeof args,"{\"mode\":\"%s\",\"auto_off_minutes\":%s}",hs_idle_opts[mode],hs_off_opts[off]);else snprintf(args,sizeof args,"{\"mode\":\"%s\"}",hs_idle_opts[mode]);
    return hs_send(S.led_path,"set_idle_mode",args,i,v);}
-  if(!strcmp(d->field,"speech_style")){snprintf(args,sizeof args,"{\"style\":\"%s\"}",d->opts[v]);return hs_send(S.led_path,"set_speech_style",args,i,v);}
+  if(!strcmp(d->field,"speech_style")||!strcmp(d->field,"music_style")){snprintf(args,sizeof args,"{\"style\":\"%s\"}",d->opts[v]);return hs_send(S.led_path,d->field[0]=='m'?"set_music_style":"set_speech_style",args,i,v);}
   snprintf(args,sizeof args,"{\"enabled\":%s}",v?"true":"false");
   return hs_send(S.led_path,!strcmp(d->field,"visualizer_enabled")?"set_visualizer_enabled":!strcmp(d->field,"speech_reactive")?"set_speech_reactive":!strcmp(d->field,"auto_brightness")?"set_auto_brightness":"set_ring_aim",args,i,v);}
  return -1;}

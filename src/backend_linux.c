@@ -1675,6 +1675,11 @@ static int led(struct le_backend *b, struct le_led_state *o)
         snprintf(o->speech_style, sizeof(o->speech_style), "glow");
     if (json_get_bool(response, "ring_aim", &o->ring_aim) <= 0)
         o->ring_aim = 1;
+    if (json_get_string(response, "music_style", o->music_style,
+                        sizeof(o->music_style)) <= 0 ||
+        (strcmp(o->music_style, "tide") && strcmp(o->music_style, "breathe") &&
+         strcmp(o->music_style, "drift")))
+        snprintf(o->music_style, sizeof(o->music_style), "lively");
     /* Off by default: an ledd that omits it has none. */
     if (json_get_bool(response, "auto_brightness", &o->auto_brightness) <= 0)
         o->auto_brightness = 0;
@@ -2056,7 +2061,40 @@ static int wake_set(struct le_backend *b, const char *word)
  * plays it into the pipeline in place of the microphones without interrupting
  * the stream, so wake, STT and the assistant see it exactly as if it had been
  * spoken in the room.
+ *
+ * Only an image that ships the mux can do this: micd falls back to the plain
+ * codec capture when the mux is absent (init/libreecho-micd.init), and nothing
+ * would ever pick the phrase up (LibreEcho#411, UI#514).
  */
+#ifndef LE_MIC_INJECT_DIR
+#define LE_MIC_INJECT_DIR "/run/libreecho/mic-inject"
+#endif
+#ifndef LE_CAPTURE_MUX_PATH
+#define LE_CAPTURE_MUX_PATH "/usr/local/sbin/libreecho-capture-mux"
+#endif
+/* The mux takes a pending phrase between capture periods (tens of ms), so a
+ * pending.raw older than this was never going to be played. active.raw is
+ * removed when playback ends; one older than the longest phrase means the mux
+ * died mid-phrase. */
+#define LE_MIC_INJECT_PENDING_STALE_S 10
+#define LE_MIC_INJECT_ACTIVE_STALE_S 120
+
+/* 1 when path exists and is younger than max_age_s; a stale one is removed so
+ * it cannot block every later phrase. */
+static int mic_inject_busy(const char *path, time_t max_age_s)
+{
+    struct stat st;
+    time_t now = time(NULL);
+
+    if (lstat(path, &st) != 0)
+        return 0;
+    if (now >= st.st_mtime && now - st.st_mtime > max_age_s) {
+        (void)unlink(path);
+        return 0;
+    }
+    return 1;
+}
+
 static int simulate_audio(struct le_backend *b, const char *text)
 {
     char args[1024], escaped[768];
@@ -2066,8 +2104,10 @@ static int simulate_audio(struct le_backend *b, const char *text)
         return LE_INVALID;
     if (strlen(text) >= sizeof(escaped) / 2)
         return LE_INVALID;
+    if (access(LE_CAPTURE_MUX_PATH, X_OK) != 0)
+        return LE_NOT_SUPPORTED;
     json_escape(escaped, sizeof(escaped), text);
-    if (mkdir("/run/libreecho/mic-inject", 0755) < 0 && errno != EEXIST)
+    if (mkdir(LE_MIC_INJECT_DIR, 0755) < 0 && errno != EEXIST)
         return LE_IO;
     /*
      * One slot, so refuse rather than overwrite. pending.raw is audio the mux
@@ -2076,12 +2116,14 @@ static int simulate_audio(struct le_backend *b, const char *text)
      * caller -- watching for a wake that never comes for the phrase it
      * thinks it sent -- reads that as the phrase having failed.
      */
-    if (!access("/run/libreecho/mic-inject/pending.raw", F_OK) ||
-        !access("/run/libreecho/mic-inject/active.raw", F_OK))
+    if (mic_inject_busy(LE_MIC_INJECT_DIR "/pending.raw",
+                        LE_MIC_INJECT_PENDING_STALE_S) ||
+        mic_inject_busy(LE_MIC_INJECT_DIR "/active.raw",
+                        LE_MIC_INJECT_ACTIVE_STALE_S))
         return LE_BUSY;
     snprintf(args, sizeof(args),
              "{\"text\":\"%s\",\"path\":\"%s\"}",
-             escaped, "/run/libreecho/mic-inject/pending.raw");
+             escaped, LE_MIC_INJECT_DIR "/pending.raw");
     return adapter_json_command(LE_ADAPTER_TTS_SOCK, "render", args);
 }
 
@@ -2999,6 +3041,87 @@ static int sendspin_set_unpaired(struct le_backend *b, int enabled)
     return adapter_json_command(LE_ADAPTER_AIRPLAY_SOCK, "set_sendspin_unpaired", args);
 }
 
+/*
+ * Music Assistant reaches the engine through the Sendspin sink, not a media
+ * bus, so status.json never says it is playing; sendspind's own status does,
+ * with the track, the album cover counter and the controls the server offers.
+ * A connected server that has stopped but still names a track is "paused":
+ * Music Assistant keeps its queue position, and play resumes it. Only an idle
+ * engine or one already playing is attributed to Music Assistant, so an
+ * announcement or alarm keeps the card.
+ */
+static void playback_from_sendspin(struct le_playback_state *o, const char *status)
+{
+    char playback[16], title[LE_MEDIA_TEXT + 1], artist[LE_MEDIA_TEXT + 1],
+        album[LE_MEDIA_TEXT + 1];
+    const char *controls, *end, *now;
+    int connected = 0, number;
+    unsigned artwork = 0;
+
+    if (strcmp(o->state, "idle") && strcmp(o->state, "playing"))
+        return;
+    if (json_get_bool(status, "connected", &connected) < 1 || !connected)
+        return;
+    playback[0] = '\0';
+    (void)json_get_string(status, "playback", playback, sizeof(playback));
+    now = strstr(status, "\"now_playing\":");
+    if (now && !strncmp(now + 14, "null", 4))
+        now = NULL;
+    if (!strcmp(playback, "playing")) {
+        copy_string(o->state, sizeof(o->state), "playing");
+        o->media_active = 1;
+    } else if (now && !strcmp(o->state, "idle")) {
+        copy_string(o->state, sizeof(o->state), "paused");
+    } else {
+        return;
+    }
+    copy_string(o->source, sizeof(o->source), "sendspin");
+    o->title[0] = o->artist[0] = o->album[0] = '\0';
+    o->duration_ms = o->position_ms = 0;
+    o->artwork = 0;
+    if (now) {
+        title[0] = artist[0] = album[0] = '\0';
+        if (json_get_string(now, "title", title, sizeof(title)) > 0)
+            copy_string(o->title, sizeof(o->title), title);
+        if (json_get_string(now, "artist", artist, sizeof(artist)) > 0)
+            copy_string(o->artist, sizeof(o->artist), artist);
+        if (json_get_string(now, "album", album, sizeof(album)) > 0)
+            copy_string(o->album, sizeof(o->album), album);
+        if (json_get_int(now, "duration_ms", &number) > 0 && number > 0) {
+            o->duration_ms = number;
+            if (json_get_int(now, "progress_ms", &number) > 0 && number >= 0)
+                o->position_ms = number > o->duration_ms ? o->duration_ms : number;
+        }
+        if (json_get_uint(now, "artwork", &artwork) > 0)
+            o->artwork = artwork;
+    }
+    o->metadata_available = o->title[0] || o->artist[0] || o->album[0];
+    o->can_play = o->can_pause = o->can_next = o->can_previous = 0;
+    controls = strstr(status, "\"controls\":[");
+    end = controls ? strchr(controls, ']') : NULL;
+    if (end) {
+        const char *p;
+        for (p = controls; p && p < end; p = strchr(p + 1, '"')) {
+            if (!strncmp(p, "\"play\"", 6)) o->can_play = 1;
+            else if (!strncmp(p, "\"pause\"", 7)) o->can_pause = 1;
+            else if (!strncmp(p, "\"next\"", 6)) o->can_next = 1;
+            else if (!strncmp(p, "\"previous\"", 10)) o->can_previous = 1;
+        }
+    }
+}
+
+static int playback_transport(struct le_backend *b, const char *action)
+{
+    char args[48], response[LE_ADAPTER_MSG_MAX];
+    (void)b;
+    if (!action || (strcmp(action, "play") && strcmp(action, "pause") &&
+                    strcmp(action, "next") && strcmp(action, "previous")))
+        return LE_INVALID;
+    snprintf(args, sizeof(args), "{\"action\":\"%s\"}", action);
+    return adapter_command(LE_SENDSPIN_SOCK, "transport", args, response,
+                           sizeof(response));
+}
+
 static int playback(struct le_backend *b, struct le_playback_state *o)
 {
     struct le_airplay_state airplay_state;
@@ -3053,6 +3176,12 @@ static int playback(struct le_backend *b, struct le_playback_state *o)
         copy_string(o->artist, sizeof(o->artist), airplay_state.artist);
         copy_string(o->album, sizeof(o->album), airplay_state.album);
         o->metadata_available = o->title[0] || o->artist[0] || o->album[0];
+    }
+    if (strcmp(o->source, "airplay2") && strcmp(o->source, "bluetooth")) {
+        char response[LE_ADAPTER_MSG_MAX];
+        if (adapter_command(LE_SENDSPIN_SOCK, "status", NULL, response,
+                            sizeof(response)) == LE_OK)
+            playback_from_sendspin(o, response);
     }
     return LE_OK;
 }
@@ -3427,6 +3556,18 @@ static int led_speech_style(struct le_backend *b, const char *style)
     return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_speech_style", args);
 }
 
+static int led_music_style(struct le_backend *b, const char *style)
+{
+    char args[48];
+
+    (void)b;
+    if (!style || (strcmp(style, "lively") && strcmp(style, "tide") &&
+                   strcmp(style, "breathe") && strcmp(style, "drift")))
+        return LE_INVALID;
+    snprintf(args, sizeof(args), "{\"style\":\"%s\"}", style);
+    return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_music_style", args);
+}
+
 static int led_auto_brightness(struct le_backend *b, int enabled)
 {
     (void)b;
@@ -3648,6 +3789,8 @@ static const struct le_backend_ops ops = {
     room_eq, room_sweep, room_ident,
     dnd_get, dnd_put,
     microphone_null,
+    led_music_style,
+    playback_transport,
     led_auto_brightness
 };
 

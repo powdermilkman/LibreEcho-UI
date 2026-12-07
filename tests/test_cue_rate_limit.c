@@ -41,6 +41,8 @@
 
 static int fifo_fd = -1;
 static size_t bus_bytes;
+/* Largest |sample| drain_bus() has seen since the test last cleared it. */
+static int bus_peak;
 
 static long long test_millis(void)
 {
@@ -72,6 +74,16 @@ static size_t drain_bus(int quiet_ms)
             continue;
         count = read(fifo_fd, buffer, sizeof(buffer));
         if (count > 0) {
+            ssize_t k;
+
+            for (k = 0; k + 1 < count; k += 2) {
+                int v = (int16_t)(buffer[k] | (buffer[k + 1] << 8));
+
+                if (v < 0)
+                    v = -v;
+                if (v > bus_peak)
+                    bus_peak = v;
+            }
             got += (size_t)count;
             deadline = test_millis() + quiet_ms;
         } else if (count == 0) {
@@ -334,6 +346,36 @@ int main(void)
                        response, sizeof(response)) == 1);
     drain_bus(QUIET_MS);
     CHECK(bus_bytes - (size_t)before == CHIRP_BYTES(40));
+
+    /*
+     * 5. The alarm/timer ring has its own, louder level; button chirps and
+     *    plain cues keep the acknowledgement level.  The ring must be at
+     *    least 6 dB above the chirp and still clear of clipping.
+     */
+    {
+        int chirp_peak, ring_peak;
+
+        settle();
+        bus_peak = 0;
+        CHECK(send_request(&audio, "cue",
+                           "{\"first_hz\":880,\"second_hz\":1320,\"ms\":250}",
+                           response, sizeof(response)) == 1);
+        drain_bus(QUIET_MS);
+        chirp_peak = bus_peak;
+        settle();
+        bus_peak = 0;
+        CHECK(send_request(&audio, "cue",
+                           "{\"first_hz\":880,\"second_hz\":1320,\"ms\":250,"
+                           "\"priority\":true,\"ring\":true}",
+                           response, sizeof(response)) == 1);
+        drain_bus(QUIET_MS);
+        ring_peak = bus_peak;
+        fprintf(stderr, "cue rate limit: chirp peak %d, ring peak %d\n",
+                chirp_peak, ring_peak);
+        CHECK(chirp_peak > 3500 && chirp_peak <= 4200);
+        CHECK(ring_peak > chirp_peak * 2);
+        CHECK(ring_peak < 20000);
+    }
 
     puts("cue rate limit: burst coalescing, bounded writers, and "
          "interval recovery: ok");

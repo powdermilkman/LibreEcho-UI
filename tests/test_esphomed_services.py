@@ -20,7 +20,7 @@ def int_arg(value):return num(5,zigzag(value))
 class Services(Daemon):
  def subscribe(self):
   # As Home Assistant does: list entities (8 services before ListEntitiesDone), then subscribe.
-  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(87)];self.s.sendall(frame(20))
+  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(91)];self.s.sendall(frame(20))
  def calls(self,kind,cmd):return [r for r in self.adapters[kind].calls if r['cmd']==cmd]
  def ring_calls(self,name=None):
   # Overlay writes owned by the service (the startup stop is one of them).
@@ -44,7 +44,7 @@ class Services(Daemon):
 class ServiceList(Services):
  def test_services_are_listed_before_list_entities_done(self):
   self.subscribe()
-  self.assertEqual([t for t,_ in self.listed][-66:],[18,97,17,17,103,103,52,49,18,16,107,107,107,49,17,49,49,17,17,17,17,17,49,17,52,49,49,49,49,52,52,52,17,17,52,17,17,17,17,52,52,17,17,17,17,17,17,17,49,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,19])
+  self.assertEqual([t for t,_ in self.listed][-70:],[18,97,17,17,103,103,52,49,18,16,107,107,107,49,17,49,49,17,17,17,17,17,49,17,52,49,49,49,49,52,52,52,17,17,52,17,17,17,17,52,52,17,17,17,17,17,17,17,49,17,52,49,52,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,19])
   # Room EQ (#37) adds its own services between these; pick ours by name, in listing order.
   ours=(b'announce',b'play_sound',b'set_ring',b'set_ambient',b'clear_ambient')
   svc=[f for f in (all_fields(b) for t,b in self.listed if t==41) if dict(f)[1] in ours]
@@ -65,15 +65,21 @@ class Announce(Services):
  def test_announce_speaks_text_through_audiod(self):
   self.subscribe();self.s.sendall(call(ANNOUNCE,string_arg('Dinner is ready "now"')))
   self.assertEqual(self.wait_for(lambda:self.last_args('audio','speak')),{'text':'Dinner is ready "now"'})
+ def test_long_text_is_spoken_whole(self):
+  # #542: text over the old 200-byte cap was refused; a ~900 byte announcement, even all quotes, must reach audiod intact.
+  self.subscribe()
+  for text in ('Dinner is ready. '*52,'"'*900):
+   self.s.sendall(call(ANNOUNCE,string_arg(text)));self.assertEqual(self.wait_for(lambda:self.last_args('audio','speak') if (self.last_args('audio','speak') or {}).get('text')==text else None),{'text':text})
+   time.sleep(.2)
  def test_malformed_text_closes_client_without_speaking(self):
-  for bad in ('','a'*501,'hi\nthere'):
+  for bad in ('','a'*901,'hi\nthere'):
    self.fresh_client();self.s.sendall(call(ANNOUNCE,string_arg(bad)));self.assert_closed()
   time.sleep(.1);self.assertEqual(self.calls('audio','speak'),[])
   # A refused announcement is named in the daemon log (#542), once per refusal.
   os.set_blocking(self.proc.stderr.fileno(),False);log=self.proc.stderr.read() or b''
-  self.assertEqual(log.count(b'esphomed: announce refused: text must be 1 to 500 bytes'),3)
+  self.assertEqual(log.count(b'esphomed: announce refused: text must be 1 to 900 bytes'),3)
  def test_long_announcement_up_to_the_speak_limit_is_spoken(self):
-  # audiod speak holds 511 bytes of text; 500 is accepted whole, quotes and all (#542).
+  # 500 bytes, quotes and all, is accepted whole (#542).
   long='"'*250+'a'*250
   self.subscribe();self.s.sendall(call(ANNOUNCE,string_arg(long)))
   self.assertEqual(self.wait_for(lambda:self.last_args('audio','speak')),{'text':long})

@@ -209,8 +209,10 @@ class AdapterCmakeContractTests(unittest.TestCase):
         self.assertIn("SENDSPIN_ENABLE_OPUS       OFF", self.text)
         # The controller role carries the device's play/pause/skip requests.
         self.assertRegex(self.text, r"SENDSPIN_ENABLE_CONTROLLER\s+ON")
-        for role in ("METADATA", "COLOR", "ARTWORK", "VISUALIZER"):
-            self.assertRegex(self.text, rf"SENDSPIN_ENABLE_{role}\s+OFF")
+        # Metadata, artwork and colour feed the Now playing card and the ring.
+        for role in ("METADATA", "COLOR", "ARTWORK"):
+            self.assertRegex(self.text, rf"SENDSPIN_ENABLE_{role}\s+ON")
+        self.assertRegex(self.text, r"SENDSPIN_ENABLE_VISUALIZER\s+OFF")
         self.assertIn("BUILD_EXAMPLES             OFF", self.text)
         self.assertIn("SENDSPIN_BUILD_TESTS       OFF", self.text)
 

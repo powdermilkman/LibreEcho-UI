@@ -22,8 +22,24 @@ assert "t.stop?{action:'stop',label:'Stop'}:t.play?{action:'play',label:'Play'}:
 assert "${act?'':' disabled'}" in source
 assert "${act?'':`<small>${esc(reason)}</small>`}" in source
 assert "api('/playback/transport',{method:'POST',body:JSON.stringify({action})})" in source
-# No pause button is invented for a device that cannot pause anything.
+# No pause button is invented for a device that cannot pause anything: the
+# only Pause is Music Assistant's, and only when the device reports t.pause.
 assert "label:'Pause'" not in source
+assert "t.pause?transportButton('pause','Pause',true):transportButton('play','Play',t.play)" in source
+
+# Music Assistant (Sendspin): named, with its own skip controls, the track's
+# position, and the cover fetched with the session token (an <img src> cannot
+# send it), once per cover.
+assert "sendspin:'Music Assistant'" in source
+assert "if(p.source==='sendspin')" in source
+assert "transportButton('previous','Previous track',t.previous)" in source
+assert "transportButton('next','Next track',t.next)" in source
+assert "$$('#now-playing [data-transport]').forEach(" in source
+assert "if(p.state==='paused')" in source
+assert "<progress max=\"${m.duration_ms}\"" in source
+assert "fetch(url,{headers:state.token?{'Authorization':'Bearer '+state.token}:{}})" in source
+assert "URL.revokeObjectURL(previous.src)" in source
+assert ".now-playing-art{" in css
 
 # The light-ring toggle is the existing visualizer setting, reachable where the
 # music is. It reads the live value and writes the same endpoint the LED page

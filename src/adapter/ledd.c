@@ -152,6 +152,15 @@
 #define SPEECH_STYLE_BLOOM 1
 #define SPEECH_STYLE_DRIFT 2
 #define SPEECH_STYLE_COUNT 3
+/* Music style: lively is the grammar renderer; the rest are calm looks
+   (led_music_render.h) coloured by the album palette. */
+enum music_style {
+    MUSIC_STYLE_LIVELY = 0,
+    MUSIC_STYLE_TIDE,
+    MUSIC_STYLE_BREATHE,
+    MUSIC_STYLE_DRIFT,
+    MUSIC_STYLE_COUNT
+};
 #define SPEECH_DRIFT_TURN_S 5.0
 /*
  * Pointing at the talker.  The voice owner (esphomed) sends the direction
@@ -296,12 +305,17 @@ struct led_state {
     int speech_style;
     /* Point the voice ring at the talker; on by default. */
     int ring_aim;
+    int music_style;
     /* Scale the ring with the room light; off by default until tuned. */
     int auto_brightness;
 };
 
 static const char *const speech_style_names[SPEECH_STYLE_COUNT] = {
     "glow", "bloom", "drift"
+};
+
+static const char *const music_style_names[MUSIC_STYLE_COUNT] = {
+    "lively", "tide", "breathe", "drift"
 };
 
 
@@ -511,6 +525,11 @@ struct daemon_context {
     struct le_music_features music_features;
     struct le_music_director music_director;
     struct le_music_render_state music_render;
+    /* Calm music looks and the album palette.  The palette is not saved:
+       its sender (sendspind) repeats it on every track and reconnect. */
+    struct le_calm_state calm;
+    unsigned int music_palette_count;
+    struct led_rgb music_palette[LE_CALM_MAX_COLOURS];
     struct le_music_stream music_stream;
 };
 
@@ -2101,6 +2120,7 @@ static void default_state(struct led_state *state)
     state->speech_reactive = 1;
     state->speech_style = SPEECH_STYLE_GLOW;
     state->ring_aim = 1;
+    state->music_style = MUSIC_STYLE_LIVELY;
     state->auto_brightness = 0;
 }
 
@@ -2235,6 +2255,13 @@ static void load_state(struct led_state *state)
         if (get_arg_unsigned(&r, "aim", &v, 1) == 0)
             state->ring_aim = (int)v;
     }
+    if (json_object_find(root, "music", &object) == 1 &&
+        json_span_is_object(object)) {
+        struct request r = { .args = object, .have_args = 1 };
+        unsigned int v;
+        if (get_arg_unsigned(&r, "style", &v, MUSIC_STYLE_COUNT - 1U) == 0)
+            state->music_style = (int)v;
+    }
     if (json_object_find(root, "room_light", &object) == 1 &&
         json_span_is_object(object)) {
         struct request r = { .args = object, .have_args = 1 };
@@ -2324,6 +2351,7 @@ static int persist_state(const struct led_state *state)
         "\"sleep\":{\"mode\":%d,\"brightness\":%u,\"period_ms\":%u,"
         "\"timer_minutes\":%d,\"restore_on_boot\":%d},"
         "\"speech\":{\"reactive\":%d,\"style\":%d,\"aim\":%d},"
+        "\"music\":{\"style\":%d},"
         "\"room_light\":{\"auto\":%d},"
         "\"profiles\":{",
         state->current.r, state->current.g, state->current.b,
@@ -2335,7 +2363,7 @@ static int persist_state(const struct led_state *state)
         state->sleep_brightness, state->sleep_period_ms,
         state->sleep_timer_minutes, state->sleep_restore_on_boot,
         state->speech_reactive ? 1 : 0, state->speech_style,
-        state->ring_aim ? 1 : 0, state->auto_brightness ? 1 : 0);
+        state->ring_aim ? 1 : 0, state->music_style, state->auto_brightness ? 1 : 0);
     if (n < 0 || (size_t)n >= sizeof(text))
         return -1;
     for (i = 0; i < PROFILE_COUNT; i++) {
@@ -2646,6 +2674,44 @@ static void update_visualizer_mood(struct daemon_context *ctx,
     }
 }
 
+static int music_style_is_calm(const struct daemon_context *ctx)
+{
+    return ctx->state.music_style > MUSIC_STYLE_LIVELY &&
+           ctx->state.music_style < MUSIC_STYLE_COUNT;
+}
+
+/* Calm looks: album colours, brightness from loudness smoothed over
+   seconds.  v2 frames carry a loudness; a v1 spectrum uses its mean. */
+static void apply_music_calm(struct daemon_context *ctx, double now)
+{
+    struct led_rgb frame[RING_PIXELS];
+    double loudness, beat;
+
+    if (ctx->music_active) {
+        const struct le_music_features *f = &ctx->music_features;
+
+        loudness = f->loudness_fast / 255.0;
+        beat = f->onset_low / 255.0;
+        if ((f->events & LE_MUSIC_EVENT_KICK) &&
+            f->beat_strength / 255.0 > beat)
+            beat = f->beat_strength / 255.0;
+    } else {
+        unsigned int sum = 0;
+        size_t i;
+
+        visualizer_decay(ctx, now);
+        for (i = 0; i < RING_PIXELS; i++)
+            sum += ctx->visualizer_smoothed[i];
+        loudness = sum / (255.0 * RING_PIXELS);
+        beat = ctx->visualizer_beat / 120.0;
+    }
+    le_calm_render(&ctx->calm,
+                   (enum le_calm_look)(ctx->state.music_style - 1),
+                   loudness, beat, now, frame);
+    output_music_rgb(ctx, frame, ctx->music_active ? ctx->music_brightness
+                                                   : ctx->visualizer_brightness);
+}
+
 static void apply_visualizer(struct daemon_context *ctx, double now)
 {
     static const struct pixel palettes[VISUALIZER_MOOD_COUNT][RING_PIXELS + 1] = {
@@ -2690,6 +2756,10 @@ static void apply_visualizer(struct daemon_context *ctx, double now)
     unsigned int pulse;
     size_t i;
 
+    if (music_style_is_calm(ctx)) {
+        apply_music_calm(ctx, now);
+        return;
+    }
     visualizer_decay(ctx, now);
     pulse = ctx->visualizer_rhythm_pulse;
     for (i = 0; i < RING_PIXELS; i++)
@@ -3977,6 +4047,8 @@ static void start_visualizer(struct daemon_context *ctx,
     }
 
     if (first_frame) {
+        if (!ctx->visualizer_active)
+            le_calm_reset_level(&ctx->calm);
         ctx->visualizer_started = now;
         ctx->visualizer_bass_floor =
             (levels[0] + levels[1] + levels[2]) / 3U;
@@ -4099,6 +4171,10 @@ static void apply_music_v2(struct daemon_context *ctx, double now)
         since = 0.0;
     if (since > VISUALIZER_TIMEOUT_SECONDS)
         since = VISUALIZER_TIMEOUT_SECONDS;
+    if (music_style_is_calm(ctx)) {
+        apply_music_calm(ctx, now);
+        return;
+    }
     clock_ms = ctx->music_features.timestamp_ms + (unsigned int)(since * 1000.0);
     le_music_director_scene(&ctx->music_director, now, &scene);
     le_music_render_at(&scene, &ctx->music_features, &ctx->music_render,
@@ -4116,6 +4192,8 @@ static void start_music_v2(struct daemon_context *ctx,
     if (!ctx->music_active || features->session != ctx->music_session) {
         le_music_director_reset(&ctx->music_director, features->session, NULL);
         le_music_render_state_reset(&ctx->music_render, features->session);
+        if (!ctx->visualizer_active)
+            le_calm_reset_level(&ctx->calm);
         ctx->music_session = features->session;
     }
     ctx->music_features = *features;
@@ -4311,6 +4389,7 @@ static int status_json(const struct daemon_context *ctx, char *out,
         "\"visualizer_owner\":\"%s\","
         "\"visualizer_mood\":\"%s\","
         "\"speech_reactive\":%s,\"speech_style\":\"%s\","
+        "\"music_style\":\"%s\",\"music_palette_colours\":%u,"
         "\"ring_aim\":%s,\"aim_deg\":%d,"
         "\"auto_brightness\":%s,\"room_light\":{\"lux\":%d,\"scale_percent\":%d},"
         "\"meter_active\":%s,\"meter_value\":%u,\"meter_owner\":\"%s\","
@@ -4349,6 +4428,10 @@ static int status_json(const struct daemon_context *ctx, char *out,
         speech_style_names[ctx->state.speech_style >= 0 &&
                            ctx->state.speech_style < SPEECH_STYLE_COUNT
                                ? ctx->state.speech_style : SPEECH_STYLE_GLOW],
+        music_style_names[ctx->state.music_style >= 0 &&
+                          ctx->state.music_style < MUSIC_STYLE_COUNT
+                              ? ctx->state.music_style : MUSIC_STYLE_LIVELY],
+        ctx->music_palette_count,
         ctx->state.ring_aim ? "true" : "false",
         ctx->aim_active ? (int)ctx->aim_deg : -1,
         ctx->state.auto_brightness ? "true" : "false",
@@ -4652,6 +4735,71 @@ static int handle_request(struct daemon_context *ctx, int fd,
                                  "speech setting could not be saved");
         }
         return send_response(fd, request.id, 1, "{\"speech_style\":true}", NULL);
+    }
+
+    if (strcmp(request.command, "set_music_style") == 0) {
+        char style[16];
+        int previous = ctx->state.music_style, chosen = -1;
+        size_t k;
+
+        if (!request.have_args ||
+            json_get_string(request.args, "style", style, sizeof(style)) != 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "set_music_style requires a style");
+        for (k = 0; k < MUSIC_STYLE_COUNT; k++)
+            if (!strcmp(style, music_style_names[k]))
+                chosen = (int)k;
+        if (chosen < 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "music style must be lively, tide, breathe "
+                                 "or drift");
+        ctx->state.music_style = chosen;
+        if (chosen != previous && persist_state(&ctx->state) != 0) {
+            ctx->state.music_style = previous;
+            return send_response(fd, request.id, 0, NULL,
+                                 "music setting could not be saved");
+        }
+        return send_response(fd, request.id, 1, "{\"music_style\":true}", NULL);
+    }
+
+    /* Album colours for the calm looks: "colours" is up to eight "rrggbb"
+       hex values separated by commas (Music Assistant sends a primary and
+       an accent); an empty string goes back to the default warm palette. */
+    if (strcmp(request.command, "set_music_palette") == 0) {
+        char text[96];
+        struct led_rgb raw[8];
+        unsigned int count = 0;
+        const char *p = text;
+
+        if (!request.have_args ||
+            json_get_string(request.args, "colours", text, sizeof(text)) != 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "set_music_palette requires colours");
+        while (*p) {
+            unsigned int rgb = 0;
+            int digits = 0;
+
+            while (*p == ',' || *p == ' ' || *p == '#')
+                p++;
+            if (!*p)
+                break;
+            while (digits < 6 && isxdigit((unsigned char)*p)) {
+                int c = tolower((unsigned char)*p++);
+                rgb = rgb * 16U + (unsigned int)(c <= '9' ? c - '0' : c - 'a' + 10);
+                digits++;
+            }
+            if (digits != 6 || (*p && *p != ',' && *p != ' ') || count >= 8)
+                return send_response(fd, request.id, 0, NULL,
+                                     "colours must be rrggbb values");
+            raw[count++] = (struct led_rgb){rgb >> 16, (rgb >> 8) & 0xffU,
+                                            rgb & 0xffU};
+        }
+        ctx->music_palette_count =
+            le_calm_prepare_palette(raw, count, ctx->music_palette);
+        le_calm_set_palette(&ctx->calm, ctx->music_palette,
+                            ctx->music_palette_count, now);
+        return send_response(fd, request.id, 1, "{\"music_palette\":true}",
+                             NULL);
     }
 
     /* One loudness sample for a running speech pattern.  Anything else on
@@ -5516,6 +5664,7 @@ int main(int argc, char **argv)
 
     memset(&ctx, 0, sizeof(ctx));
     ctx.visualizer_enabled = 1;
+    le_calm_init(&ctx.calm);
     ctx.listen_fd = -1;
     strncpy(ctx.socket_path, LE_ADAPTER_LED_SOCK,
             sizeof(ctx.socket_path) - 1);

@@ -33,10 +33,21 @@ async function waitForPage(page, title) {
   }, title, { timeout: 7000 });
 }
 
-async function selectPage(page, name) {
-  const item = page.locator('#nav').getByText(name, { exact: true });
+/* The menu lists five sections; the other pages are tabs inside them. Open a
+   page the way a person does: its section in the menu, then its tab. */
+async function openPage(page, name) {
+  const section = await page.evaluate(n => pageSection(n), name);
+  const item = page.locator('#nav .nav-item').getByText(section, { exact: true });
   await item.waitFor({ state: 'visible', timeout: 5000 });
   await item.click();
+  /* A section reopens on its last tab, so pick the tab whenever there is one. */
+  const tab = page.locator('#page-tabs .tab').getByText(name, { exact: true });
+  if (section !== name) await tab.waitFor({ state: 'visible', timeout: 5000 });
+  if (await tab.count()) await tab.click();
+}
+
+async function selectPage(page, name) {
+  await openPage(page, name);
   await waitForPage(page, name);
   assert.equal(
     await page.locator('#content').getByText('Unable to load this section', { exact: false }).count(),
@@ -249,7 +260,7 @@ async function desktopSuite(browser) {
 
   const destinations = [
     'Device', 'Users', 'Audio', 'Wake Word', 'LED & Buttons',
-    'Network', 'Bluetooth', 'Privacy', 'Integrations', 'System', 'Logs', 'About'
+    'Network', 'Bluetooth', 'Privacy', 'Home Assistant', 'System', 'Logs', 'About', 'Timers'
   ];
   for (const destination of destinations) await selectPage(page, destination);
 

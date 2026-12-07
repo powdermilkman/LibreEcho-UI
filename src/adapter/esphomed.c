@@ -800,8 +800,7 @@ static void device_info(struct client *c){unsigned char b[512];struct ep_writer 
 #define AMBIENT_MAX_MINUTES 1440
 #define LIST_SERVICES_TYPE 41U
 #define EXECUTE_SERVICE_TYPE 42U
-/* audiod speak takes at most 511 bytes of text (#542). */
-#define SERVICE_TEXT_MAX 500U
+#define SERVICE_TEXT_MAX 900U /* audiod speak takes up to 1023 bytes; 900 quote-heavy bytes still fit the 2 KiB job line */
 #define SERVICE_NAME_MAX 48U
 #define SERVICE_RING_MAX_SECONDS 300U
 #define SERVICE_RING_OWNER "esphome-action"
@@ -1441,7 +1440,9 @@ static void ble_state_flush(void){unsigned char out[16];size_t m;if(B.owner<0)re
 static void ble_job_done(struct io *j,int rc){int ok=0;if(j->kind==LE_BLE_JOB_LEASE&&j->target){char mode[16]="";if(rc>0){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);if(json_get_string(j->rx,"mode",mode,sizeof mode)<=0)mode[0]=0;}le_ble_proxy_lease_result(&B,ok,!strcmp(mode,"active"));ble_state_flush();ok=0;}if(rc>0&&j->kind==LE_BLE_JOB_POLL){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);if(ok){unsigned char out[2048];size_t m=le_ble_proxy_poll_result(&B,j->rx,j->rx_n,out,sizeof out);if(m&&B.owner>=0)(void)send_msg(&S.clients[B.owner],LE_BLE_PROXY_MSG_RAW_ADVS,out,m);}}io_close(j);}
 static void ble_tick(void){char args[160];for(unsigned n=0;n<3;n++){int k=le_ble_proxy_due(&B,S.now,args,sizeof args);if(!k)break;int start=k==LE_BLE_JOB_LEASE&&!strncmp(args,"{\"enabled\":true",15);if(job(LE_ADAPTER_BLUETOOTH_SOCK,k==LE_BLE_JOB_LEASE?"proxy_scan":"adverts",args,k,start)<0&&start){le_ble_proxy_lease_result(&B,0,0);ble_state_flush();}}}
 #include "esphomed_household.inc"
+#include "esphomed_auto_restart.inc"
 static void jobs_tick(void){for(unsigned i=0;i<JOBS;i++){struct io *j=&S.jobs[i];if(j->stage==3&&j->kind==JOB_TIMER){if(S.timer_pending)continue;if(io_connect(j,S.timer_path)<0){io_close(j);continue;}j->stage=1;j->deadline=S.now+500;}if(j->fd<0)continue;int rc=io_tick(j);if(!rc)continue;if(j->kind==LE_BLE_JOB_POLL||j->kind==LE_BLE_JOB_LEASE){ble_job_done(j,rc);continue;}int ok=0;if(rc>0){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);}
+ if(j->kind==AR_TIMER_JOB){ar_timer_done(j,ok);io_close(j);continue;}
  if(j->kind==HS_JOB||j->kind==HS_SUNRISE_JOB){if(j->kind==HS_JOB)hs_job_done(j,ok);else if(ok)hs_timer_status(j->rx);io_close(j);continue;}if(ok){
  if(j->kind==1){room_eq_status(j->rx);hs_audio_status(j->rx);}if(j->kind==1){int muted,volume;if(json_get_bool(j->rx,"muted",&muted)>0&&json_get_int(j->rx,"volume",&volume)>0&&volume>=0&&volume<=100){S.muted=muted;S.volume=volume;S.last_audio_status=S.now;
   /* Output mute is volume 0 here. Once something else (buttons, the web UI, Music Assistant) raises the volume, the speaker is no longer muted. The grace covers a status reply that was already in flight when the mute landed. */
@@ -1642,7 +1643,7 @@ voice_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake
  if(S.followup_deadline&&S.now>S.followup_deadline&&(S.turn==1||S.turn==2)){fprintf(stderr,"esphomed: follow-up heard no speech\n");cancel_turn("no_reply");}
  /* next_url is set only while a preannounce plays: the announcement follows whether the chime finished or failed. */
  if(S.playing){int rc=esp_playback_tick(&S.playback,S.now);if(rc){playback_stopped();if(S.next_url[0]){char next[1024];snprintf(next,sizeof next,"%s",S.next_url);S.next_url[0]=0;if(playback_start(next)<0)turn_clear("playback_error",1);}else if(rc<0)turn_clear("playback_error",1);else completed();}}
- speech_tick();aim_tick();
+ speech_tick();aim_tick();auto_restart_tick();
  /* Thinking: the reply is coming, so power the speaker output up now (about
   * 1.2 s) behind STT and the LLM instead of after the reply's first byte.
   * A turn that started while music played keeps the system bus fed for its

@@ -72,7 +72,7 @@ endif
 ESPHOMED_SOURCES = src/adapter/esphomed.c src/adapter/intercom.c src/adapter/esphome_proto.c src/adapter/esphome_ble_proxy.c \
 	src/adapter/esphome_frame.c src/adapter/esphome_noise.c src/adapter/esphome_playback.c \
 	src/adapter/radio_resample.c src/adapter/mdns_client.c src/adapter/mdns_lease.c \
-	src/adapter/voice_ns.c src/adapter/voice_whisper.c src/adapter/sound_activity.c src/adapter/sleep_timer.c src/config_store.c src/json.c src/wake_model.c src/wake_model_store.c src/wake_model_fetch.c src/service_env.c
+	src/adapter/voice_ns.c src/adapter/voice_whisper.c src/adapter/sound_activity.c src/adapter/sleep_timer.c src/adapter/auto_restart.c src/config_store.c src/json.c src/wake_model.c src/wake_model_store.c src/wake_model_fetch.c src/service_env.c
 ESPHOMED_TEST_TLS_PREFIX ?= $(ESPHOMED_TLS_PREFIX)
 ESPHOMED_CRYPTO_PYTHON ?= python3
 ESPHOMED_AIO_PYTHON ?= python3
@@ -176,6 +176,7 @@ test-mdns:
 	$(CC) -std=c99 -Wall -Wextra -Werror -Isrc/adapter tests/test_mdns_lease.c src/adapter/mdns_lease.c -o $(BUILD)/test-mdns-lease
 	./$(BUILD)/test-mdns-lease
 	python3 tests/test_mdns_supervisor.py
+	python3 tests/test_mdns_hostname.py
 	python3 tests/test_mdns_client.py
 	python3 tests/test_mdns_wyoming.py
 	python3 tests/test_mdns_esphome.py
@@ -290,6 +291,8 @@ test-sendspin-sink:
 	$(BUILD)/test-sendspin-lead-policy
 	$(CROSS_COMPILE)$(CXX) $(SENDPIN_CXXFLAGS) -Isrc/adapter/sendspin tests/test_sendspin_transport.cpp $(SENDPIN_LDLIBS) -o $(BUILD)/test-sendspin-transport
 	$(BUILD)/test-sendspin-transport
+	$(CROSS_COMPILE)$(CXX) $(SENDPIN_CXXFLAGS) -Isrc/adapter/sendspin tests/test_sendspin_now_playing.cpp $(BUILD)/sendspin-control_server.o $(BUILD)/sendspin-adapter_server.o $(BUILD)/sendspin-adapter_client.o $(BUILD)/sendspin-log.o $(SENDPIN_LDLIBS) -o $(BUILD)/test-sendspin-now-playing
+	$(BUILD)/test-sendspin-now-playing
 	$(BUILD)/test-sendspin-late-credit
 	$(BUILD)/test-sendspin-sink
 	$(BUILD)/test-sendspin-lifecycle
@@ -586,6 +589,18 @@ $(BUILD)/test-timer-persistence: tests/test_timer_persistence.c \
 		src/adapter/adapter_server.c src/json.c src/log.c -o $@
 
 $(BUILD)/test-backend-linux-timers: tests/test_backend_linux_timers.c \
+	src/json.c src/log.c src/service_env.c
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) \
+		$(WARN) -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
+		-Isrc -Isrc/adapter $^ -o $@
+
+$(BUILD)/test-backend-linux-simulate: tests/test_backend_linux_simulate.c \
+	src/json.c src/log.c src/service_env.c
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) \
+		$(WARN) -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
+		-Isrc -Isrc/adapter $^ -o $@
+
+$(BUILD)/test-backend-linux-playback: tests/test_backend_linux_playback.c \
 	src/json.c src/log.c src/service_env.c
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) \
 		$(WARN) -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -1023,6 +1038,9 @@ $(BUILD)/test-timezone: tests/test_timezone.c src/timezone.h
 		-Wpedantic -Werror -Isrc tests/test_timezone.c -o $@
 
 
+$(BUILD)/test-auto-restart: tests/test_auto_restart.c src/adapter/auto_restart.c src/adapter/auto_restart.h src/json.c
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/auto_restart.c src/json.c -o $@
+
 $(BUILD)/test-sleep-timer: tests/test_sleep_timer.c src/adapter/sleep_timer.c src/adapter/sleep_timer.h
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/sleep_timer.c -o $@
 
@@ -1161,7 +1179,7 @@ $(BUILD)/waked.mww.arm.o: src/adapter/adapter.h \
 	src/adapter/wake_led.h \
 	src/adapter/wake_worker.h src/json.h
 $(BUILD)/wake_arbiter.mww.arm.o: src/adapter/wake_arbiter.h src/peer_auth.h
-$(BUILD)/voice_aec.mww.arm.o: src/adapter/voice_aec.h
+$(BUILD)/voice_aec.mww.arm.o: src/adapter/voice_aec.h src/adapter/voice_aec3.h
 $(BUILD)/voice_aec_guard.mww.arm.o: src/adapter/voice_aec_guard.h \
 	src/adapter/voice_aec.h src/adapter/voice_reference.h
 $(BUILD)/knock_detector.mww.arm.o: src/adapter/knock_detector.h
@@ -1172,13 +1190,56 @@ $(BUILD)/wake_worker.mww.arm.o: src/adapter/wake_worker.h \
 	src/adapter/wake_engine.h src/adapter/tuner_trace.h
 $(BUILD)/tuner_trace.mww.arm.o: src/adapter/tuner_trace.h
 
+# WebRTC AEC3 for the device daemon (optional).  The build passes
+# ARM_WEBRTC_APM_CFLAGS / ARM_WEBRTC_APM_LIBS, normally from
+# `pkg-config --static webrtc-audio-processing-1` against a static ARM
+# prefix; left empty, waked has the Speex canceller only.
+ARM_WEBRTC_APM_CFLAGS ?=
+ARM_WEBRTC_APM_LIBS ?=
+ifneq ($(strip $(ARM_WEBRTC_APM_LIBS)),)
+MWW_AEC3_DEFINE = -DLE_VOICE_AEC3
+MWW_AEC3_OBJECTS = $(BUILD)/voice_aec3.mww.arm.o
+endif
+
+$(BUILD)/voice_aec3.mww.arm.o: src/adapter/voice_aec3.cc src/adapter/voice_aec3.h
+	@mkdir -p $(BUILD)
+	$(CROSS_COMPILE)g++ -std=c++17 -O2 -march=armv7-a \
+		-mfpu=neon-vfpv4 -mfloat-abi=hard -ffunction-sections \
+		-fdata-sections -Wall -Isrc/adapter $(ARM_WEBRTC_APM_CFLAGS) \
+		-c $< -o $@
+
+# Host check of the AEC3 wrapper and the engine switch (needs
+# webrtc-audio-processing-1 headers and libraries, e.g. Debian trixie's
+# libwebrtc-audio-processing-dev):
+#   make build/test-voice-aec3 SPEEX_PREFIX=... \
+#     WEBRTC_APM_CFLAGS="$$(pkg-config --cflags webrtc-audio-processing-1)" \
+#     WEBRTC_APM_LIBS="$$(pkg-config --libs webrtc-audio-processing-1)"
+WEBRTC_APM_CFLAGS ?=
+WEBRTC_APM_LIBS ?=
+$(BUILD)/test-voice-aec3: tests/test_voice_aec_post.c src/adapter/voice_aec.c \
+		src/adapter/voice_aec.h src/adapter/voice_aec3.cc src/adapter/voice_aec3.h
+	@mkdir -p $(BUILD)
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
+		-Wpedantic -Werror -DLE_VOICE_AEC3 -DLE_TEST_AEC3 -Isrc \
+		-Isrc/adapter -I$(SPEEX_PREFIX)/include \
+		-c tests/test_voice_aec_post.c -o $(BUILD)/test-voice-aec3-main.o
+	$(CC) -D_POSIX_C_SOURCE=200809L -std=c99 -O2 -Wall -Wextra \
+		-Wpedantic -Werror -DLE_VOICE_AEC3 -Isrc -Isrc/adapter \
+		-I$(SPEEX_PREFIX)/include \
+		-c src/adapter/voice_aec.c -o $(BUILD)/test-voice-aec3-aec.o
+	$(CXX) -std=c++17 -O2 -Wall -Isrc/adapter $(WEBRTC_APM_CFLAGS) \
+		-c src/adapter/voice_aec3.cc -o $(BUILD)/test-voice-aec3-wrap.o
+	$(CXX) $(BUILD)/test-voice-aec3-main.o $(BUILD)/test-voice-aec3-aec.o \
+		$(BUILD)/test-voice-aec3-wrap.o $(SPEEX_PREFIX)/lib/libspeexdsp.a \
+		$(WEBRTC_APM_LIBS) -lm -o $@
+
 # The microWakeWord daemon compiles the shared sources with
 # LE_WAKE_ENGINE_MWW, which is what makes waked.c select the microWakeWord
 # engine and its status banner.
 $(BUILD)/%.mww.arm.o: src/adapter/%.c
 	@mkdir -p $(BUILD)
 	$(CROSS_COMPILE)$(CC) -D_POSIX_C_SOURCE=200809L \
-		-DLE_WAKE_ENGINE_MWW \
+		-DLE_WAKE_ENGINE_MWW $(MWW_AEC3_DEFINE) \
 		-std=c99 -O3 -march=armv7-a \
 		-mfpu=neon-vfpv4 -mfloat-abi=hard -ffunction-sections \
 		-fdata-sections -Wall -Wextra -Wpedantic -Werror \
@@ -1240,10 +1301,11 @@ WAKE_DAEMON_MWW_ARM_OBJECTS = $(BUILD)/waked.mww.arm.o \
 	$(BUILD)/wake_model.mww.arm.o \
 	$(BUILD)/wake_engine_mww.arm.o
 
-$(BUILD)/libreecho-waked-mww-arm32: $(WAKE_DAEMON_MWW_ARM_OBJECTS)
+$(BUILD)/libreecho-waked-mww-arm32: $(WAKE_DAEMON_MWW_ARM_OBJECTS) $(MWW_AEC3_OBJECTS)
 	$(CROSS_COMPILE)g++ -march=armv7-a -mfpu=neon-vfpv4 \
 		-mfloat-abi=hard -static -static-libstdc++ -static-libgcc \
 		-Wl,--gc-sections -o $@ $^ \
+		$(ARM_WEBRTC_APM_LIBS) \
 		$(ARM_SPEEX_PREFIX)/lib/libspeexdsp.a \
 		-Wl,--start-group $(WAKE_TFLM_LIB) $(WAKE_TFLM_FRONTEND_LIB) \
 		-Wl,--end-group -lpthread -ldl -lm
@@ -1349,7 +1411,7 @@ clean:
 		$(BUILD)/test-networkd-health $(BUILD)/test-networkd-ap-scan \
 		$(BUILD)/test-backend-linux-wifi-emission \
 		$(BUILD)/test_network_recovery $(BUILD)/test-networkd-recovery \
-		$(BUILD)/test-backend-linux-timers $(BUILD)/test-factory-reset \
+		$(BUILD)/test-backend-linux-timers $(BUILD)/test-backend-linux-simulate $(BUILD)/test-backend-linux-playback $(BUILD)/test-factory-reset \
 		$(BUILD)/test-update-identity \
 		$(BUILD)/test-thermal-zone-selection \
 		$(BUILD)/test-light-sensor \
@@ -1357,7 +1419,7 @@ clean:
 		$(BUILD)/test-radiod-mp3-frames \
 		$(BUILD)/test-http-worker-registry $(BUILD)/test-http-client-state \
 		$(BUILD)/test-wake-decode \
-		$(BUILD)/test-wake-led $(BUILD)/test-knock-detector $(BUILD)/test-sound-activity $(BUILD)/test-sleep-timer $(BUILD)/test-smoke-alarm-detector $(BUILD)/test-timezone \
+		$(BUILD)/test-wake-led $(BUILD)/test-knock-detector $(BUILD)/test-sound-activity $(BUILD)/test-sleep-timer $(BUILD)/test-auto-restart $(BUILD)/test-smoke-alarm-detector $(BUILD)/test-timezone \
 		$(BUILD)/test-voice-stream \
 		$(BUILD)/test-esphome-radio-controls \
 		$(BUILD)/test-esphome-remote-timer \

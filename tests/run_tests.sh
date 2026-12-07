@@ -120,6 +120,13 @@ make build/test-bt-adv-proxy
 ./build/test-bt-adv-proxy
 make build/test-esphome-ble-proxy
 ./build/test-esphome-ble-proxy
+cc -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror \
+    -Isrc -Isrc/adapter tests/test_bluetooth_discoverable_order.c \
+    src/adapter/bt_mgmt_events.c src/adapter/bt_pairing_events.c \
+    src/adapter/bt_adv_proxy.c \
+    src/adapter/adapter_client.c src/adapter/adapter_server.c src/log.c \
+    -o build/test-bluetooth-discoverable-order
+./build/test-bluetooth-discoverable-order
 make build/test-sdp-wire-format
 ./build/test-sdp-wire-format
 make build/test-avdtp-wire-format
@@ -202,6 +209,8 @@ make build/test-sound-activity
 ./build/test-sound-activity
 make build/test-sleep-timer
 ./build/test-sleep-timer
+make build/test-auto-restart
+./build/test-auto-restart
 make build/test-knock-detector
 ./build/test-knock-detector
 make build/test-smoke-alarm-detector
@@ -428,6 +437,10 @@ make build/test-timer-json
 ./build/test-timer-json
 make build/test-backend-linux-timers
 ./build/test-backend-linux-timers
+make build/test-backend-linux-simulate
+./build/test-backend-linux-simulate
+make build/test-backend-linux-playback
+./build/test-backend-linux-playback
 make build/test-backend-mock-timers
 ./build/test-backend-mock-timers
 make build/test-timer-persistence build/libreecho-audiod build/libreecho-timerd
@@ -442,6 +455,10 @@ export LIBREECHO_VOICE_CLIP_DIR
 # The mock plays a wake word for the threshold tuner; its traces stay here.
 LIBREECHO_TUNER_DIR="$SUITE_TMP/tuner"
 export LIBREECHO_TUNER_DIR
+# The album cover sendspind would write; the API serves it as it is.
+LIBREECHO_SENDSPIN_ARTWORK="$SUITE_TMP/sendspin-artwork.jpg"
+printf '\377\330\377\340 mock cover \377\331' >"$LIBREECHO_SENDSPIN_ARTWORK"
+export LIBREECHO_SENDSPIN_ARTWORK
 ./build/libreecho-web --backend mock --config "$CFG" --mock-config ./config/mock-state.json --web-root ./web --listen "127.0.0.1:$PORT" --seed 42 --dev-controls >./build/test-server.log 2>&1 &
 pid=$!
 i=0
