@@ -1003,6 +1003,7 @@ static void output_smooth_fine(struct daemon_context *ctx,
     struct pixel fine[RING_PIXELS];
     unsigned int gains[3];
     int uniform = 1;
+    unsigned int shared_lit = 0U;
     size_t i, k;
 
     if (ctx->hw.kind != HW_IS31FL3236 || ctx->hw.is31_scaled_path[0] == '\0')
@@ -1016,8 +1017,36 @@ static void output_smooth_fine(struct daemon_context *ctx,
         uniform = logical[i].r == logical[0].r && logical[i].g == logical[0].g &&
                   logical[i].b == logical[0].b;
 
+    /* A uniform ring is dithered with one count of raised pixels for all
+       three channels, taken from its brightest channel.  Dithering each
+       channel on its own count left pixels where red was raised and green
+       was not, so an amber glow sparkled red as it breathed. */
+    if (uniform) {
+        double lead = -1.0;
+        unsigned int below, above;
+
+        shared_lit = 0U;
+        for (k = 0; k < 3U; k++) {
+            unsigned int channel = k == 0U ? logical[0].r
+                                 : k == 1U ? logical[0].g : logical[0].b;
+            unsigned int code = k == 0U ? ctx->rendered_pixels[0].r
+                              : k == 1U ? ctx->rendered_pixels[0].g
+                                        : ctx->rendered_pixels[0].b;
+            double target = smooth_fine_target(channel, brightness, gains[k],
+                                               transfer);
+
+            if (target <= lead)
+                continue;
+            lead = target;
+            smooth_bracket(&ctx->hw, target, code * FINE_UNITS, &below, &above);
+            shared_lit = above == below ? 0U
+                : (unsigned int)((target - (double)below) /
+                                 (double)(above - below) * RING_PIXELS + 0.5);
+        }
+    }
+
     for (k = 0; k < 3U; k++) {
-        unsigned int lit = 0U, below, above;
+        unsigned int lit = shared_lit, below, above;
 
         for (i = 0; i < RING_PIXELS; i++) {
             unsigned int channel = k == 0U ? logical[i].r
@@ -1031,11 +1060,6 @@ static void output_smooth_fine(struct daemon_context *ctx,
 
             smooth_bracket(&ctx->hw, target, code * FINE_UNITS, &below, &above);
             if (uniform) {
-                if (i == 0U)
-                    lit = above == below ? 0U
-                        : (unsigned int)((target - (double)below) /
-                                         (double)(above - below) *
-                                         RING_PIXELS + 0.5);
                 level = 0U;
                 {
                     size_t slot;
@@ -4247,12 +4271,15 @@ static int handle_request(struct daemon_context *ctx, int fd,
 
     /* Patterns and meters count when one is shown, or when a stop ends one
        that was showing: a sender that clears an owner it never set must not
-       hold the ring awake.  Every other request is activity on receipt. */
+       hold the ring awake.  The spoken-audio hold (resent every minute while
+       a book plays) is never activity.  Every other request is activity on
+       receipt. */
     if (strcmp(request.command, "pattern") != 0 &&
         strcmp(request.command, "meter") != 0 &&
         strcmp(request.command, "speech_level") != 0 &&
         strcmp(request.command, "ring_direction") != 0 &&
-        strcmp(request.command, "timer") != 0)
+        strcmp(request.command, "timer") != 0 &&
+        strcmp(request.command, "set_visualizer_hold") != 0)
         idle_note_activity(ctx, now);
 
     if (strcmp(request.command, "activity") == 0)
