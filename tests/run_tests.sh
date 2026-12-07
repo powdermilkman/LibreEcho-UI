@@ -427,6 +427,8 @@ make build/test-timer-json
 ./build/test-timer-json
 make build/test-backend-linux-timers
 ./build/test-backend-linux-timers
+make build/test-backend-linux-playback
+./build/test-backend-linux-playback
 make build/test-backend-mock-timers
 ./build/test-backend-mock-timers
 make build/test-timer-persistence build/libreecho-audiod build/libreecho-timerd
@@ -441,6 +443,10 @@ export LIBREECHO_VOICE_CLIP_DIR
 # The mock plays a wake word for the threshold tuner; its traces stay here.
 LIBREECHO_TUNER_DIR="$SUITE_TMP/tuner"
 export LIBREECHO_TUNER_DIR
+# The album cover sendspind would write; the API serves it as it is.
+LIBREECHO_SENDSPIN_ARTWORK="$SUITE_TMP/sendspin-artwork.jpg"
+printf '\377\330\377\340 mock cover \377\331' >"$LIBREECHO_SENDSPIN_ARTWORK"
+export LIBREECHO_SENDSPIN_ARTWORK
 ./build/libreecho-web --backend mock --config "$CFG" --mock-config ./config/mock-state.json --web-root ./web --listen "127.0.0.1:$PORT" --seed 42 --dev-controls >./build/test-server.log 2>&1 &
 pid=$!
 i=0

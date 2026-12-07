@@ -48,7 +48,7 @@ function bytes(v){const n=Number(v);if(!Number.isFinite(n)||n<0)return '—';
 function storageValue(s){const total=Number(s?.storage_total_mb);if(!Number.isFinite(total)||total<=0)return'Unavailable';if(s.storage_available&&Number.isFinite(Number(s.storage_used_mb)))return`${Number(s.storage_used_mb)} / ${total} MB`;return`${total} MB capacity · usage unavailable`}
 function metric(icon,label,value,percent,connected=false,powerLed=false){if(label==='Storage')value=storageDisplay(value);const numericPercent=Number(percent),hasPercent=Number.isFinite(numericPercent);return `<div class="metric ${powerLed?'binary-metric':''}"><svg><use href="#${icon}"></use></svg><span>${label}</span><span class="value ${connected?'connected':''}">${esc(value)}</span>${powerLed?`<span class="power-led ${connected?'on':'off'}" role="img" aria-label="${connected?'Available':'Unavailable'}"></span>`:hasPercent?`<progress class="bar" max="100" value="${Math.max(0,Math.min(100,numericPercent))}" aria-label="${esc(label)}: ${esc(value)}"></progress>`:''}</div>`}
 function cpuDashboard(s){const cores=Array.isArray(s.cpus)?s.cpus:(Array.isArray(s.cpus?.cores)?s.cpus.cores:[]);return `<section class="panel cpu-panel" id="cpu-dashboard"><div class="cpu-heading"><h3>CPU cores</h3><span>${cores.filter(c=>c.online).length}/${cores.length} online</span></div><div class="cpu-core-grid">${cores.map(c=>`<article class="cpu-core ${c.online?'online':'offline'}"><div><strong>CPU${esc(c.id)}</strong><small>${c.online?'Up':'Down'} · ${c.frequency_khz?Math.round(c.frequency_khz/1000)+' MHz':'—'}</small></div><b>${c.online?Number(c.utilization_percent??c.utilization??0)+'%':'—'}</b><progress class="bar" max="100" value="${c.online?Math.max(0,Math.min(100,Number(c.utilization_percent??c.utilization??0))):0}" aria-label="CPU${c.id} utilization"></progress></article>`).join('')}</div></section>`}
-function playbackSource(source){return ({airplay2:'AirPlay 2',bluetooth:'Bluetooth',radio:'Internet radio',media:'Media',system:'System',announcement:'Announcement',alarm:'Alarm'})[source]||source||'LibreEcho'}
+function playbackSource(source){return ({sendspin:'Music Assistant',airplay2:'AirPlay 2',bluetooth:'Bluetooth',radio:'Internet radio',media:'Media',system:'System',announcement:'Announcement',alarm:'Alarm'})[source]||source||'LibreEcho'}
 /*
  * What is playing, and what can be done about it.
  *
@@ -64,6 +64,9 @@ function nowPlayingCopy(p){
   if(m.title)return{source,title:m.title,detail:[m.artist,m.album].filter(Boolean).join(' · ')||(m.station?'on '+m.station:'Playing now')};
   if(m.station)return{source,title:m.station,detail:'The station is not sending a track title'};
   return{source,title:`${source} audio`,detail:'This source is not sending track information'};}
+ /* Music Assistant keeps its queue when it stops, so a stopped queue that
+    still names a track is paused, and play picks it up again. */
+ if(p.state==='paused')return{source,title:m.title||'Paused',detail:[m.artist,m.album].filter(Boolean).join(' · ')||'Press play to carry on'};
  if(p.state==='announcing')return{source:'Announcement',title:'Announcement in progress',detail:'Voice and notification audio has priority'};
  if(p.state==='alarm')return{source:'Alarm',title:'Alarm active',detail:'Alarm audio has priority'};
  if(p.state==='system')return{source:'System',title:'System audio',detail:'LibreEcho is playing a system sound'};
@@ -75,14 +78,21 @@ function nowPlayingCopy(p){
  * the phone that started them, so the button is disabled and carries the
  * device's own reason instead of failing when pressed.
  */
+const transportIcons={previous:'<path d="M7 6v12M18 6l-9 6 9 6z"></path>',play:'<path d="M8 5l11 7-11 7z"></path>',pause:'<path d="M8 5v14M16 5v14"></path>',next:'<path d="M17 6v12M6 6l9 6-9 6z"></path>'};
+function transportButton(action,label,on){return `<button class="secondary-btn transport-icon" type="button" data-transport="${action}" aria-label="${label}" title="${label}"${on?'':' disabled'}><svg viewBox="0 0 24 24" aria-hidden="true">${transportIcons[action]}</svg></button>`}
 function nowPlayingTransport(p,l){
  const t=p.transport||{},reason=t.reason||'LibreEcho cannot start or stop this source.';
+ const musicLights=l&&!l.unsupported&&l.visualizer_enabled!==undefined?
+  toggle('Lights with music',l.visualizer_enabled!==false,'now-playing-visualizer'):'';
+ /* Music Assistant owns its queue: the card asks it to skip, pause or play,
+    and shows only the controls the server said it offers. */
+ if(p.source==='sendspin'){const any=t.play||t.pause||t.next||t.previous;
+  return `<div class="now-playing-transport"><div class="transport-buttons">${transportButton('previous','Previous track',t.previous)}${t.pause?transportButton('pause','Pause',true):transportButton('play','Play',t.play)}${transportButton('next','Next track',t.next)}</div>${musicLights}${any?'':`<small>${esc(reason)}</small>`}</div>`;}
  const act=t.stop?{action:'stop',label:'Stop'}:t.play?{action:'play',label:'Play'}:null;
  /* The light-ring toggle lives here because this is where the music is. It is
     the same setting as "Music visualizer" on the LED & Buttons page and the
     same endpoint, so the two always agree. */
- const lights=l&&!l.unsupported&&l.visualizer_enabled!==undefined?
-  toggle('Lights with music',l.visualizer_enabled!==false,'now-playing-visualizer'):'';
+ const lights=musicLights;
  return `<div class="now-playing-transport"><button class="secondary-btn" id="playback-transport" type="button" data-action="${act?act.action:'play'}" title="${esc(reason)}"${act?'':' disabled'}>${act?act.label:'Play'}</button>${lights}${act?'':`<small>${esc(reason)}</small>`}</div>`;}
 /*
  * Ambient light, from the board's TSL2540.
@@ -136,7 +146,16 @@ function lightMetric(s){
  const light=ambientLightParts(lux);
  return metric('sun','Ambient light',light.value,light.percent);
 }
-function nowPlaying(p={},l={}){const active=p.state&&p.state!=='idle',copy=nowPlayingCopy(p),levels=Array.isArray(l.visualizer_levels)&&l.visualizer_levels.length===12?l.visualizer_levels:Array(12).fill(0);return `<section class="panel now-playing ${active?'active':'idle'}" id="now-playing"><div class="now-playing-mark" aria-hidden="true"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="36"></circle><circle cx="50" cy="50" r="8"></circle></svg></div><div class="now-playing-copy"><span class="source-pill">${esc(copy.source)}</span><h3>${esc(copy.title)}</h3><p>${esc(copy.detail)}</p></div>${nowPlayingTransport(p,l)}<div class="spectrum-mini" aria-label="${l.visualizer_active?'Live 12-band music spectrum':'Audio spectrum inactive'}">${levels.map((v,i)=>`<i data-level="${Math.max(4,Math.min(100,Math.round(Number(v)||0)))}" data-band="${i}"></i>`).join('')}</div><div class="now-playing-state"><span class="status-dot ${active?'ok':''}"></span>${esc(p.state||'idle')}</div></section>`}
+function formatTrackTime(ms){const s=Math.max(0,Math.floor((Number(ms)||0)/1000));return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`}
+function nowPlayingProgress(m){return m&&m.duration_ms>0?`<div class="now-playing-progress"><span>${formatTrackTime(m.position_ms)}</span><progress max="${m.duration_ms}" value="${Math.min(m.duration_ms,Math.max(0,m.position_ms||0))}" aria-label="Track position"></progress><span>${formatTrackTime(m.duration_ms)}</span></div>`:''}
+/*
+ * The album cover needs the session's bearer token, which an <img src> cannot
+ * send, so it is fetched once per cover (the ?v= counter changes with each)
+ * and shown from a blob URL. A cover that fails to load leaves the ring mark.
+ */
+function nowPlayingArt(m){const url=m&&m.artwork_url;if(!url)return null;const a=state.artwork;if(a&&a.url===url)return a.src;loadArtwork(url);return null}
+async function loadArtwork(url){const previous=state.artwork;state.artwork={url,src:null};try{const res=await fetch(url,{headers:state.token?{'Authorization':'Bearer '+state.token}:{}});if(!res.ok)throw new Error('no cover');const src=URL.createObjectURL(await res.blob());if(state.artwork.url!==url){URL.revokeObjectURL(src);return}state.artwork={url,src}}catch(_){if(state.artwork.url===url)state.artwork={url,src:null}}finally{if(previous&&previous.src)URL.revokeObjectURL(previous.src)}if(!state.busy)renderNowPlaying()}
+function nowPlaying(p={},l={}){const active=p.state&&p.state!=='idle'&&p.state!=='paused',copy=nowPlayingCopy(p),art=nowPlayingArt(p.metadata),levels=Array.isArray(l.visualizer_levels)&&l.visualizer_levels.length===12?l.visualizer_levels:Array(12).fill(0);return `<section class="panel now-playing ${active?'active':'idle'}" id="now-playing">${art?`<img class="now-playing-art" src="${art}" alt="Album cover">`:'<div class="now-playing-mark" aria-hidden="true"><svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="36"></circle><circle cx="50" cy="50" r="8"></circle></svg></div>'}<div class="now-playing-copy"><span class="source-pill">${esc(copy.source)}</span><h3>${esc(copy.title)}</h3><p>${esc(copy.detail)}</p>${nowPlayingProgress(p.metadata)}</div>${nowPlayingTransport(p,l)}<div class="spectrum-mini" aria-label="${l.visualizer_active?'Live 12-band music spectrum':'Audio spectrum inactive'}">${levels.map((v,i)=>`<i data-level="${Math.max(4,Math.min(100,Math.round(Number(v)||0)))}" data-band="${i}"></i>`).join('')}</div><div class="now-playing-state"><span class="status-dot ${active?'ok':''}"></span>${esc(p.state||'idle')}</div></section>`}
 /*
  * The card is replaced wholesale on every poll, so its handlers are bound
  * after every render rather than once. A refresh landing while a request is in
@@ -147,13 +166,14 @@ function renderNowPlaying(){const card=$('#now-playing');if(!card)return;card.ou
 function bindNowPlaying(){
  const b=$('#playback-transport');
  if(b&&!b.disabled)b.onclick=()=>playbackTransport(b.dataset.action);
+ $$('#now-playing [data-transport]').forEach(t=>{if(!t.disabled)t.onclick=()=>playbackTransport(t.dataset.transport)});
  const v=$('#now-playing-visualizer');
  if(v)v.onchange=()=>setMusicLights(v.checked);}
 async function playbackTransport(action){
  if(state.busy)return;
  setBusy(true);
  try{state.data.playback=await api('/playback/transport',{method:'POST',body:JSON.stringify({action})});
-  toast(action==='stop'?'Playback stopped':'Playback started')}
+  toast(({stop:'Playback stopped',pause:'Paused',next:'Next track',previous:'Previous track'})[action]||'Playback started')}
  catch(e){toast(e.message,true)}
  finally{setBusy(false);renderNowPlaying()}}
 async function setMusicLights(enabled){
@@ -320,7 +340,7 @@ function updateOverviewAmbientLight(s){
 async function refreshOverview(){if(state.page!=='Overview')return;let delay=5000;try{const [s,n,d,p,l]=await Promise.all([api('/status'),api('/network'),api('/device'),api('/playback'),api('/led').catch(()=>({}))]);if(state.page!=='Overview')return;state.data.status=s;$('#backend-badge').textContent=s.backend+(s.simulated?' · simulated':'');$('#backend-badge').className='backend-badge '+s.backend;renderSidebarStatus(s);$('#sidebar-version').textContent=d.os_version;if(Date.now()-(state.data.otaCheckedAt||0)>=60000)updateVersionDisplay(d,await api('/system/update').catch(()=>state.data.ota));const deviceLabel=$('#hero-device-label');if(deviceLabel)deviceLabel.textContent=d.hostname||d.name||'LibreEcho';setDeviceName(d);updateOverviewMetric('CPU Load',s.cpu_percent+'%',s.cpu_percent);updateOverviewMetric('Memory',`${s.memory_used_mb} / ${s.memory_total_mb} MB`,s.memory_percent);updateOverviewMetric('Storage',storageValue(s),s.storage_available?s.storage_percent:null);updateOverviewMetric('Temperature',s.temperature_c+' °C',s.temperature_c);updateOverviewAmbientLight(s);updateOverviewMetric('Wi-Fi',networkLabel(n),0,n.state==='connected');updateOverviewMetric('Internet',n.internet?'Reachable':'Unavailable',0,n.internet);state.data.playback=p;state.data.led=l;
  /* A poll landing mid-interaction would throw away the click that is still in
     flight, so the card keeps whatever the user just did until it settles. */
- if(!state.busy)renderNowPlaying();const cpu=$('#cpu-dashboard');if(cpu)cpu.outerHTML=cpuDashboard(s);applyCssVars(content);if(p.state!=='idle'||l.visualizer_active)delay=1000}catch(_){/* Preserve the last good telemetry when a background refresh fails. */}finally{if(state.page==='Overview')state.timer=setTimeout(refreshOverview,delay)}}
+ if(!state.busy)renderNowPlaying();const cpu=$('#cpu-dashboard');if(cpu)cpu.outerHTML=cpuDashboard(s);applyCssVars(content);if((p.state!=='idle'&&p.state!=='paused')||l.visualizer_active)delay=1000}catch(_){/* Preserve the last good telemetry when a background refresh fails. */}finally{if(state.page==='Overview')state.timer=setTimeout(refreshOverview,delay)}}
 async function usersPage(){const generation=state.renderGeneration,page=state.page;const u=await api('/auth/users');const rows=u.users.map(x=>`<div class="status-line"><span class="status-dot ok"></span><span>${esc(x.username)}${x.username===state.username?' <small>(current session)</small>':''}</span>${u.users.length>1&&x.username!==state.username?action('Remove','remove-user-'+esc(x.username),'danger-btn'):''}</div>`).join('');if(generation!==state.renderGeneration||page!==state.page)return;content.innerHTML=`<div class="settings-grid">${panel('Local accounts',`<p class="muted">These accounts can sign in to the LibreEcho control centre. Passwords are stored as salted hashes and are never displayed.</p><div class="user-list">${rows||'<p class="muted">No users configured.</p>'}</div>`)}${panel('Add user',field('Username','','new-user-name','text','autocomplete="username" maxlength="31" pattern="[A-Za-z0-9._-]+"')+field('Password','','new-user-password','password','autocomplete="new-password" minlength="8" maxlength="128"')+field('Confirm password','','new-user-confirm','password','autocomplete="new-password" minlength="8" maxlength="128"')+`<div class="button-row">${action('Add user','add-user','primary-btn')}</div>`)} </div>`;u.users.filter(x=>x.username!==state.username).forEach(x=>{const b=$('#remove-user-'+x.username);if(b)b.onclick=async()=>{if(!confirm(`Remove user ${x.username}?`))return;try{await api('/auth/users/'+encodeURIComponent(x.username),{method:'DELETE'});toast('User removed');await usersPage()}catch(e){toast(e.message,true)}}});$('#add-user').onclick=async()=>{const username=$('#new-user-name').value.trim(),password=$('#new-user-password').value,confirmPassword=$('#new-user-confirm').value;if(password!==confirmPassword){toast('Passwords do not match',true);return}try{await api('/auth/users',{method:'POST',body:JSON.stringify({username,password,password_confirm:confirmPassword})});toast('User added');await usersPage()}catch(e){toast(e.message,true)}}}
 /*
  * Hardware and audio capability, shown on the Device page as reference

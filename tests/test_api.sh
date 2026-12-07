@@ -193,6 +193,53 @@ curl -fsS "$URL/api/v1/playback" | jq -e \
      .data.source == "airplay2" and .data.buses.media == true and
      .data.metadata.available == true and
      .data.metadata.title == "Open Source Radio"' >/dev/null
+# Music Assistant over Sendspin (mock): track, length, position, cover and the
+# controls the server offers; next/previous/pause reach it, stop does not.
+mock_playback(){ curl -fsS -X POST "$URL/api/v1/dev/mock" -H "$CSRF" -H 'Content-Type: application/json' --data "{\"action\":\"set-playback\",\"value\":\"$1\"}" >/dev/null; }
+curl -fsS "$URL/api/v1/playback" | jq -e '.data.metadata.duration_ms == null and .data.metadata.position_ms == null and .data.metadata.artwork_url == null and .data.transport.next == false and .data.transport.previous == false' >/dev/null
+mock_playback music-assistant
+curl -fsS "$URL/api/v1/playback" | jq -e \
+    '.ok and .data.state == "playing" and .data.source == "sendspin" and
+     .data.metadata.title == "Wonderwall" and .data.metadata.artist == "Oasis" and
+     .data.metadata.duration_ms == 258000 and .data.metadata.position_ms == 61000 and
+     .data.metadata.artwork_url == "/api/v1/playback/artwork?v=1" and
+     .data.transport.pause and (.data.transport.play | not) and (.data.transport.stop | not) and
+     .data.transport.next and .data.transport.previous' >/dev/null
+curl -fsS -X POST "$URL/api/v1/playback/transport" -H "$CSRF" -H 'Content-Type: application/json' --data '{"action":"next"}' |
+    jq -e '.data.metadata.title == "Bitter Sweet Symphony" and .data.metadata.artwork_url == "/api/v1/playback/artwork?v=2"' >/dev/null
+curl -fsS -X POST "$URL/api/v1/playback/transport" -H "$CSRF" -H 'Content-Type: application/json' --data '{"action":"previous"}' |
+    jq -e '.data.metadata.title == "Wonderwall"' >/dev/null
+code=$(curl -sS -o /tmp/le-ma-play.out -w '%{http_code}' -X POST "$URL/api/v1/playback/transport" -H "$CSRF" -H 'Content-Type: application/json' --data '{"action":"play"}')
+[ "$code" = 409 ]
+code=$(curl -sS -o /tmp/le-ma-stop.out -w '%{http_code}' -X POST "$URL/api/v1/playback/transport" -H "$CSRF" -H 'Content-Type: application/json' --data '{"action":"stop"}')
+[ "$code" = 409 ]
+code=$(curl -sS -o /tmp/le-ma-bad.out -w '%{http_code}' -X POST "$URL/api/v1/playback/transport" -H "$CSRF" -H 'Content-Type: application/json' --data '{"action":"shuffle"}')
+[ "$code" = 400 ]
+code=$(curl -sS -o /tmp/le-ma-csrf.out -w '%{http_code}' -X POST "$URL/api/v1/playback/transport" -H 'Content-Type: application/json' --data '{"action":"pause"}')
+[ "$code" = 403 ]
+curl -fsS -X POST "$URL/api/v1/playback/transport" -H "$CSRF" -H 'Content-Type: application/json' --data '{"action":"pause"}' |
+    jq -e '.data.state == "paused" and .data.buses.media == false and .data.transport.play and (.data.transport.pause | not) and .data.metadata.title == "Wonderwall"' >/dev/null
+curl -fsS -X POST "$URL/api/v1/playback/transport" -H "$CSRF" -H 'Content-Type: application/json' --data '{"action":"play"}' |
+    jq -e '.data.state == "playing"' >/dev/null
+# The cover: served as JPEG when one is on disk, a JSON 404 when not; GET/HEAD only.
+if [ -n "${LIBREECHO_SENDSPIN_ARTWORK:-}" ] && [ -f "$LIBREECHO_SENDSPIN_ARTWORK" ]; then
+  curl -fsS -D /tmp/le-art.h -o /tmp/le-art.jpg "$URL/api/v1/playback/artwork?v=1"
+  grep -qi '^content-type: image/jpeg' /tmp/le-art.h
+  cmp -s /tmp/le-art.jpg "$LIBREECHO_SENDSPIN_ARTWORK"
+  code=$(curl -sS -o /dev/null -w '%{http_code}' "$URL/api/v1/playback/artwork")
+  [ "$code" = 200 ]
+fi
+code=$(curl -sS -o /tmp/le-art-post.out -w '%{http_code}' -X POST "$URL/api/v1/playback/artwork" -H "$CSRF" -H 'Content-Type: application/json' --data '{}')
+[ "$code" = 405 ]
+code=$(curl -sS -o /tmp/le-art-other.out -w '%{http_code}' "$URL/api/v1/playback/artworks")
+[ "$code" = 404 ]
+mock_playback music-assistant-paused
+curl -fsS "$URL/api/v1/playback" | jq -e '.data.state == "paused" and .data.transport.play' >/dev/null
+mock_playback idle
+curl -fsS "$URL/api/v1/playback" | jq -e '.data.state == "idle" and .data.source == null' >/dev/null
+code=$(curl -sS -o /tmp/le-idle-next.out -w '%{http_code}' -X POST "$URL/api/v1/playback/transport" -H "$CSRF" -H 'Content-Type: application/json' --data '{"action":"next"}')
+[ "$code" = 409 ]
+mock_playback airplay
 curl -fsS "$URL/api/v1/led" | jq -e \
     '.ok and (.data.visualizer_enabled == true) and
      (.data.visualizer_active == false) and

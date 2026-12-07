@@ -325,7 +325,9 @@ in configuration export and restored by import.
 #### GET /api/v1/playback
 
 Returns the unit's unified playback state. `state` is one of `idle`, `playing`,
-`system`, `announcing`, or `alarm`; priority buses can overlap. `source`
+`paused`, `system`, `announcing`, or `alarm`; priority buses can overlap.
+`paused` is Music Assistant only: its queue has stopped but still names a
+track, and `play` resumes it. `source`
 identifies the active integration when known. Track metadata is nullable
 because not every sender or future integration supplies it.
 
@@ -346,12 +348,17 @@ because not every sender or future integration supplies it.
       "title": "Artist - Track title",
       "artist": null,
       "album": null,
-      "station": "Groove Salad"
+      "station": "Groove Salad",
+      "duration_ms": null,
+      "position_ms": null,
+      "artwork_url": null
     },
     "transport": {
       "play": false,
       "pause": false,
       "stop": true,
+      "next": false,
+      "previous": false,
       "reason": "A live radio stream can be stopped but not paused; starting it again rejoins the broadcast where it is now."
     }
   },
@@ -375,18 +382,33 @@ gap. `artist` and `album` are always `null` for radio — `StreamTitle` is one
 free-text field, usually but not reliably `Artist - Title`, and splitting it on
 a hyphen would invent structure the station never sent.
 
+Music Assistant reaches the speaker over Sendspin (`source` is `sendspin`).
+Its audio goes to the engine through the Sendspin sink rather than a media
+bus, so the engine's status file never reports it; the state comes from
+`sendspind` instead. `title`, `artist` and `album` are what Music Assistant
+sent over the Sendspin metadata role. `duration_ms` and `position_ms` are the
+track length and position in milliseconds, `null` when unknown, for a live
+stream, and for every other source. `artwork_url` is
+`/api/v1/playback/artwork?v=N` while Music Assistant has sent a cover, where
+`N` changes with every new cover, and `null` otherwise.
+
 `transport` says what this device can actually do to whatever is playing, so a
 client can disable a control with a reason instead of offering one that fails:
 
 | Field | Meaning |
 | --- | --- |
 | `play` | `POST /api/v1/playback/transport` with `play` will start something |
-| `pause` | always `false`; see below |
+| `pause` | Music Assistant is playing and offers pause; otherwise `false`, see below |
 | `stop` | there is something playing that this device can stop |
+| `next`, `previous` | Music Assistant offers skipping in its queue |
 | `reason` | one sentence explaining the limit, suitable for display |
 
-`pause` is always `false`, and this is a property of the device rather than a
-gap in the implementation. Internet radio is a live stream with no buffered
+For Music Assistant, `play`, `pause`, `next` and `previous` follow the
+controls the server says it offers (`play` only while paused, `pause` only
+while playing), and `stop` is `false`: pausing keeps the queue position.
+
+For every other source `pause`, `next` and `previous` are `false`, and this is
+a property of the device rather than a gap in the implementation. Internet radio is a live stream with no buffered
 position to resume from, so radiod can stop and reconnect but cannot pause.
 AirPlay and Bluetooth are the other way round: the phone is the controller and
 LibreEcho is the speaker. `airplayd` exposes status and an enable switch only,
@@ -395,33 +417,50 @@ commands and has no path to send them.
 
 #### POST /api/v1/playback/transport
 
-Starts or stops what is playing. Requires `X-LibreEcho-CSRF`.
+Starts, stops, pauses or skips what is playing. Requires `X-LibreEcho-CSRF`.
 
 **Request:**
 ```json
 { "action": "stop" }
 ```
 
-`stop` stops internet radio. `play` starts the last station started in this
+While Music Assistant is the source, `play`, `pause`, `next` and `previous`
+are sent to it through the Sendspin controller role, and only when the
+`transport` block offers them; anything else is `409`. Music Assistant reports
+the change on its next update, so the state in the response may still be the
+old one.
+
+Otherwise `stop` stops internet radio. `play` starts the last station started in this
 session again; that is a fresh connection which rejoins the broadcast live, not
 a resume. The remembered station is held in memory only and is forgotten on
 restart, because after a reboot nothing was interrupted and offering to resume
 something would be a guess.
 
-`pause` is accepted and answered `501` with the reason, rather than rejected as
-an unknown action: a client that asks deserves to be told why the device cannot
-do it.
+For any other source `pause` is accepted and answered `501` with the reason,
+rather than rejected as an unknown action: a client that asks deserves to be
+told why the device cannot do it. `next` and `previous` are `409`.
 
 | Status | Meaning |
 | --- | --- |
-| `400` | `action` was missing or was not `play`, `pause` or `stop` |
+| `400` | `action` was missing or was not `play`, `pause`, `stop`, `next` or `previous` |
 | `405` | method other than `POST` |
-| `409` | nothing to stop, nothing to start again, or a stream is already playing |
-| `501` | `pause`, or this image has no stream player |
+| `409` | nothing to stop, nothing to start again, a stream is already playing, Music Assistant does not offer that control now, or skipping outside Music Assistant |
+| `501` | `pause` outside Music Assistant, or this image has no stream player |
 | `503` | the command reached the player and failed |
 
 The successful response is the same document as `GET /api/v1/playback`, read
 after the action, so a client can re-render from it without a second request.
+
+#### GET /api/v1/playback/artwork
+
+The album cover Music Assistant sent for the track playing now, as `sendspind`
+wrote it: an `image/jpeg` of at most 96 KiB (300×300). `GET /api/v1/playback`
+names it in `metadata.artwork_url` with a `?v=` counter that changes with each
+cover, so a client fetches it once per cover. `404` when no cover is showing,
+`405` for methods other than `GET` and `HEAD`. It needs the same
+authentication as the rest of the API, so the control centre fetches it with
+its bearer token and shows it from a `blob:` URL (the static pages' CSP allows
+`img-src 'self' blob:`).
 
 This is the only transport in the product. `agentd` has no radio path, so
 "stop" spoken over the music does not reach radiod, and the physical buttons

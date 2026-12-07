@@ -24,7 +24,7 @@ namespace libreecho::sendspin {
 // Each text field is cut to this many bytes, so the whole status reply stays
 // well inside the control socket's 4 KiB message even when every character
 // needs a JSON escape.
-constexpr std::size_t kNowPlayingFieldMax = 200;
+constexpr std::size_t kNowPlayingFieldMax = 192;  // the Web daemon's LE_MEDIA_TEXT
 
 struct NowPlaying {
     bool known = false;  // a metadata state has arrived since the last clear

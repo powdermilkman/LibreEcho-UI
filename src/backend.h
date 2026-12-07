@@ -178,6 +178,13 @@ struct le_playback_state {
     int media_active, system_active, announcement_active, alarm_active;
     int metadata_available;
     char title[LE_MEDIA_TEXT+1], artist[LE_MEDIA_TEXT+1], album[LE_MEDIA_TEXT+1];
+    /* Music Assistant (Sendspin) only: track length and position in ms (a
+       duration of 0 is unknown or a live stream), the album cover counter (0 none;
+       it changes with every new cover), and which transport requests the
+       server says it serves. */
+    int duration_ms, position_ms;
+    unsigned artwork;
+    int can_play, can_pause, can_next, can_previous;
 };
 /* One entry from the timer daemon's schedule. */
 struct le_timer_entry {
@@ -241,6 +248,8 @@ int le_sendspin_reset_pairing(struct le_backend*);
 /* Owner's "play without pairing" choice; the player restarts to apply it. */
 int le_set_sendspin_unpaired(struct le_backend*,int);
 int le_get_playback_state(struct le_backend*,struct le_playback_state*);
+/* Ask the source that is playing to play, pause, go to the next or the previous track (Music Assistant). */
+int le_playback_transport(struct le_backend*,const char*);
 int le_get_timers(struct le_backend*,struct le_timer_list*); int le_add_timer(struct le_backend*,int,const char*,unsigned*); int le_cancel_timer(struct le_backend*,unsigned); int le_dismiss_timers(struct le_backend*,int*); int le_add_alarm(struct le_backend*,long long,const char*,unsigned*); int le_add_repeat_alarm(struct le_backend*,int,int,unsigned,const char*,unsigned*); int le_snooze_timers(struct le_backend*,int*); int le_add_reminder(struct le_backend*,int,int,unsigned,const char*,unsigned*); int le_get_alarm_sunrise(struct le_backend*,int*); int le_set_alarm_sunrise(struct le_backend*,int);
 int le_reboot(struct le_backend*); int le_reboot_bootloader(struct le_backend*); int le_shutdown(struct le_backend*); int le_factory_reset(struct le_backend*);
 int le_backend_tick(struct le_backend*); int le_backend_mock_control(struct le_backend*,const char*,const char*);
