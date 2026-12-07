@@ -84,6 +84,15 @@ int main() {
     p.has_primary = false;
     CHECK(palette_json(p) == "{\"accent\":[1,2,255]}", "accent only");
 
+    // The same palette for the light ring (ledd set_music_palette).
+    CHECK(palette_led_colours(p) == "0102ff", "ring: accent only");
+    p.has_primary = true;
+    CHECK(palette_led_colours(p) == "c80a00,0102ff", "ring: primary first, then accent");
+    CHECK(palette_led_request(p) ==
+              "{\"v\":1,\"id\":1,\"cmd\":\"set_music_palette\",\"args\":{\"colours\":\"c80a00,0102ff\"}}\n",
+          "ring: one request line");
+    CHECK(palette_led_colours(Palette{}).empty(), "ring: no palette clears to default");
+
     // The cover file is replaced whole and readable by others.
     const char* tmp = std::getenv("TMPDIR");
     const std::string base = std::string(tmp && *tmp ? tmp : "/tmp") + "/le-np-XXXXXX";

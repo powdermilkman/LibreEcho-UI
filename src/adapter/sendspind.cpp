@@ -22,6 +22,7 @@
 // belongs to the pairing bootstrap (a later task); this binary never takes key
 // material as an argument.
 
+#include "adapter.h"
 #include "sendspin/engine_sink_session.h"
 
 #include <cstdint>
@@ -31,7 +32,9 @@
 #include <string>
 
 #include <csignal>
+#include <sys/socket.h>
 #include <sys/un.h>
+#include <unistd.h>
 
 #ifdef SENDPIN_COMPANION_SDK
 #include <chrono>
@@ -384,14 +387,37 @@ struct ColorState : ::sendspin::ColorRoleListener {
         *has = in.has_value();
         if (in) *out = {(*in)[0], (*in)[1], (*in)[2]};
     }
+    // Set when the palette changed and ledd has not been told yet.
+    bool ring_pending = false;
     void on_color(const ::sendspin::ServerColorStateObject& c) override {
         libreecho::sendspin::Palette next;
         take(c.primary, &next.has_primary, &next.primary);
         take(c.accent, &next.has_accent, &next.accent);
         palette = next;
+        ring_pending = true;
     }
-    void on_color_clear() override { palette = {}; }
+    void on_color_clear() override {
+        palette = {};
+        ring_pending = true;
+    }
 };
+
+// Hands the palette to the light ring (ledd's calm music looks). One short
+// non-blocking write on the LED socket; the reply is not read, so a busy or
+// absent ledd never stalls the audio loop. Returns false when ledd could not
+// take it, so the caller retries later.
+static bool push_ring_palette(const libreecho::sendspin::Palette& palette) {
+    const std::string line = libreecho::sendspin::palette_led_request(palette);
+    struct sockaddr_un address {};
+    const int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+    address.sun_family = AF_UNIX;
+    std::snprintf(address.sun_path, sizeof(address.sun_path), "%s", LE_ADAPTER_LED_SOCK);
+    bool sent = connect(fd, reinterpret_cast<struct sockaddr*>(&address), sizeof(address)) == 0 &&
+                send(fd, line.data(), line.size(), MSG_NOSIGNAL) == static_cast<ssize_t>(line.size());
+    close(fd);
+    return sent;
+}
 
 // The album cover, written to one file that readers re-fetch when the status
 // reply's artwork counter changes. The image arrives whole on the SDK's decode
@@ -681,10 +707,29 @@ int run_companion(const Options& opts) {
     };
 
     auto next_volume_poll = std::chrono::steady_clock::now();
+    // ledd keeps the palette in memory only, so it is also repeated now and
+    // then while one is set: a restarted ledd gets its colours back.
+    auto next_ring_push = std::chrono::steady_clock::now();
+    auto ring_retry_at = next_ring_push;
     while (!g_stop) {
         client.loop();
         listener.pump_feedback();
         control.poll(handle_control);
+        {
+            const auto now = std::chrono::steady_clock::now();
+            const bool has_palette = color_state.palette.has_primary || color_state.palette.has_accent;
+            const bool due = color_state.ring_pending ? now >= ring_retry_at
+                                                      : has_palette && now >= next_ring_push;
+            if (due) {
+                if (push_ring_palette(color_state.palette)) {
+                    color_state.ring_pending = false;
+                    next_ring_push = now + std::chrono::seconds(30);
+                    ring_retry_at = now;
+                } else {
+                    next_ring_push = ring_retry_at = now + std::chrono::seconds(2);
+                }
+            }
+        }
         {
             const uint16_t lead = lead_policy.update(
                 listener.streaming(),
