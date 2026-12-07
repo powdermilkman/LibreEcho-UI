@@ -221,6 +221,9 @@ sh tests/test_update_size_contract.sh
 node tests/test_timers_ui.js
 node tests/test_own_sounds_ui.js
 node tests/test_frontend_state_ui.js
+node --check web/js/room-eq.js
+node --check web/js/room-eq-dsp.js
+node tests/test_room_eq_dsp.js
 node tests/test_update_identity_ui.js
 node tests/test_device_name_ui.js
 node tests/test_timezone_ui.js
@@ -513,6 +516,7 @@ LIBREECHO_TEST_URL="$URL" sh tests/test_auth_navigation.sh
 LIBREECHO_TEST_URL="$URL" sh tests/test_diagnostics_export.sh
 LIBREECHO_TEST_URL="$URL" LIBREECHO_TEST_CONFIG="$CFG" sh tests/test_config.sh
 LIBREECHO_TEST_URL="$URL" sh tests/test_owner_eq_api.sh
+LIBREECHO_TEST_URL="$URL" sh tests/test_room_eq_api.sh
 LIBREECHO_TEST_URL="$URL" LIBREECHO_TEST_CONFIG="$CFG" sh tests/test_voice_pipeline_ha_transitions.sh
 # Starts its own isolated mock server with the readiness overrides, so it does
 # not depend on the shared server above.
