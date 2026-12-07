@@ -656,8 +656,9 @@ While it is off (the default) the device info reports
 scanner for the device, a Bluetooth subscribe request is ignored, and
 `esphomed` never asks `btd` to scan.
 
-When it is on, the device reports feature flags 33 (passive scan and raw
-advertisements) and, once `btd` has published it, the controller address as
+When it is on, the device reports feature flags 119 (passive scan, active
+connections, remote caching, cache clearing, raw advertisements, and scanner
+state and mode) and, once `btd` has published it, the controller address as
 `bluetooth_mac_address`, so each Echo appears in Home Assistant as its own
 Bluetooth scanner. While Home Assistant is subscribed:
 
@@ -673,6 +674,30 @@ Bluetooth scanner. While Home Assistant is subscribed:
 - Advertisements of up to 62 bytes (advertisement plus scan response) are
   relayed. `esphomed` drains up to 32 of them from a 128-entry ring every
   100 ms.
+
+### Connections
+
+Home Assistant can also connect to BLE devices through the Echo (SwitchBot,
+locks, sensors that need a connection to read). The device offers **3
+connection slots** and reports them with `BluetoothConnectionsFreeResponse`.
+
+- Each connection is an L2CAP socket on the LE ATT channel, opened by
+  `esphomed` itself; the kernel creates the link from the scan that `btd`
+  already runs. `esphomed` is the ATT client: MTU exchange (it offers 247),
+  service, characteristic and descriptor discovery, read (with Read Blob for
+  long values), write (prepared writes when the value does not fit one PDU),
+  write without response, and notifications and indications, which are
+  forwarded for every handle because Home Assistant writes the CCCD itself.
+- Nothing is cached on the Echo (the REMOTE_CACHING contract: Home Assistant
+  keeps the services it was sent), so a clear-cache request always succeeds.
+- Pairing is not offered: there is no Bluetooth agent to store bonds. Devices
+  that need an encrypted link should use another proxy.
+- A connection closes when its Home Assistant client disconnects, the device
+  drops the link, an ATT request goes unanswered for 20 s, or the proxy is
+  switched off.
+
+How many simultaneous LE connections the MT8163 controller accepts has not
+been measured yet.
 
 ### Room presence with Bermuda
 

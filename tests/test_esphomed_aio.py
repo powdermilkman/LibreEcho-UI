@@ -195,7 +195,8 @@ class PinnedServerWake(PinnedFixture):
    finally:await client.disconnect(force=True)
   asyncio.run(asyncio.wait_for(run(),12))
 # Owner option esphome_bluetooth_proxy (off by default, see the plain test above): enabling it reports
-# PASSIVE_SCAN|RAW_ADVERTISEMENTS (33) in the device info the pinned client parses.
+# PASSIVE_SCAN|ACTIVE_CONNECTIONS|REMOTE_CACHING|CACHE_CLEARING|RAW_ADVERTISEMENTS|STATE_AND_MODE (119) in the
+# device info the pinned client parses.
 class PinnedBluetoothProxy(PinnedFixture):
  config_fields={'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':'','esphome_bluetooth_proxy':True}
  # btd publishes the controller BD_ADDR; the proxy reports it as bluetooth_mac_address so HA keys this Echo's scanner by its radio.
@@ -207,7 +208,7 @@ class PinnedBluetoothProxy(PinnedFixture):
   async def run():
    client=APIClient('127.0.0.1',self.port,client_info='LibreEcho ble proxy acceptance',provide_time=False)
    try:
-    await client.connect(login=True);info=await client.device_info();self.assertEqual(info.bluetooth_proxy_feature_flags,97);self.assertEqual(info.bluetooth_mac_address,'0C:47:C9:12:34:56')
+    await client.connect(login=True);info=await client.device_info();self.assertEqual(info.bluetooth_proxy_feature_flags,119);self.assertEqual(info.bluetooth_mac_address,'0C:47:C9:12:34:56')
     # FEATURE_STATE_AND_MODE: HA learns the scan mode from scanner state, else it lists "No scanning".
     # The fixture has no btd, so the lease is refused and the state moves from STARTING to FAILED.
     states=[];client.subscribe_bluetooth_scanner_state(states.append);client.subscribe_bluetooth_le_raw_advertisements(lambda advs:None)
@@ -220,6 +221,59 @@ class PinnedBluetoothProxy(PinnedFixture):
     self.assertEqual((await client.device_info()).name,info.name)
    finally:await client.disconnect(force=True)
   asyncio.run(asyncio.wait_for(run(),12))
+# Active connections: the pinned client connects through esphomed to a fake peripheral (tests/fake_gatt.py)
+# standing in for the radio, discovers its services and reads, writes and subscribes by handle.
+class PinnedBluetoothConnections(PinnedFixture):
+ config_fields=PinnedBluetoothProxy.config_fields
+ ADDRESS=0xC0FFEE123456
+ @property
+ def extra_args(self):
+  from fake_gatt import Peripheral
+  path=str(self.p/'gatt.sock');self.peripheral=Peripheral(path);self.addCleanup(self.peripheral.close);return ['--ble-gatt-socket',path]
+ def test_pinned_connection_discovers_reads_writes_and_notifies(self):
+  self.s.close();time.sleep(.05)
+  async def run():
+   from aioesphomeapi.core import BluetoothGATTAPIError
+   client=APIClient('127.0.0.1',self.port,client_info='LibreEcho ble connections acceptance',provide_time=False)
+   try:
+    await client.connect(login=True);info=await client.device_info();flags=info.bluetooth_proxy_feature_flags
+    free=[];client.subscribe_bluetooth_connections_free(lambda f,l,a:free.append((f,l,list(a))))
+    await self.wait_for(lambda:free and free[-1]==(3,3,[]),'three free connection slots')
+    states=[];await client.bluetooth_device_connect(self.ADDRESS,lambda c,m,e:states.append((c,m,e)),timeout=5,feature_flags=flags,address_type=1)
+    self.assertEqual(states[0],(True,100,0),'connected with the lower of both ATT MTUs')
+    self.assertEqual(self.peripheral.hellos[0],bytes.fromhex('563412eeffc0')+b'\x01','address in ATT order, random')
+    self.assertEqual(self.peripheral.client_mtu,247)
+    await self.wait_for(lambda:free[-1]==(2,3,[self.ADDRESS]),'one slot taken')
+    services=(await client.bluetooth_gatt_get_services(self.ADDRESS)).services
+    self.assertEqual([(s.uuid,s.handle) for s in services],[('00001800-0000-1000-8000-00805f9b34fb',1),('0000180f-0000-1000-8000-00805f9b34fb',6),('12345678-1234-5678-1234-56789abcdef0',10)])
+    name,=services[0].characteristics;self.assertEqual((name.uuid,name.handle,name.properties,name.descriptors),('00002a00-0000-1000-8000-00805f9b34fb',3,0x02,[]))
+    level,=services[1].characteristics;self.assertEqual((level.handle,level.properties),(8,0x12));self.assertEqual([(d.uuid,d.handle) for d in level.descriptors],[('00002902-0000-1000-8000-00805f9b34fb',9)])
+    long,=services[2].characteristics;self.assertEqual((long.uuid,long.handle,[d.handle for d in long.descriptors]),('12345678-1234-5678-1234-56789abcdef1',12,[13]))
+    self.assertEqual(bytes(await client.bluetooth_gatt_read(self.ADDRESS,3)),b'Fixture')
+    self.assertEqual(bytes(await client.bluetooth_gatt_read(self.ADDRESS,12)),bytes(range(256))+bytes(range(44)),'a long read continues with Read Blob')
+    self.assertEqual(bytes(await client.bluetooth_gatt_read_descriptor(self.ADDRESS,13)),b'Long')
+    value=bytes(reversed(range(200)));await client.bluetooth_gatt_write(self.ADDRESS,12,value,True)
+    self.assertEqual(self.peripheral.db.a[12][1],value,'a long write goes as prepared writes');self.assertEqual(self.peripheral.writes[-1][0],'execute')
+    await client.bluetooth_gatt_write(self.ADDRESS,12,b'quick',False);await self.wait_for(lambda:self.peripheral.commands==[(12,b'quick')],'write without response')
+    notes=[];await client.bluetooth_gatt_start_notify(self.ADDRESS,8,lambda h,d:notes.append((h,bytes(d))))
+    await client.bluetooth_gatt_write_descriptor(self.ADDRESS,9,b'\x01\x00');await self.wait_for(lambda:notes==[(8,b'*')],'notification')
+    await client.bluetooth_gatt_write_descriptor(self.ADDRESS,9,b'\x02\x00');await self.wait_for(lambda:notes[-1:]==[(8,b'+')],'indication')
+    await self.wait_for(lambda:any(p==b'\x1e' for p in self.peripheral.pdus),'indication confirmed')
+    with self.assertRaises(BluetoothGATTAPIError):await client.bluetooth_gatt_read(self.ADDRESS,99)
+    await client.bluetooth_device_disconnect(self.ADDRESS);await self.wait_for(lambda:free[-1]==(3,3,[]),'slot back after disconnect')
+    # The device drops the link: Home Assistant hears connected=false and the slot frees.
+    states.clear();await client.bluetooth_device_connect(self.ADDRESS,lambda c,m,e:states.append((c,m,e)),timeout=5,feature_flags=flags,address_type=0)
+    self.peripheral.disconnect();await self.wait_for(lambda:states and not states[-1][0],'remote disconnect reported')
+    await self.wait_for(lambda:free[-1]==(3,3,[]),'slot back after the device dropped')
+    # A client that goes away takes its connections with it.
+    await client.bluetooth_device_connect(self.ADDRESS,lambda c,m,e:None,timeout=5,feature_flags=flags,address_type=0)
+   finally:await client.disconnect(force=True)
+   other=APIClient('127.0.0.1',self.port,client_info='LibreEcho ble connections second client',provide_time=False)
+   try:
+    await other.connect(login=True);free2=[];other.subscribe_bluetooth_connections_free(lambda f,l,a:free2.append((f,l,list(a))))
+    await self.wait_for(lambda:free2 and free2[-1]==(3,3,[]),'slots freed when the first client left')
+   finally:await other.disconnect(force=True)
+  asyncio.run(asyncio.wait_for(run(),20))
 # Owner option esphome_sound_activity_sensor: the pinned client parses the binary sensor (device class sound) and the
 # restlessness sensor (%, measurement) esphomed lists, and reads both as missing before any audio.
 class PinnedSoundActivity(PinnedFixture):
