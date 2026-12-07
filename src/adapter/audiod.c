@@ -167,6 +167,14 @@ struct snd_ctl_elem_value {
 #define LE_CHIRP_LOW_HZ 880.0
 #define LE_CHIRP_HIGH_HZ 1320.0
 #define LE_CHIRP_AMPLITUDE 4200.0
+/*
+ * Alarm and timer ring.  The chirp level is right for an acknowledgement but
+ * far too quiet for something that has to wake or alert someone (it is the
+ * same -18 dBFS as a button press).  The ring is requested with "ring":true
+ * and plays at about -7 dBFS peak, still scaled by the master volume in the
+ * engine and well clear of clipping.
+ */
+#define LE_RING_AMPLITUDE 14700.0
 
 /*
  * Cue rate limit.
@@ -1976,7 +1984,7 @@ static int write_tone_fd(int fd)
 }
 
 static int write_chirp_fd(int fd, double first_hz, double second_hz,
-                          unsigned int ms)
+                          unsigned int ms, double amplitude)
 {
     unsigned char buffer[LE_TONE_CHUNK_FRAMES * LE_TONE_CHANNELS *
                          sizeof(int16_t)];
@@ -2007,7 +2015,7 @@ static int write_chirp_fd(int fd, double first_hz, double second_hz,
                 ramp = (double)index / (double)edge;
             else if (index + edge > total)
                 ramp = (double)(total - index) / (double)edge;
-            value = (int16_t)(sin(phase) * LE_CHIRP_AMPLITUDE * ramp);
+            value = (int16_t)(sin(phase) * amplitude * ramp);
             phase += 2.0 * 3.14159265358979323846 * hz /
                      (double)LE_PCM_RATE;
             if (phase >= 2.0 * 3.14159265358979323846)
@@ -2359,7 +2367,7 @@ static int stop_event_sound(struct audio_hw *audio, int index)
  * refused the request (nothing forked), and -1 on error.
  */
 static int start_cue(struct audio_hw *audio, double first_hz,
-                     double second_hz, unsigned int ms)
+                     double second_hz, unsigned int ms, double amplitude)
 {
     long long now_ms;
     unsigned long since_ms = 0;
@@ -2387,7 +2395,7 @@ static int start_cue(struct audio_hw *audio, double first_hz,
         return -1;
     }
     if (pid == 0) {
-        int result = write_chirp_fd(fd, first_hz, second_hz, ms);
+        int result = write_chirp_fd(fd, first_hz, second_hz, ms, amplitude);
         close(fd);
         _exit(result == 0 ? 0 : 1);
     }
@@ -3389,7 +3397,7 @@ static int handle_request(struct audio_hw *audio, char *message,
 
     if (!strcmp(command, "cue")) {
         long first = 0, second = 0, ms = LE_CHIRP_MS;
-        int cue, priority = 0;
+        int cue, priority = 0, ring = 0;
 
         if (json_long(message, "first_hz", &first) < 0 ||
             json_long(message, "second_hz", &second) < 0)
@@ -3407,10 +3415,14 @@ static int handle_request(struct audio_hw *audio, char *message,
         /* Alarms set priority and still ring while do-not-disturb is on. */
         if (json_bool(message, "priority", &priority) < 0)
             priority = 0;
+        /* Alarm and timer rings ask for their own, louder level. */
+        if (json_bool(message, "ring", &ring) < 0)
+            ring = 0;
         if (dnd_suppresses(audio, priority))
             return response_ok(response, response_size, id, DND_SUPPRESSED_JSON);
         cue = start_cue(audio, (double)first, (double)second,
-                        (unsigned int)ms);
+                        (unsigned int)ms,
+                        ring ? LE_RING_AMPLITUDE : LE_CHIRP_AMPLITUDE);
         if (cue < 0)
             return response_error(response, response_size, id,
                                   "audio output unavailable");
@@ -3476,7 +3488,7 @@ static int handle_request(struct audio_hw *audio, char *message,
             return response_ok(response, response_size, id,
                                "{\"custom\":true,\"playing\":false}");
         cue = start_cue(audio, LE_CHIRP_LOW_HZ, LE_CHIRP_HIGH_HZ,
-                        LE_CHIRP_MS);
+                        LE_CHIRP_MS, LE_CHIRP_AMPLITUDE);
 
         if (cue < 0)
             return response_error(response, response_size, id,
@@ -3531,8 +3543,8 @@ static int handle_request(struct audio_hw *audio, char *message,
         return response_ok(response, response_size, id, "{\"playing\":true}");
     }
     if (!strcmp(command, "speak")) {
-        char text[512];
-        char escaped_text[1024];
+        char text[1024];
+        char escaped_text[2048];
         char request_id[64] = "";
         struct le_adapter *tts;
         char tts_response[LE_ADAPTER_MSG_MAX];
@@ -3569,7 +3581,7 @@ static int handle_request(struct audio_hw *audio, char *message,
         if (!tts)
             return response_error(response, response_size, id, "tts daemon unavailable");
         {
-            char args[1200];
+            char args[2400];
 
             if (request_id[0])
                 (void)snprintf(

@@ -41,6 +41,9 @@ int main(void)
     assert(!le_timezone_valid("UTC;reboot"));
     assert(!le_timezone_valid("<+04>-4"));
     assert(!le_timezone_valid("Europe/London\""));
+    assert(!le_timezone_valid("America/Chicago"));
+    assert(!le_timezone_valid("Etc/GMT+5"));
+    assert(!le_timezone_valid("US/Pacific"));
     memset(out, 'A', 64);
     out[63] = 0;
     assert(le_timezone_valid(out));

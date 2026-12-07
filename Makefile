@@ -176,6 +176,7 @@ test-mdns:
 	$(CC) -std=c99 -Wall -Wextra -Werror -Isrc/adapter tests/test_mdns_lease.c src/adapter/mdns_lease.c -o $(BUILD)/test-mdns-lease
 	./$(BUILD)/test-mdns-lease
 	python3 tests/test_mdns_supervisor.py
+	python3 tests/test_mdns_hostname.py
 	python3 tests/test_mdns_client.py
 	python3 tests/test_mdns_wyoming.py
 	python3 tests/test_mdns_esphome.py
@@ -588,6 +589,12 @@ $(BUILD)/test-timer-persistence: tests/test_timer_persistence.c \
 		src/adapter/adapter_server.c src/json.c src/log.c -o $@
 
 $(BUILD)/test-backend-linux-timers: tests/test_backend_linux_timers.c \
+	src/json.c src/log.c src/service_env.c
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) \
+		$(WARN) -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
+		-Isrc -Isrc/adapter $^ -o $@
+
+$(BUILD)/test-backend-linux-simulate: tests/test_backend_linux_simulate.c \
 	src/json.c src/log.c src/service_env.c
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) \
 		$(WARN) -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -1395,7 +1402,7 @@ clean:
 		$(BUILD)/test-networkd-health $(BUILD)/test-networkd-ap-scan \
 		$(BUILD)/test-backend-linux-wifi-emission \
 		$(BUILD)/test_network_recovery $(BUILD)/test-networkd-recovery \
-		$(BUILD)/test-backend-linux-timers $(BUILD)/test-backend-linux-playback $(BUILD)/test-factory-reset \
+		$(BUILD)/test-backend-linux-timers $(BUILD)/test-backend-linux-simulate $(BUILD)/test-backend-linux-playback $(BUILD)/test-factory-reset \
 		$(BUILD)/test-update-identity \
 		$(BUILD)/test-thermal-zone-selection \
 		$(BUILD)/test-light-sensor \

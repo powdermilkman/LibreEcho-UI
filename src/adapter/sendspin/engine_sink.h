@@ -160,6 +160,7 @@ private:
     SinkResult send_datagram(uint8_t type, const uint8_t* payload, uint32_t length,
                              int64_t deadline_us);
     // Receive one whole datagram, validated against the frozen framing.
+    int drain_stale_locked();
     SinkResult recv_datagram(uint8_t* type, const uint8_t** payload,
                              uint32_t* length, int64_t deadline_us);
 
