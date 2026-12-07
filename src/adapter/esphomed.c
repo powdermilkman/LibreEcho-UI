@@ -32,6 +32,7 @@
 #include "../dnd.h"
 #include "adapter.h"
 #include "esphome_ble_proxy.h"
+#include "esphome_ble_gatt.h"
 #include "../room_eq.h"
 #include <arpa/inet.h>
 #include <ctype.h>
@@ -233,7 +234,7 @@ struct state {
  /* Speech-reactive ring: ledd's setting (read back by the status poll, on until known), whether this
   * playback holds the speech pattern, and the loudest level not yet sent. */
  int speech_reactive,speech_on,speech_dirty;unsigned speech_level;uint64_t speech_sent;
- const char *config_path,*status_path,*control_path,*audio_path,*wake_path,*radio_path,*timer_path,*led_path,*mdns_path,*bus_path,*privacy_path,*sendspin_path,*media_status_path,*ca_path,*idme_path,*bt_address_path;
+ const char *config_path,*status_path,*control_path,*audio_path,*wake_path,*radio_path,*timer_path,*led_path,*mdns_path,*bus_path,*privacy_path,*sendspin_path,*media_status_path,*ca_path,*idme_path,*bt_address_path,*ble_gatt_socket;
  /* Optional room from web-config (#64), offered to Home Assistant as the suggested area when it adds this device. */
  char room[49];
  /* Light sensor file (--light-sensor, else the first readable TSL2540 als_lux); empty until found. */
@@ -304,7 +305,7 @@ struct state {
  int spoken_audio,spoken_sent;uint64_t spoken_refresh;
 };
 static void ble_state_flush(void);
-static struct state S;static struct le_ble_proxy B;static volatile sig_atomic_t running=1,reload_config;
+static struct state S;static struct le_ble_proxy B;static struct le_gatt G;static volatile sig_atomic_t running=1,reload_config;
 /* One waked restart at a time. waked is micd's only stream consumer and micd
  * offers it once, so the init script's restart bounces the pair (micd first).
  * The child is tracked so a second selection coalesces into one more run
@@ -747,7 +748,7 @@ static void user_cancel(const char *source){if(!S.turn)return;fprintf(stderr,"es
 static void wake_detected(uint64_t sample){voice_heard_now();if(S.turn==3&&S.pipeline&&!S.announcement&&S.active_wake){user_cancel("wake word");return;}(void)voice_start(sample,0);}
 /* Server-wake streaming ends with a stop request, never the on-device end-of-speech path. */
 static void stop_capture(const char *reason){if(S.server_turn)cancel_turn(reason);else capture_end();}
-static void client_close(unsigned i){struct client *c=&S.clients[i];if(c->fd>=0)close(c->fd);c->fd=-1;le_ble_proxy_close(&B,(int)i);if(S.owner==(int)i){cancel_turn("disconnected");S.owner=-1;timer_owner_end();}en_free(&c->noise);memset(c,0,sizeof *c);c->fd=-1;{int any=0;for(unsigned k=0;k<CLIENTS;k++)if(S.clients[k].fd>=0&&S.clients[k].hello)any=1;if(!any){S.inbox_count=0;S.spoken_audio=0;}}status_write();}
+static void client_close(unsigned i){struct client *c=&S.clients[i];if(c->fd>=0)close(c->fd);c->fd=-1;le_ble_proxy_close(&B,(int)i);le_gatt_client_close(&G,(int)i);if(S.owner==(int)i){cancel_turn("disconnected");S.owner=-1;timer_owner_end();}en_free(&c->noise);memset(c,0,sizeof *c);c->fd=-1;{int any=0;for(unsigned k=0;k<CLIENTS;k++)if(S.clients[k].fd>=0&&S.clients[k].hello)any=1;if(!any){S.inbox_count=0;S.spoken_audio=0;}}status_write();}
 /* VoiceAssistantAudioSettings (field 4): volume_multiplier = 1.0f (field 3)
  * keeps Home Assistant 2026.12+ from inheriting proto3's 0.0 default and
  * silencing microphone audio. */
@@ -778,7 +779,7 @@ static void completed(void){if(!S.tts_done)(void)announce_done(1);S.tts_done=1;i
 static int valid_proto(const void *p,size_t n){struct ep_reader r;struct ep_field f;ep_reader_init(&r,p,n);while(ep_next(&r,&f)>0){}return r.error?-1:0;}
 /* btd publishes the controller BD_ADDR; a proxy reports it so Home Assistant keys each Echo's Bluetooth scanner by its radio. */
 static int bt_address(char *out,size_t size){FILE *f=fopen(S.bt_address_path?S.bt_address_path:"/run/libreecho/bluetooth-address","r");char line[32];size_t n;if(!f)return -1;if(!fgets(line,sizeof line,f)){fclose(f);return -1;}fclose(f);n=strcspn(line,"\r\n");line[n]=0;if(n!=17||size<18)return -1;for(size_t i=0;i<17;i++){if(i%3==2?line[i]!=':':!isxdigit((unsigned char)line[i]))return -1;}memcpy(out,line,18);return 0;}
-static void device_info(struct client *c){unsigned char b[512];struct ep_writer w={b,sizeof b,0,0};ep_string(&w,2,S.name);ep_string(&w,3,S.mac);ep_string(&w,4,"2026.9.0");ep_string(&w,6,"radar-puffin");ep_string(&w,8,"libreecho.satellite");ep_string(&w,9,"0.14.0");ep_string(&w,12,"LibreEcho");ep_string(&w,13,S.friendly);if(S.room[0])ep_string(&w,16,S.room);ep_uint(&w,15,S.ble_proxy?LE_BLE_PROXY_FEATURES:0);if(S.ble_proxy){char bt[18];if(!bt_address(bt,sizeof bt))ep_string(&w,18,bt);}ep_uint(&w,17,61);ep_uint(&w,19,1);ep_uint(&w,26,!S.provisioned);(void)send_writer(c,10,&w);}
+static void device_info(struct client *c){unsigned char b[512];struct ep_writer w={b,sizeof b,0,0};ep_string(&w,2,S.name);ep_string(&w,3,S.mac);ep_string(&w,4,"2026.9.0");ep_string(&w,6,"radar-puffin");ep_string(&w,8,"libreecho.satellite");ep_string(&w,9,"0.14.0");ep_string(&w,12,"LibreEcho");ep_string(&w,13,S.friendly);if(S.room[0])ep_string(&w,16,S.room);ep_uint(&w,15,S.ble_proxy?LE_BLE_PROXY_FEATURES|LE_GATT_FEATURES:0);if(S.ble_proxy){char bt[18];if(!bt_address(bt,sizeof bt))ep_string(&w,18,bt);}ep_uint(&w,17,61);ep_uint(&w,19,1);ep_uint(&w,26,!S.provisioned);(void)send_writer(c,10,&w);}
 /* User-defined ESPHome services (#397): Home Assistant automations call announce, play_sound and
  * set_ring. Each call is validated here, then sent to the daemon command the web UI and voice path
  * already use: audiod speak (which goes through ttsd), audiod sample (bundled sounds) and ledd pattern.
@@ -1246,6 +1247,8 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  if(type==1){if(c->hello)return -1;ep_uint(&w,1,1);ep_uint(&w,2,14);ep_string(&w,3,"LibreEcho 0.14.0");ep_string(&w,4,S.name);c->hello=1;c->deadline=S.now+120000;status_write();ha_seen_note();return send_writer(c,2,&w);}
  if(type==3)return 0;/* Legacy Auth is obsolete; pinned client does not await it. */
  if(!c->hello)return -1;
+ /* Bluetooth proxy connections (BluetoothDeviceRequest and GATT, 68-88): only while the proxy is on. */
+ if(S.ble_proxy){int rc=le_gatt_message(&G,(int)idx,type,p,n,S.now);if(rc)return rc<0?-1:0;}
  switch(type){case 7:return send_msg(c,8,NULL,0);case 8:return 0;case 5:if(send_msg(c,6,NULL,0))return -1;c->closing=1;return 0;case 9:device_info(c);return 0;case 11:entities(c);return 0;
  /* The lux state goes once on subscribe, then only from light_poll: all_states() runs on every adapter status change.
   * Only clients whose entity list carried the sensor get it (a late-found sensor waits for the next list). */
@@ -1436,6 +1439,7 @@ static void intercom_tick(void){
   e=le_intercom_check(&S.ic,S.now);if(e==LE_INTERCOM_END_PEER_LOST&&S.ic_phase==2&&S.now-S.ic.started_ms<INTERCOM_ANSWER_MS)e=LE_INTERCOM_RUNNING;
   if(e!=LE_INTERCOM_RUNNING)intercom_hang_up(le_intercom_end_name(e),e!=LE_INTERCOM_END_PEER_LOST&&e!=LE_INTERCOM_END_PEER_HUNG_UP);}
  intercom_send_tick();intercom_play_tick();}
+static int gatt_send(void *ctx,int client,unsigned type,const unsigned char *p,size_t n){(void)ctx;if(client<0||client>=CLIENTS||S.clients[client].fd<0||!S.clients[client].hello)return -1;return send_msg(&S.clients[client],type,p,n);}
 static void ble_state_flush(void){unsigned char out[16];size_t m;if(B.owner<0)return;m=le_ble_proxy_state_message(&B,out,sizeof out);if(m)(void)send_msg(&S.clients[B.owner],LE_BLE_PROXY_MSG_STATE,out,m);}
 static void ble_job_done(struct io *j,int rc){int ok=0;if(j->kind==LE_BLE_JOB_LEASE&&j->target){char mode[16]="";if(rc>0){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);if(json_get_string(j->rx,"mode",mode,sizeof mode)<=0)mode[0]=0;}le_ble_proxy_lease_result(&B,ok,!strcmp(mode,"active"));ble_state_flush();ok=0;}if(rc>0&&j->kind==LE_BLE_JOB_POLL){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);if(ok){unsigned char out[2048];size_t m=le_ble_proxy_poll_result(&B,j->rx,j->rx_n,out,sizeof out);if(m&&B.owner>=0)(void)send_msg(&S.clients[B.owner],LE_BLE_PROXY_MSG_RAW_ADVS,out,m);}}io_close(j);}
 static void ble_tick(void){char args[160];for(unsigned n=0;n<3;n++){int k=le_ble_proxy_due(&B,S.now,args,sizeof args);if(!k)break;int start=k==LE_BLE_JOB_LEASE&&!strncmp(args,"{\"enabled\":true",15);if(job(LE_ADAPTER_BLUETOOTH_SOCK,k==LE_BLE_JOB_LEASE?"proxy_scan":"adverts",args,k,start)<0&&start){le_ble_proxy_lease_result(&B,0,0);ble_state_flush();}}}
@@ -1555,7 +1559,7 @@ static int load_configuration(void){char b[16384],key[45],mac[64],name[64],wake[
  /* Speech text sensors (#398) are off unless the owner sets esphome_speech_text_sensors; turning them off drops what was held. */
  {int speech=0;(void)json_get_bool(b,"esphome_speech_text_sensors",&speech);S.speech_text=speech!=0;if(!S.speech_text){text_set(TEXT_TRANSCRIPT_KEY,"");text_set(TEXT_REPLY_KEY,"");}}
  /* Bluetooth proxy (#496) is experimental and off unless the owner sets esphome_bluetooth_proxy: no advertised feature flags, no subscription, no btd scan. */
- {int ble=0;(void)json_get_bool(b,"esphome_bluetooth_proxy",&ble);S.ble_proxy=ble>0;if(!S.ble_proxy)for(unsigned i=0;i<(unsigned)(sizeof S.clients/sizeof S.clients[0]);i++)le_ble_proxy_close(&B,(int)i);}
+ {int ble=0;(void)json_get_bool(b,"esphome_bluetooth_proxy",&ble);S.ble_proxy=ble>0;if(!S.ble_proxy)le_gatt_close_all(&G);if(!S.ble_proxy)for(unsigned i=0;i<(unsigned)(sizeof S.clients/sizeof S.clients[0]);i++)le_ble_proxy_close(&B,(int)i);}
  /* Room level sensor (#399) is off unless the owner sets esphome_room_level_sensor; a reload restarts the window. */
  {int knock=0;(void)json_get_bool(b,"knock_commands",&knock);S.knock_commands=knock!=0;}
  {int room=0;(void)json_get_bool(b,"esphome_room_level_sensor",&room);S.room_level_sensor=room!=0;S.level_known=S.level_sent_ok=0;S.level_n=0;S.level_sum=0;}
@@ -1600,7 +1604,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  for(int i=1;i<argc;i++){const char *v=i+1<argc?argv[i+1]:NULL;if(!strcmp(argv[i],"--plaintext")){S.plaintext=1;continue;}if(!v)return 2;
  if(!strcmp(argv[i],"--port")){char *end;unsigned long p=strtoul(v,&end,10);if(*end||p<1||p>65535)return 2;port=(unsigned)p;}
  else if(!strcmp(argv[i],"--bind")||!strcmp(argv[i],"--listen"))bind_addr=v;else if(!strcmp(argv[i],"--config"))S.config_path=v;else if(!strcmp(argv[i],"--status-file"))S.status_path=v;else if(!strcmp(argv[i],"--ha-seen-file")){if(strlen(v)>=sizeof S.ha_seen_path)return 2;snprintf(S.ha_seen_path,sizeof S.ha_seen_path,"%s",v);}else if(!strcmp(argv[i],"--control-socket"))S.control_path=v;
- else if(!strcmp(argv[i],"--audio-socket"))S.audio_path=v;else if(!strcmp(argv[i],"--agent-socket"))S.agent_path=v;else if(!strcmp(argv[i],"--wake-socket"))S.wake_path=v;else if(!strcmp(argv[i],"--radio-socket"))S.radio_path=v;else if(!strcmp(argv[i],"--timer-socket"))S.timer_path=v;else if(!strcmp(argv[i],"--led-socket"))S.led_path=v;else if(!strcmp(argv[i],"--mic-socket"))S.mic_path=v;else if(!strcmp(argv[i],"--mdns-socket"))S.mdns_path=v;else if(!strcmp(argv[i],"--button-socket")){if(strlen(v)>=sizeof S.button_path)return 2;snprintf(S.button_path,sizeof S.button_path,"%s",v);}else if(!strcmp(argv[i],"--audio-bus"))S.bus_path=v;else if(!strcmp(argv[i],"--intercom-port"))S.ic_port=(unsigned)atoi(v);else if(!strcmp(argv[i],"--intercom-peer-port"))S.ic_peer_port=(unsigned)atoi(v);else if(!strcmp(argv[i],"--privacy-state"))S.privacy_path=v;else if(!strcmp(argv[i],"--bluetooth-address"))S.bt_address_path=v;else if(!strcmp(argv[i],"--sendspin-socket"))S.sendspin_path=v;else if(!strcmp(argv[i],"--media-status"))S.media_status_path=v;else if(!strcmp(argv[i],"--tls-ca"))S.ca_path=v;else if(!strcmp(argv[i],"--idme-root"))S.idme_path=v;else if(!strcmp(argv[i],"--waked-init"))S.wake_init_path=v;
+ else if(!strcmp(argv[i],"--audio-socket"))S.audio_path=v;else if(!strcmp(argv[i],"--agent-socket"))S.agent_path=v;else if(!strcmp(argv[i],"--wake-socket"))S.wake_path=v;else if(!strcmp(argv[i],"--radio-socket"))S.radio_path=v;else if(!strcmp(argv[i],"--timer-socket"))S.timer_path=v;else if(!strcmp(argv[i],"--led-socket"))S.led_path=v;else if(!strcmp(argv[i],"--mic-socket"))S.mic_path=v;else if(!strcmp(argv[i],"--mdns-socket"))S.mdns_path=v;else if(!strcmp(argv[i],"--button-socket")){if(strlen(v)>=sizeof S.button_path)return 2;snprintf(S.button_path,sizeof S.button_path,"%s",v);}else if(!strcmp(argv[i],"--audio-bus"))S.bus_path=v;else if(!strcmp(argv[i],"--intercom-port"))S.ic_port=(unsigned)atoi(v);else if(!strcmp(argv[i],"--intercom-peer-port"))S.ic_peer_port=(unsigned)atoi(v);else if(!strcmp(argv[i],"--privacy-state"))S.privacy_path=v;else if(!strcmp(argv[i],"--bluetooth-address"))S.bt_address_path=v;else if(!strcmp(argv[i],"--ble-gatt-socket"))S.ble_gatt_socket=v;else if(!strcmp(argv[i],"--sendspin-socket"))S.sendspin_path=v;else if(!strcmp(argv[i],"--media-status"))S.media_status_path=v;else if(!strcmp(argv[i],"--tls-ca"))S.ca_path=v;else if(!strcmp(argv[i],"--idme-root"))S.idme_path=v;else if(!strcmp(argv[i],"--waked-init"))S.wake_init_path=v;
  else if(!strcmp(argv[i],"--light-sensor")){if(!v[0]||strlen(v)>=sizeof S.light_path)return 2;snprintf(S.light_path,sizeof S.light_path,"%s",v);}
  else if(!strcmp(argv[i],"--update-root")){if(!v[0]||strlen(v)>=sizeof S.update_root)return 2;snprintf(S.update_root,sizeof S.update_root,"%s",v);}
  else if(!strcmp(argv[i],"--update-helper")){if(!v[0]||strlen(v)>=sizeof S.update_helper)return 2;snprintf(S.update_helper,sizeof S.update_helper,"%s",v);}
@@ -1608,6 +1612,8 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  else if(!strcmp(argv[i],"--name")){if(strlen(v)>=sizeof S.name)return 2;snprintf(S.name,sizeof S.name,"%s",v);}else if(!strcmp(argv[i],"--mac")){if(normalize_mac(v,S.mac))return 2;}
  else if(!strcmp(argv[i],"--turn-timeout-ms")){char *end;unsigned long p=strtoul(v,&end,10);if(*end||p<100||p>120000)return 2;S.turn_limit=p;}else return 2;i++;}
  if(!S.ic_port||S.ic_port>65535||S.ic_peer_port>65535)return 2;if(!S.ic_peer_port)S.ic_peer_port=S.ic_port;
+ /* --ble-gatt-socket: a fake peripheral on an AF_UNIX socket stands in for the radio (tests). */
+ le_gatt_init(&G,gatt_send,S.ble_gatt_socket?le_gatt_open_unix:le_gatt_open_l2cap,(void*)S.ble_gatt_socket);
  ha_seen_load();if(le_voice_ns_init(&S.ns,LE_VOICE_NS_DEFAULT_ATTENUATION_DB))return 1;
  /* A hold left by a crashed predecessor goes at once (the engine also ages it out). */
  duck_paths();if(S.duck_hold_path[0])(void)unlink(S.duck_hold_path);
@@ -1634,7 +1640,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  if(S.now>=S.settings_poll+SETTINGS_POLL_MS){S.settings_poll=S.now;voice_sounds_poll();hs_poll();(void)job(S.led_path,"status","{}",10,0);(void)job(S.wake_path,"status","{}",11,0);(void)job(S.agent_path,"voice_history_generation","{}",HISTORY_GENERATION_KIND,0);room_poll();}
  if(S.now>=S.last_status_poll+250){S.last_status_poll=S.now;privacy_poll();light_poll();media_poll();wifi_poll();update_poll();hs_sunrise_tick();(void)job(S.audio_path,"status","{}",1,0);(void)job(S.radio_path,"status","{}",2,0);}
  if(S.now>=S.sendspin_poll+SENDSPIN_POLL_MS){S.sendspin_poll=S.now;if(job(S.sendspin_path,"status","{}",JOB_SENDSPIN,0)&&++S.sendspin_misses>=3)S.sendspin_connected=S.sendspin_playing=0;}
- jobs_tick();media_volume_tick();wake_restart_tick();wake_install_tick();ble_tick();led_tick();dnd_sync();action_ring_tick();spoken_audio_tick();stop_arm_tick();level_tick();activity_tick();
+ jobs_tick();media_volume_tick();wake_restart_tick();wake_install_tick();ble_tick();le_gatt_tick(&G,S.now);led_tick();dnd_sync();action_ring_tick();spoken_audio_tick();stop_arm_tick();level_tick();activity_tick();
 voice_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
  stream_tick(&S.mic,1);stream_tick(&S.wake,0);control_tick();capture_tick();intercom_tick();sleep_tick();
  if(!S.turn&&S.owner>=0)(void)server_listen_start();
@@ -1652,7 +1658,7 @@ voice_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake
  mdns_tick(port);
  }
  S.ready=0;{int back=le_sleep_cancel(&S.sleep);if(back>=0){uint64_t limit=S.now+500;media_volume_send(back);while(S.now<limit){jobs_tick();(void)poll(NULL,0,10);S.now=now_ms();}}}
- for(unsigned i=0;i<CLIENTS;i++)client_close(i);
+ le_gatt_close_all(&G);for(unsigned i=0;i<CLIENTS;i++)client_close(i);
  close(listener);if(S.button_fd>=0){close(S.button_fd);unlink(S.button_path);S.button_fd=-1;}intercom_hang_up("exit",1);intercom_bus_close();io_close(&S.wake);io_close(&S.mic);esp_playback_close(&S.playback);duck_release();if(S.mdns_fd>=0)close(S.mdns_fd);if(S.control_fd>=0){close(S.control_fd);(void)unlink(S.control_path);}
  /* No new owners/events during shutdown. Retire unsent jobs, settle sent
   * ones, then clear via the reserved slot. Adapter outage must not hang exit;

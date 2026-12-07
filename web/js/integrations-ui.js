@@ -34,7 +34,7 @@ function homeAssistantSetupLink(url) {
  */
 const HOME_ASSISTANT_OPTIONS=[
   ['server_wake','Wake word in Home Assistant','Home Assistant listens for the wake word instead of this device. The microphone audio is streamed to Home Assistant all the time.','feature'],
-  ['bluetooth_proxy','Bluetooth proxy (experimental)','Passes nearby Bluetooth Low Energy advertisements to Home Assistant.','feature'],
+  ['bluetooth_proxy','Bluetooth proxy (experimental)','Passes nearby Bluetooth Low Energy advertisements to Home Assistant and lets it connect to BLE devices.','feature'],
   ['speech_text_sensors','Transcript sensors','Adds Last transcript and Last reply sensors. What was said becomes visible in Home Assistant.','sensor'],
   ['room_level_sensor','Room level','Adds a sound level sensor in dBFS. No audio leaves the device for it.','sensor'],
   ['sound_activity_sensor','Sound activity','Adds Sound activity (quiet, some or busy) and Restlessness sensors from the room level. No audio leaves the device.','sensor'],
