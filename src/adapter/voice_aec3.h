@@ -34,6 +34,20 @@ int le_voice_aec3_process(void *aec3, const int16_t *microphone,
 int le_voice_aec3_stats(void *aec3, double *erle_db, int *delay_ms);
 void le_voice_aec3_destroy(void *aec3);
 
+/*
+ * Per-microphone cancelling (a dev setting): one AEC3 over `channels`
+ * microphone lanes at once, before the beamformer.  Each lane gets its own
+ * linear filter; AEC3 computes one suppression gain for all of them, so the
+ * lanes keep their phase relationship for beamforming.  No noise
+ * suppression and no high-pass here (micd already high-passes each lane):
+ * those run once on the beam afterwards.  Frames are 160 samples per lane,
+ * interleaved; at most LE_VOICE_AEC3_MAX_LANES lanes.
+ */
+#define LE_VOICE_AEC3_MAX_LANES 7
+void *le_voice_aec3_create_lanes(int voice_scale, int channels);
+int le_voice_aec3_process_lanes(void *aec3, const int16_t *microphones,
+                                const int16_t *reference, int16_t *output);
+
 #ifdef __cplusplus
 }
 #endif

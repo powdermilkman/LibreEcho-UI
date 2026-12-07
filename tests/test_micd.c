@@ -634,6 +634,143 @@ int main(void)
     }
     {
         /*
+         * Dev settings: per-microphone echo cancelling hands a client that
+         * asks for "lanes" the microphone lanes instead of the beam, and
+         * takes the client's beam view back; switching it off ends the
+         * stream so the client reconnects for the beam.  The ring-follow
+         * flag rides along with the beams.
+         */
+        static const char lanes_request[] =
+            "{\"v\":1,\"id\":38,\"cmd\":\"stream_mono\","
+            "\"args\":{\"defer_gain\":true,\"lanes\":true}}\n";
+        struct sockaddr_un address;
+        char header[1024];
+        unsigned char pcm[4 * 2 * 160];
+        size_t used = 0, got = 0;
+        int ended = 0;
+        ssize_t n;
+
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "beam_report",
+                              "{\"selected_deg\":0,\"power\":[1],"
+                              "\"floor\":[1]}",
+                              response, sizeof(response)) ==
+              LE_ADAPTER_ERR_REJECTED);
+        le_adapter_close(adapter);
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "status", "{}", response,
+                              sizeof(response)) == LE_ADAPTER_OK);
+        CHECK(strstr(response, "\"microphone_lane_aec\":false") != NULL);
+        CHECK(strstr(response, "\"ring_follow_voice\":false") != NULL);
+        le_adapter_close(adapter);
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "set_lane_aec", "{\"enabled\":true}",
+                              response, sizeof(response)) == LE_ADAPTER_OK);
+        CHECK(strstr(response, "\"microphone_lane_aec\":true") != NULL);
+        le_adapter_close(adapter);
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "set_ring_follow", "{\"enabled\":true}",
+                              response, sizeof(response)) == LE_ADAPTER_OK);
+        CHECK(strstr(response, "\"ring_follow_voice\":true") != NULL);
+        le_adapter_close(adapter);
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "set_ring_follow", "{\"enabled\":1}",
+                              response, sizeof(response)) ==
+              LE_ADAPTER_ERR_REJECTED);
+        le_adapter_close(adapter);
+        for (i = 0; i < 100; ++i) {
+            adapter = le_adapter_connect(socket_path, 250);
+            CHECK(adapter != NULL);
+            CHECK(le_adapter_call(adapter, "status", "{}", response,
+                                  sizeof(response)) == LE_ADAPTER_OK);
+            le_adapter_close(adapter);
+            adapter = NULL;
+            if (strstr(response, "\"capture\":{\"active\":false"))
+                break;
+            nanosleep(&pause_time, NULL);
+        }
+        stream_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        CHECK(stream_fd >= 0);
+        memset(&address, 0, sizeof(address));
+        address.sun_family = AF_UNIX;
+        strncpy(address.sun_path, socket_path, sizeof(address.sun_path) - 1);
+        CHECK(connect(stream_fd, (struct sockaddr *)&address,
+                      sizeof(address)) == 0);
+        CHECK(write(stream_fd, lanes_request, strlen(lanes_request)) ==
+              (ssize_t)strlen(lanes_request));
+        while (used + 1 < sizeof(header) &&
+               read(stream_fd, header + used, 1) == 1 &&
+               header[used++] != '\n')
+            ;
+        header[used] = '\0';
+        CHECK(strstr(header, "\"ok\":true") != NULL);
+        CHECK(strstr(header, "\"lanes\":true") != NULL);
+        CHECK(strstr(header, "\"channels\":4") != NULL);
+        CHECK(strstr(header, "\"mic_mask\":27") != NULL);
+        CHECK(strstr(header, "\"digital_gain_applied\":false") != NULL);
+        while (got < sizeof(pcm)) {
+            n = read(stream_fd, pcm, sizeof(pcm) - got);
+            if (n <= 0)
+                break;
+            got += (size_t)n;
+        }
+        CHECK(got == sizeof(pcm));
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "beam_report",
+                              "{\"selected_deg\":90,\"locked\":true,"
+                              "\"hold\":false,\"switches\":3,"
+                              "\"held_switches\":0,"
+                              "\"power\":[1,1,1,1,1,1,1,1,1,1,1,1],"
+                              "\"floor\":[1,1,1,1,1,1,1,1,1,1,1,1]}",
+                              response, sizeof(response)) == LE_ADAPTER_OK);
+        le_adapter_close(adapter);
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "beams", "{}", response,
+                              sizeof(response)) == LE_ADAPTER_OK);
+        le_adapter_close(adapter);
+        CHECK(strstr(response, "\"running\":true") != NULL);
+        CHECK(strstr(response, "\"ring_follow\":true") != NULL);
+        CHECK(strstr(response, "\"source\":\"per-microphone-aec\"") != NULL);
+        CHECK(strstr(response, "\"selected_deg\":90") != NULL);
+        CHECK(strstr(response, "\"locked\":true") != NULL);
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "status", "{}", response,
+                              sizeof(response)) == LE_ADAPTER_OK);
+        CHECK(strstr(response, "\"lanes_streaming\":true") != NULL);
+        le_adapter_close(adapter);
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "set_lane_aec", "{\"enabled\":false}",
+                              response, sizeof(response)) == LE_ADAPTER_OK);
+        le_adapter_close(adapter);
+        adapter = NULL;
+        for (i = 0; i < 400 && !ended; ++i) {
+            n = read(stream_fd, pcm, sizeof(pcm));
+            if (n <= 0)
+                ended = 1;
+        }
+        CHECK(ended);
+        close(stream_fd);
+        stream_fd = -1;
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "set_ring_follow", "{\"enabled\":false}",
+                              response, sizeof(response)) == LE_ADAPTER_OK);
+        le_adapter_close(adapter);
+        adapter = NULL;
+        puts("micd: per-microphone cancelling streams the lanes, takes the "
+             "client's beams back and ends the stream when switched off");
+    }
+    {
+        /*
          * A capture that cannot open (busy PCM, missing endpoint) exits with
          * no audio. The client must get an error, not an OK header followed
          * by an empty stream, which looks like a working microphone.

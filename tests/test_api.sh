@@ -658,6 +658,14 @@ curl -fsS "$URL/api/v1/audio" | grep -q '"microphone_null":true'
 code=$(curl -sS -o /tmp/le-null-invalid.out -w '%{http_code}' -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"microphone_null":"yes"}')
 [ "$code" = 400 ] || { echo "microphone_null accepted a non-boolean ($code)" >&2; exit 1; }
 curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"microphone_null":false}' | grep -q '"microphone_null":false'
+# Microphone dev settings: per-microphone echo cancelling and the ring following voice, off by default.
+curl -fsS "$URL/api/v1/audio" | jq -e '.data.microphone_lane_aec == false and .data.ring_follow_voice == false' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"microphone_lane_aec":true,"ring_follow_voice":true}' | jq -e '.data.microphone_lane_aec and .data.ring_follow_voice' >/dev/null
+for bad in '{"microphone_lane_aec":"yes"}' '{"ring_follow_voice":1}'; do
+  code=$(curl -sS -o /tmp/le-micdev-bad.out -w '%{http_code}' -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data "$bad")
+  [ "$code" = 400 ] || { echo "audio accepted $bad ($code)" >&2; exit 1; }
+done
+curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"microphone_lane_aec":false,"ring_follow_voice":false}' | jq -e '.data.microphone_lane_aec == false and .data.ring_follow_voice == false' >/dev/null
 # Microphone mixing: beamformer by default, persisted choice, unknown mode rejected.
 curl -fsS "$URL/api/v1/audio" | grep -q '"microphone_mix":"beamformer"'
 curl -fsS -X PUT "$URL/api/v1/audio" -H "$CSRF" -H 'Content-Type: application/json' --data '{"microphone_mix":"average"}' | grep -q '"microphone_mix":"average"'

@@ -5,6 +5,7 @@
 #include "voice_dsp.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -95,6 +96,32 @@ struct beam_view {
      */
     volatile int lock_azimuth;
     volatile long long lock_until_ms;
+    /*
+     * Dev settings.  lane_aec: a client that can cancel echo itself on each
+     * microphone (waked, built with AEC3) gets the lanes instead of the beam,
+     * and runs the beamformer after cancelling; it reports its beam view
+     * back with "beam_report" (ext below).  ring_follow: ledd points the ring
+     * at the loudest beam whenever someone talks, no wake needed; micd only
+     * keeps the flag and reports it with the beams.
+     */
+    volatile int lane_aec;
+    volatile int ring_follow;
+    volatile int lanes_streaming;
+    /* The client's beam view while it streams lanes; its own seqlock,
+     * written only by the main process. */
+    struct {
+        volatile unsigned int seq;
+        unsigned int beam_count;
+        float power[LE_BEAM_MAX_BEAMS];
+        float floor[LE_BEAM_MAX_BEAMS];
+        int selected_deg;
+        int locked;
+        int hold;
+        unsigned long switches;
+        unsigned long held_switches;
+        unsigned long reports;
+        long long updated_ms;
+    } ext;
 };
 
 static struct beam_view *beam_view;
@@ -174,6 +201,52 @@ static int bool_from_json(const char *text, const char *key, int *value)
 #define MIX_CONFIG_MAX_BYTES 16384
 
 /*
+ * A JSON array of numbers named by "key": up to max values into out.
+ * Returns how many were read, or -1 when the key is absent or malformed.
+ */
+static int float_array_from_json(const char *text, const char *key,
+                                 float *out, int max)
+{
+    const char *p;
+    int count = 0;
+
+    if (!text || !key || !out || !(p = strstr(text, key)))
+        return -1;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t')
+        ++p;
+    if (*p++ != ':')
+        return -1;
+    while (*p == ' ' || *p == '\t')
+        ++p;
+    if (*p++ != '[')
+        return -1;
+    for (;;) {
+        char *end;
+        double value;
+
+        while (*p == ' ' || *p == '\t')
+            ++p;
+        if (*p == ']')
+            return count;
+        if (count == max)
+            return -1;
+        errno = 0;
+        value = strtod(p, &end);
+        if (errno || end == p || value != value)
+            return -1;
+        out[count++] = (float)value;
+        p = end;
+        while (*p == ' ' || *p == '\t')
+            ++p;
+        if (*p == ',')
+            ++p;
+        else if (*p != ']')
+            return -1;
+    }
+}
+
+/*
  * The integer named by "key" in a JSON object, which must be within
  * [-1, MIC_LOGICAL_CHANNELS - 1]; -1 is the automatic lane.  Returns -1 when
  * the key is absent or the value is out of range, otherwise 0 with *lane set.
@@ -234,7 +307,8 @@ static int lane_from_json(const char *text, const char *key, int *lane)
 }
 
 /* The owner's saved mix mode, lane and null from LE_MIC_CONFIG, read once at start-up. */
-static void saved_mix_settings(int *mode, int *lane, int *null_enabled)
+static void saved_mix_settings(int *mode, int *lane, int *null_enabled,
+                               int *lane_aec, int *ring_follow)
 {
     const char *path = getenv("LE_MIC_CONFIG");
     static char text[MIX_CONFIG_MAX_BYTES];
@@ -245,6 +319,8 @@ static void saved_mix_settings(int *mode, int *lane, int *null_enabled)
     *mode = LE_MIC_MIX_BEAMFORMER;
     *lane = -1;
     *null_enabled = 0;
+    *lane_aec = 0;
+    *ring_follow = 0;
     if (path && path[0] && (file = fopen(path, "r"))) {
         used = fread(text, 1, sizeof(text) - 1, file);
         (void)fclose(file);
@@ -257,6 +333,10 @@ static void saved_mix_settings(int *mode, int *lane, int *null_enabled)
         *lane = value;
     if (bool_from_json(text, "\"microphone_null\"", &value) == 0)
         *null_enabled = value;
+    if (bool_from_json(text, "\"microphone_lane_aec\"", &value) == 0)
+        *lane_aec = value;
+    if (bool_from_json(text, "\"ring_follow_voice\"", &value) == 0)
+        *ring_follow = value;
 }
 
 static long long monotonic_ms(void)
@@ -382,10 +462,43 @@ static int format_beams(char *buffer, size_t size)
     }
     if (tries == 100)
         return -1;
+    /* Lanes streamed to a client that cancels per microphone: its beam
+     * view, while it keeps reporting. */
+    if (v.running && v.lanes_streaming) {
+        int fresh = 0;
+
+        for (tries = 0; tries < 100; ++tries) {
+            seq = beam_view->ext.seq;
+            __sync_synchronize();
+            fresh = beam_view->ext.reports > 0 &&
+                    monotonic_ms() - beam_view->ext.updated_ms < 1000 &&
+                    beam_view->ext.beam_count == v.beam_count;
+            if (fresh) {
+                memcpy(v.power, (const void *)beam_view->ext.power,
+                       sizeof(v.power));
+                memcpy(v.floor, (const void *)beam_view->ext.floor,
+                       sizeof(v.floor));
+                v.selected_deg = beam_view->ext.selected_deg;
+                v.locked = beam_view->ext.locked;
+                v.hold = beam_view->ext.hold;
+                v.switches = beam_view->ext.switches;
+                v.held_switches = beam_view->ext.held_switches;
+                v.hops = beam_view->ext.reports;
+                v.updated_ms = beam_view->ext.updated_ms;
+            }
+            __sync_synchronize();
+            if (!(seq & 1U) && seq == beam_view->ext.seq)
+                break;
+        }
+        if (!fresh)
+            v.running = 0;
+    }
     if (!v.running || v.beam_count == 0 || v.beam_count > LE_BEAM_MAX_BEAMS) {
         n = snprintf(buffer, size,
-                     "{\"running\":false,\"reason\":\"no beamformed stream is "
-                     "running; the wake word service starts one\"}");
+                     "{\"running\":false,\"ring_follow\":%s,"
+                     "\"reason\":\"no beamformed stream is "
+                     "running; the wake word service starts one\"}",
+                     v.ring_follow ? "true" : "false");
         return n < 0 || (size_t)n >= size ? -1 : n;
     }
     for (b = 0; b < v.beam_count; ++b) {
@@ -408,7 +521,8 @@ static int format_beams(char *buffer, size_t size)
     while (doa < 0.0) doa += 360.0;
     while (doa >= 360.0) doa -= 360.0;
     n = snprintf(buffer, size,
-                 "{\"running\":true,\"age_ms\":%lld,\"hops\":%lu,"
+                 "{\"running\":true,\"ring_follow\":%s,\"source\":\"%s\","
+                 "\"age_ms\":%lld,\"hops\":%lu,"
                  "\"hop_ms\":8,\"switches\":%lu,"
                  "\"reference\":\"0 deg front (volume down), clockwise viewed "
                  "from above\",\"selected_deg\":%d,\"locked\":%s,"
@@ -417,6 +531,8 @@ static int format_beams(char *buffer, size_t size)
                  "\"reduction_db\":%.1f},"
                  "\"doa_deg\":%.1f,\"peak_db\":%.1f,\"contrast_db\":%.1f,"
                  "\"beams\":[",
+                 v.ring_follow ? "true" : "false",
+                 v.lanes_streaming ? "per-microphone-aec" : "micd",
                  monotonic_ms() - v.updated_ms, v.hops, v.switches,
                  v.selected_deg, v.locked ? "true" : "false",
                  v.hold ? "true" : "false", v.held_switches,
@@ -1006,6 +1122,8 @@ static int format_status(char *buffer, size_t size,
         "\"pipeline\":{\"stage\":\"fixed-beam-select\","
         "\"microphone_mix\":\"%s\",\"microphone_lane\":%d,"
         "\"microphone_null\":%s,"
+        "\"microphone_lane_aec\":%s,\"lanes_streaming\":%s,"
+        "\"ring_follow_voice\":%s,"
         "\"beams\":%d,\"fft\":%d,\"hop\":%d,"
         "\"beam_design\":\"superdirective, white-noise gain >= -3 dB\","
         "\"highpass_hz\":80,\"highpass_order\":2,"
@@ -1022,6 +1140,9 @@ static int format_status(char *buffer, size_t size,
         count, count == MIC_LOGICAL_CHANNELS ? "true" : "false",
         mics, le_mic_mix_name(current_mix_mode()), current_mix_lane(),
         beam_view && beam_view->null_enabled ? "true" : "false",
+        beam_view && beam_view->lane_aec ? "true" : "false",
+        beam_view && beam_view->lanes_streaming ? "true" : "false",
+        beam_view && beam_view->ring_follow ? "true" : "false",
         LE_BEAM_DEFAULT_BEAMS, LE_BEAM_FFT, LE_BEAM_HOP, occluded);
     return n < 0 || (size_t)n >= size ? -1 : n;
 }
@@ -1105,7 +1226,11 @@ static int relay_capture(int client_fd, const struct micd_config *config)
     return count < 0 ? -1 : 0;
 }
 
-static pid_t start_capture(const struct micd_config *config, int output_fd)
+/* The child closes the client's socket and the pipe's read end, so the
+   client sees the stream end as soon as the worker closes its copy, even if
+   something the capture started outlives it. */
+static pid_t start_capture(const struct micd_config *config, int output_fd,
+                           int client_fd, int read_fd)
 {
     pid_t capture = fork();
 
@@ -1124,6 +1249,10 @@ static pid_t start_capture(const struct micd_config *config, int output_fd)
             NULL
         };
 
+        if (client_fd > STDERR_FILENO)
+            close(client_fd);
+        if (read_fd > STDERR_FILENO)
+            close(read_fd);
         if (dup2(output_fd, STDOUT_FILENO) < 0)
             _exit(127);
         if (output_fd != STDOUT_FILENO)
@@ -1142,7 +1271,7 @@ static pid_t start_capture(const struct micd_config *config, int output_fd)
 static int relay_capture_mono(int client_fd, unsigned long id,
                               const char *header, size_t header_size,
                               const struct micd_config *config,
-                              int defer_gain)
+                              int defer_gain, int lanes_ok, int lanes)
 {
     static const uint8_t identity_map[LE_VOICE_LOGICAL_CHANNELS] =
         {0, 1, 2, 3, 4, 5, 6};
@@ -1155,7 +1284,9 @@ static int relay_capture_mono(int client_fd, unsigned long id,
     unsigned int lane_occluded_seen = 0;
     unsigned int mix_lanes;
     unsigned char input[LE_VOICE_RAW_FRAME_BYTES * 256];
-    int16_t output[256];
+    /* One sample per frame, or one per selected lane in lanes mode. */
+    int16_t output[256 * LE_VOICE_LOGICAL_CHANNELS];
+    unsigned int lane_count = 1;
     int miccal[LE_VOICE_LOGICAL_CHANNELS];
     size_t pending = 0;
     int pipe_fds[2];
@@ -1170,7 +1301,7 @@ static int relay_capture_mono(int client_fd, unsigned long id,
 
     if (pipe(pipe_fds) < 0)
         return -1;
-    capture = start_capture(config, pipe_fds[1]);
+    capture = start_capture(config, pipe_fds[1], client_fd, pipe_fds[0]);
     if (capture < 0) {
         close(pipe_fds[0]);
         close(pipe_fds[1]);
@@ -1198,6 +1329,21 @@ static int relay_capture_mono(int client_fd, unsigned long id,
     le_mic_watch_init(&lane_watch);
     mix_mask = beam_mic_mask();
     mix_lanes = mix_mask;
+    if (lanes) {
+        unsigned int lane;
+
+        lane_count = 0;
+        for (lane = 0; lane < LE_VOICE_LOGICAL_CHANNELS; ++lane)
+            if (mix_mask & (1U << lane))
+                ++lane_count;
+        /* The client beamforms; publish once so the beams report keeps
+         * micd's beam directions, then the client's reports fill it in. */
+        beam_view_publish(&beamformer);
+        if (beam_view) {
+            beam_view->ext.reports = 0;
+            beam_view->lanes_streaming = 1;
+        }
+    }
 
     count = read(pipe_fds[0], input, sizeof(input));
     if (count <= 0) {
@@ -1233,9 +1379,11 @@ static int relay_capture_mono(int client_fd, unsigned long id,
                     le_voice_lane_highpass_process(&highpass, logical);
                     /* The beamformer runs in every mode, so its selection
                        and beam view stay warm; the mode only picks the
-                       output. */
+                       output.  In lanes mode the client runs it. */
                     unsigned int mode = current_mix_mode();
-                    int16_t mixed = le_beamformer_sample(&beamformer, logical);
+                    int16_t mixed = lanes ? 0
+                                          : le_beamformer_sample(&beamformer,
+                                                                 logical);
 
                     /*
                      * Watch what each lane actually hears.  The beamformer
@@ -1274,6 +1422,16 @@ static int relay_capture_mono(int client_fd, unsigned long id,
                         }
                     }
 
+                    if (lanes) {
+                        unsigned int lane, k = 0;
+
+                        for (lane = 0; lane < LE_VOICE_LOGICAL_CHANNELS;
+                             ++lane)
+                            if (mix_mask & (1U << lane))
+                                output[frame * lane_count + k++] =
+                                    logical[lane];
+                        continue;
+                    }
                     if (mode == LE_MIC_MIX_AVERAGE)
                         mixed = le_mic_mix_average(logical, mix_lanes);
                     else if (mode == LE_MIC_MIX_SINGLE)
@@ -1306,9 +1464,14 @@ static int relay_capture_mono(int client_fd, unsigned long id,
                         beam_view_publish(&beamformer);
                     }
                 }
-                apply_digital_gain(output, frames, digital_gain);
+                apply_digital_gain(output, frames * lane_count, digital_gain);
                 if (write_all(client_fd, output,
-                              frames * sizeof(output[0])) < 0)
+                              frames * lane_count * sizeof(output[0])) < 0)
+                    break;
+                /* The per-microphone setting changed: end the stream so the
+                 * client reconnects and gets the other format. */
+                if (lanes_ok && beam_view &&
+                    (beam_view->lane_aec ? 1 : 0) != lanes)
                     break;
             }
             pending = available - consumed;
@@ -1320,6 +1483,8 @@ static int relay_capture_mono(int client_fd, unsigned long id,
         result = count < 0 ? -1 : 0;
     }
     beam_view_stop();
+    if (lanes && beam_view)
+        beam_view->lanes_streaming = 0;
 
     close(pipe_fds[0]);
     kill(capture, SIGTERM);
@@ -1330,13 +1495,37 @@ static int relay_capture_mono(int client_fd, unsigned long id,
 
 static void run_stream_worker(int client_fd, unsigned long id, int channel,
                               int calibrated_mono, int defer_gain,
-                              const struct micd_config *config)
+                              int lanes_ok, const struct micd_config *config)
 {
     char data[512];
     char response[768];
+    int lanes = lanes_ok && beam_view && beam_view->lane_aec;
     int n;
 
-    if (calibrated_mono) {
+    if (calibrated_mono && lanes) {
+        char mics[16];
+        unsigned int mask = beam_mic_mask(), lane, count = 0;
+
+        for (lane = 0; lane < LE_VOICE_LOGICAL_CHANNELS; ++lane)
+            if (mask & (1U << lane))
+                ++count;
+        format_mic_list(mask, mics, sizeof(mics));
+        n = snprintf(
+            data, sizeof(data),
+            "{\"format\":\"pcm_s16_le\",\"rate\":16000,"
+            "\"channels\":%u,\"bits\":16,\"valid_bits\":16,"
+            "\"selected_logical_mics\":[%s],\"lanes\":true,"
+            "\"mic_mask\":%u,"
+            "\"calibration_applied\":true,"
+            "\"calibration_mode\":\"direct_q14\","
+            "\"logical_map\":\"measured\","
+            "\"beamforming\":\"client\","
+            "\"beams\":%d,"
+            "\"highpass_hz\":80,\"highpass_order\":2,\"digital_gain\":%u,"
+            "\"digital_gain_applied\":%s}", count, mics, mask,
+            LE_BEAM_DEFAULT_BEAMS, digital_gain_from_environment(),
+            defer_gain ? "false" : "true");
+    } else if (calibrated_mono) {
         char mics[16];
 
         format_mic_list(beam_mic_mask(), mics, sizeof(mics));
@@ -1369,7 +1558,7 @@ static void run_stream_worker(int client_fd, unsigned long id, int channel,
         if (calibrated_mono) {
             /* relay_capture_mono sends this header once capture has started. */
             (void)relay_capture_mono(client_fd, id, response, (size_t)n,
-                                     config, defer_gain);
+                                     config, defer_gain, lanes_ok, lanes);
         } else if (write_all(client_fd, response, (size_t)n) == 0) {
             (void)relay_capture(client_fd, config);
         }
@@ -1449,10 +1638,13 @@ int main(int argc, char **argv)
     if (beam_view == MAP_FAILED)
         beam_view = NULL;
     else {
-        int mode, lane, null_enabled;
+        int mode, lane, null_enabled, lane_aec, ring_follow;
 
         memset(beam_view, 0, sizeof(*beam_view));
-        saved_mix_settings(&mode, &lane, &null_enabled);
+        saved_mix_settings(&mode, &lane, &null_enabled, &lane_aec,
+                           &ring_follow);
+        beam_view->lane_aec = lane_aec;
+        beam_view->ring_follow = ring_follow;
         beam_view->mix_mode = (unsigned int)mode;
         beam_view->mix_lane = lane;
         beam_view->null_enabled = null_enabled;
@@ -1630,6 +1822,76 @@ int main(int argc, char **argv)
                 (void)respond(client_fd, id, 1, status);
             }
             close(client_fd);
+        } else if (!strcmp(command, "set_lane_aec") ||
+                   !strcmp(command, "set_ring_follow")) {
+            /* Dev settings, {"enabled":true|false}; see struct beam_view. */
+            int lane_aec = !strcmp(command, "set_lane_aec");
+            int enabled = 0;
+
+            if (bool_from_json(args, "\"enabled\"", &enabled) < 0) {
+                (void)respond(client_fd, id, 0, "invalid setting");
+            } else if (!beam_view) {
+                (void)respond(client_fd, id, 0,
+                              "beam selection is unavailable");
+            } else {
+                if (lane_aec)
+                    beam_view->lane_aec = enabled;
+                else
+                    beam_view->ring_follow = enabled;
+                le_log_info("%s %s",
+                            lane_aec ? "per-microphone echo cancelling"
+                                     : "ring follows voice",
+                            enabled ? "on" : "off");
+                (void)snprintf(status, sizeof(status),
+                               lane_aec ? "{\"microphone_lane_aec\":%s}"
+                                        : "{\"ring_follow_voice\":%s}",
+                               enabled ? "true" : "false");
+                (void)respond(client_fd, id, 1, status);
+            }
+            close(client_fd);
+        } else if (!strcmp(command, "beam_report")) {
+            /* The lanes client's beam view; see format_beams. */
+            float power[LE_BEAM_MAX_BEAMS], floor_power[LE_BEAM_MAX_BEAMS];
+            int count = float_array_from_json(args, "\"power\"", power,
+                                              LE_BEAM_MAX_BEAMS);
+            int floors = float_array_from_json(args, "\"floor\"",
+                                               floor_power,
+                                               LE_BEAM_MAX_BEAMS);
+            int selected = -1, locked = 0, hold = 0, switches = 0,
+                held = 0;
+
+            if (!beam_view || !beam_view->lanes_streaming) {
+                (void)respond(client_fd, id, 0, "no lanes stream is running");
+            } else if (count < 1 || floors != count ||
+                       optional_int_from_json(args, "\"selected_deg\"", 0,
+                                              359, &selected) != 1) {
+                (void)respond(client_fd, id, 0, "invalid beam report");
+            } else {
+                (void)bool_from_json(args, "\"locked\"", &locked);
+                (void)bool_from_json(args, "\"hold\"", &hold);
+                (void)optional_int_from_json(args, "\"switches\"", 0,
+                                             INT_MAX, &switches);
+                (void)optional_int_from_json(args, "\"held_switches\"", 0,
+                                             INT_MAX, &held);
+                beam_view->ext.seq++;
+                __sync_synchronize();
+                beam_view->ext.beam_count = (unsigned int)count;
+                memcpy(beam_view->ext.power, power,
+                       sizeof(float) * (size_t)count);
+                memcpy(beam_view->ext.floor, floor_power,
+                       sizeof(float) * (size_t)count);
+                beam_view->ext.selected_deg = selected;
+                beam_view->ext.locked = locked;
+                beam_view->ext.hold = hold;
+                beam_view->ext.switches = (unsigned long)switches;
+                beam_view->ext.held_switches = (unsigned long)held;
+                beam_view->ext.reports++;
+                beam_view->ext.updated_ms = monotonic_ms();
+                __sync_synchronize();
+                beam_view->ext.seq++;
+                (void)respond(client_fd, id, 1, "{}");
+            }
+            close(client_fd);
         } else if (!strcmp(command, "set_lane")) {
             int lane;
 
@@ -1683,7 +1945,7 @@ int main(int argc, char **argv)
             }
             if (worker == 0) {
                 close(listen_fd);
-                run_stream_worker(client_fd, id, channel, 0, 0, &config);
+                run_stream_worker(client_fd, id, channel, 0, 0, 0, &config);
                 _exit(0);
             }
             stream_worker = worker;
@@ -1698,9 +1960,17 @@ int main(int argc, char **argv)
              * and clipped echo cannot be cancelled.
              */
             int defer_gain = 0;
+            /*
+             * "lanes": the client can cancel echo on each microphone and
+             * beamform itself; it gets the lanes while the per-microphone
+             * dev setting is on, the beam otherwise.
+             */
+            int lanes_ok = 0;
 
             if (!args || bool_from_json(args, "\"defer_gain\"", &defer_gain) < 0)
                 defer_gain = 0;
+            if (!args || bool_from_json(args, "\"lanes\"", &lanes_ok) < 0)
+                lanes_ok = 0;
             if (access(config.pcm_path, R_OK) != 0) {
                 (void)respond(client_fd, id, 0,
                               "microphone capture endpoint unavailable");
@@ -1729,7 +1999,8 @@ int main(int argc, char **argv)
             }
             if (worker == 0) {
                 close(listen_fd);
-                run_stream_worker(client_fd, id, 0, 1, defer_gain, &config);
+                run_stream_worker(client_fd, id, 0, 1, defer_gain, lanes_ok,
+                                  &config);
                 _exit(0);
             }
             stream_worker = worker;
