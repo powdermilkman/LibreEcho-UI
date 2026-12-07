@@ -319,7 +319,10 @@ static void saved_mix_settings(int *mode, int *lane, int *null_enabled,
     *mode = LE_MIC_MIX_BEAMFORMER;
     *lane = -1;
     *null_enabled = 0;
-    *lane_aec = 0;
+    /* On unless the owner turned it off: measured 2026-12-07 on the dev Echo,
+     * wakes over music scored ~0.91 (median) against ~0.79 with one
+     * canceller after the beam, for ~66% of one core in waked (was ~38%). */
+    *lane_aec = 1;
     *ring_follow = 0;
     if (path && path[0] && (file = fopen(path, "r"))) {
         used = fread(text, 1, sizeof(text) - 1, file);

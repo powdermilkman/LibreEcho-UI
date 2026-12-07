@@ -662,7 +662,8 @@ int main(void)
         CHECK(adapter != NULL);
         CHECK(le_adapter_call(adapter, "status", "{}", response,
                               sizeof(response)) == LE_ADAPTER_OK);
-        CHECK(strstr(response, "\"microphone_lane_aec\":false") != NULL);
+        /* Per-microphone cancelling is on by default; ring follow is off. */
+        CHECK(strstr(response, "\"microphone_lane_aec\":true") != NULL);
         CHECK(strstr(response, "\"ring_follow_voice\":false") != NULL);
         le_adapter_close(adapter);
         adapter = le_adapter_connect(socket_path, 250);

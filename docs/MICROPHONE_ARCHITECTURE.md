@@ -206,12 +206,14 @@ The direction is the loudest beam, refined by a parabola through its
 neighbours. It shows where the most sound comes from, including steady noise,
 while the selected beam follows talkers. The two can therefore differ.
 
-## Developer settings (off by default)
+## Developer settings
 
 Two switches on the Audio page, kept by micd (`set_lane_aec`,
 `set_ring_follow`; saved as `microphone_lane_aec` and `ring_follow_voice`):
 
-- **Cancel echo on each microphone.** A client that asks `stream_mono` for
+- **Cancel echo on each microphone** (on by default: on the dev Echo, wakes
+  over music scored ~0.91 median against ~0.79 with one canceller after the
+  beam, for ~66% of one core in waked against ~38%). A client that asks `stream_mono` for
   `"lanes":true` (waked, when it is built with AEC3) gets the beamformer's
   microphone lanes, interleaved, instead of the beam (header `"lanes":true`,
   `"channels"`, `"mic_mask"`). waked runs one multi-channel AEC3 over the
@@ -222,7 +224,7 @@ Two switches on the Audio page, kept by micd (`set_lane_aec`,
   (`beam_report`), so `beams` keeps answering (`"source":"per-microphone-aec"`).
   Changing the setting ends the stream; waked reconnects for the other format.
   See `src/adapter/mic_lanes.h`. waked status: `per_microphone_aec`.
-- **Light follows voice.** ledd asks micd for `beams` (every 80 ms while on,
+- **Light follows voice** (off by default). ledd asks micd for `beams` (every 80 ms while on,
   every 2 s otherwise) and, while the ring is otherwise idle, shows a dim
   lobe at the direction of arrival whenever a beam stands 3 dB above the
   average beam and 6 dB above its own noise floor. ledd status:
