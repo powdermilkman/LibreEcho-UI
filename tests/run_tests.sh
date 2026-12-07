@@ -379,8 +379,9 @@ cc -D_POSIX_C_SOURCE=200809L -D_DEFAULT_SOURCE -std=c99 -Wall -Wextra -Wpedantic
     -Isrc -Isrc/adapter tests/test_bt_media_resample.c src/adapter/radio_resample.c \
     -lm -o build/test-bt-media-resample
 ./build/test-bt-media-resample
-make build/test-voice-aec build/test-voice-reference build/test-voice-aec-guard build/test-timezone
+make build/test-voice-aec build/test-voice-aec-post build/test-voice-reference build/test-voice-aec-guard build/test-timezone
 ./build/test-voice-aec
+./build/test-voice-aec-post
 # #401: noise suppressor.
 make build/test-voice-ns
 ./build/test-voice-ns

@@ -991,7 +991,8 @@ static pid_t start_capture(const struct micd_config *config, int output_fd)
  */
 static int relay_capture_mono(int client_fd, unsigned long id,
                               const char *header, size_t header_size,
-                              const struct micd_config *config)
+                              const struct micd_config *config,
+                              int defer_gain)
 {
     static const uint8_t identity_map[LE_VOICE_LOGICAL_CHANNELS] =
         {0, 1, 2, 3, 4, 5, 6};
@@ -1005,7 +1006,10 @@ static int relay_capture_mono(int client_fd, unsigned long id,
     int pipe_fds[2];
     pid_t capture;
     ssize_t count = 0;
-    unsigned int digital_gain = digital_gain_from_environment();
+    /* A client that asked to defer the gain (waked, which runs the echo
+     * canceller first) gets the unscaled stream and the gain in the header. */
+    unsigned int digital_gain = defer_gain ? MIC_DIGITAL_GAIN_UNITY
+                                           : digital_gain_from_environment();
     unsigned int mix_mask = LE_BEAM_DEFAULT_MIC_MASK;
     int result = -1;
 
@@ -1108,7 +1112,7 @@ static int relay_capture_mono(int client_fd, unsigned long id,
 }
 
 static void run_stream_worker(int client_fd, unsigned long id, int channel,
-                              int calibrated_mono,
+                              int calibrated_mono, int defer_gain,
                               const struct micd_config *config)
 {
     char data[512];
@@ -1129,7 +1133,10 @@ static void run_stream_worker(int client_fd, unsigned long id, int channel,
             "\"logical_map\":\"measured\","
             "\"beamforming\":\"fixed_beam_select\","
             "\"beams\":%d,\"latency_samples\":%d,"
-            "\"highpass_hz\":80}", mics, LE_BEAM_DEFAULT_BEAMS, LE_BEAM_FFT);
+            "\"highpass_hz\":80,\"digital_gain\":%u,"
+            "\"digital_gain_applied\":%s}", mics, LE_BEAM_DEFAULT_BEAMS,
+            LE_BEAM_FFT, digital_gain_from_environment(),
+            defer_gain ? "false" : "true");
     } else {
         n = snprintf(data, sizeof(data),
                      "{\"format\":\"pcm_s24_3le\",\"rate\":16000,"
@@ -1145,7 +1152,7 @@ static void run_stream_worker(int client_fd, unsigned long id, int channel,
         if (calibrated_mono) {
             /* relay_capture_mono sends this header once capture has started. */
             (void)relay_capture_mono(client_fd, id, response, (size_t)n,
-                                     config);
+                                     config, defer_gain);
         } else if (write_all(client_fd, response, (size_t)n) == 0) {
             (void)relay_capture(client_fd, config);
         }
@@ -1401,7 +1408,7 @@ int main(int argc, char **argv)
             }
             if (worker == 0) {
                 close(listen_fd);
-                run_stream_worker(client_fd, id, channel, 0, &config);
+                run_stream_worker(client_fd, id, channel, 0, 0, &config);
                 _exit(0);
             }
             stream_worker = worker;
@@ -1409,6 +1416,16 @@ int main(int argc, char **argv)
             le_log_info("raw microphone stream started (lane=%d)", channel);
         } else if (!strcmp(command, "stream_mono")) {
             pid_t worker;
+            /*
+             * "defer_gain": the client applies the digital gain itself.
+             * waked does, after its echo canceller: at the stream's 4x the
+             * device's own loud music clipped before the canceller saw it,
+             * and clipped echo cannot be cancelled.
+             */
+            int defer_gain = 0;
+
+            if (!args || bool_from_json(args, "\"defer_gain\"", &defer_gain) < 0)
+                defer_gain = 0;
             if (access(config.pcm_path, R_OK) != 0) {
                 (void)respond(client_fd, id, 0,
                               "microphone capture endpoint unavailable");
@@ -1437,7 +1454,7 @@ int main(int argc, char **argv)
             }
             if (worker == 0) {
                 close(listen_fd);
-                run_stream_worker(client_fd, id, 0, 1, &config);
+                run_stream_worker(client_fd, id, 0, 1, defer_gain, &config);
                 _exit(0);
             }
             stream_worker = worker;

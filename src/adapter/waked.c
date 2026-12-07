@@ -57,6 +57,13 @@
 #define AEC_CAPTURE_REQUEST "/run/libreecho-audio/aec-capture.request"
 #define AEC_CAPTURE_PART "/run/libreecho-audio/aec-capture.part"
 #define AEC_CAPTURE_DONE "/run/libreecho-audio/aec-capture.raw"
+/*
+ * Playback post-filter override for testing on a device: a digit 0-3 in
+ * this file picks the LE_VOICE_AEC_POST_* stages (0 none, 1 suppressor,
+ * 2 low cut, 3 both).  Absent or unreadable means both.  It is in tmpfs, so
+ * a reboot returns to the default.
+ */
+#define AEC_POST_OVERRIDE "/run/libreecho-audio/aec-post"
 #define AEC_CAPTURE_DEFAULT_SECONDS 20U
 #define AEC_CAPTURE_MAX_SECONDS 60U
 #define AEC_CAPTURE_CHANNELS 4U
@@ -194,6 +201,27 @@ struct aec_capture {
 
 static struct aec_capture aec_capture = {-1, 0};
 
+static void aec_post_poll(struct le_voice_aec *aec) {
+  char text[4] = {0};
+  unsigned int post = LE_VOICE_AEC_POST_ALL;
+  int fd = open(AEC_POST_OVERRIDE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+
+  if (fd >= 0) {
+    if (read(fd, text, sizeof(text) - 1U) > 0 && text[0] >= '0' &&
+        text[0] <= '3')
+      post = (unsigned int)(text[0] - '0');
+    close(fd);
+  }
+  if (post == aec->post)
+    return;
+  if (le_voice_aec_set_post(aec, post) < 0)
+    fprintf(stderr, "waked: echo suppressor unavailable\n");
+  fprintf(stderr, "waked: playback post-filter %s%s%s\n",
+          aec->post ? "" : "off",
+          (aec->post & LE_VOICE_AEC_POST_SUPPRESS) ? "suppressor " : "",
+          (aec->post & LE_VOICE_AEC_POST_LOW_CUT) ? "low-cut" : "");
+}
+
 static void aec_capture_poll(void) {
   char text[16];
   ssize_t count;
@@ -323,9 +351,50 @@ static int respond(int fd, unsigned long id, int ok, const char *payload) {
   return length < 0 ? -1 : write_all(fd, response, (size_t)length);
 }
 
+/*
+ * micd's digital gain (hundredths) still to apply to the stream, after the
+ * echo canceller.  waked asks micd to defer it: at 4x the device's own loud
+ * music clipped before the canceller saw it, and clipped echo is not linear
+ * echo.  A micd that predates the request applies the gain itself and says
+ * nothing, so this stays at unity.
+ */
+#define MIC_GAIN_UNITY 100U
+#define MIC_GAIN_MAX 1600U
+static unsigned int mic_deferred_gain = MIC_GAIN_UNITY;
+
+static unsigned int deferred_gain_from_header(const char *response) {
+  const char *p = strstr(response, "\"digital_gain\":");
+  unsigned long gain;
+  char *end;
+
+  if (!strstr(response, "\"digital_gain_applied\":false") || !p)
+    return MIC_GAIN_UNITY;
+  errno = 0;
+  gain = strtoul(p + strlen("\"digital_gain\":"), &end, 10);
+  if (errno || end == p || gain < MIC_GAIN_UNITY || gain > MIC_GAIN_MAX)
+    return MIC_GAIN_UNITY;
+  return (unsigned int)gain;
+}
+
+static void apply_deferred_gain(int16_t *samples, size_t count) {
+  size_t i;
+
+  if (mic_deferred_gain == MIC_GAIN_UNITY)
+    return;
+  for (i = 0; i < count; ++i) {
+    int32_t scaled = (int32_t)samples[i] * (int32_t)mic_deferred_gain /
+                     (int32_t)MIC_GAIN_UNITY;
+
+    samples[i] = (int16_t)(scaled > INT16_MAX   ? INT16_MAX
+                           : scaled < INT16_MIN ? INT16_MIN
+                                                : scaled);
+  }
+}
+
 static int connect_mic_stream(const char *socket_path) {
   static const char request[] =
-      "{\"v\":1,\"id\":1,\"cmd\":\"stream_mono\",\"args\":{}}\n";
+      "{\"v\":1,\"id\":1,\"cmd\":\"stream_mono\","
+      "\"args\":{\"defer_gain\":true}}\n";
   struct sockaddr_un address;
   char response[1024];
   size_t used = 0;
@@ -361,6 +430,7 @@ static int connect_mic_stream(const char *socket_path) {
     errno = EPROTO;
     goto fail;
   }
+  mic_deferred_gain = deferred_gain_from_header(response);
   if (set_nonblocking(fd) < 0)
     goto fail;
   return fd;
@@ -1120,6 +1190,7 @@ process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
               struct waked_metrics *metrics) {
   int16_t far_end[LE_VOICE_AEC_FRAME_SAMPLES];
   int16_t clean[LE_VOICE_AEC_FRAME_SAMPLES];
+  int16_t cancelled[LE_VOICE_AEC_FRAME_SAMPLES];
   struct le_voice_vad_result vad_result;
   float vad_score;
   uint64_t now_ns = monotonic_nanoseconds();
@@ -1137,11 +1208,17 @@ process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
     le_voice_aec_process(aec, microphone, far_end, clean);
     (void)le_voice_aec_guard_track(guard, aec, reference, microphone, far_end,
                                    clean, LE_VOICE_AEC_FRAME_SAMPLES, now_ns);
+    /* After the guard: it judges the linear canceller alone. */
+    le_voice_aec_post(aec, clean);
     ++metrics->aec_frames;
   } else {
+    le_voice_aec_post_idle(aec);
     memset(far_end, 0, sizeof(far_end));
     memcpy(clean, microphone, sizeof(clean));
   }
+  /* The capture keeps the canceller's view: mic and output at one scale. */
+  memcpy(cancelled, clean, sizeof(cancelled));
+  apply_deferred_gain(clean, LE_VOICE_AEC_FRAME_SAMPLES);
   vad_result = le_voice_vad_process(vad, clean, LE_VOICE_AEC_FRAME_SAMPLES);
   vad_score = vad_result.noise_energy
                   ? (float)vad_result.frame_energy /
@@ -1149,7 +1226,7 @@ process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
                   : 0.0f;
   if (vad_score > 1.0f)
     vad_score = 1.0f;
-  aec_capture_frame(microphone, far_end, clean, LE_VOICE_AEC_FRAME_SAMPLES,
+  aec_capture_frame(microphone, far_end, cancelled, LE_VOICE_AEC_FRAME_SAMPLES,
                     playback_active, vad_result.active);
   metrics->vad_active = vad_result.active;
   metrics->vad_noise_energy = vad_result.noise_energy;
@@ -1401,6 +1478,7 @@ static int run_waked(const struct waked_config *config) {
     if (monotonic_milliseconds() >= next_capture_poll_ms) {
       next_capture_poll_ms = monotonic_milliseconds() + 1000U;
       aec_capture_poll();
+      aec_post_poll(&aec);
     }
     if (metrics.playback_active != mic_notified_playback ||
         (metrics.playback_active &&

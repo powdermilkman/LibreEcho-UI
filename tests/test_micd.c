@@ -512,6 +512,81 @@ int main(void)
     }
     {
         /*
+         * "defer_gain": the client (waked) applies the digital gain after its
+         * echo canceller.  The header says the gain was not applied and
+         * names it, and the audio is the same stream at unity: a quarter of
+         * the default 4x.
+         */
+        int peak[2] = {0, 0};
+        int deferred;
+
+        for (deferred = 0; deferred < 2; ++deferred) {
+            struct sockaddr_un address;
+            const char *request = deferred
+                ? "{\"v\":1,\"id\":36,\"cmd\":\"stream_mono\","
+                  "\"args\":{\"defer_gain\":true}}\n"
+                : "{\"v\":1,\"id\":37,\"cmd\":\"stream_mono\",\"args\":{}}\n";
+            char header[1024];
+            size_t used = 0, got = 0;
+            unsigned char pcm[2];
+            int have = 0;
+
+            for (i = 0; i < 100; ++i) {
+                adapter = le_adapter_connect(socket_path, 250);
+                CHECK(adapter != NULL);
+                CHECK(le_adapter_call(adapter, "status", "{}", response,
+                                      sizeof(response)) == LE_ADAPTER_OK);
+                le_adapter_close(adapter);
+                adapter = NULL;
+                if (strstr(response, "\"capture\":{\"active\":false"))
+                    break;
+                nanosleep(&pause_time, NULL);
+            }
+            stream_fd = socket(AF_UNIX, SOCK_STREAM, 0);
+            CHECK(stream_fd >= 0);
+            memset(&address, 0, sizeof(address));
+            address.sun_family = AF_UNIX;
+            strncpy(address.sun_path, socket_path, sizeof(address.sun_path) - 1);
+            CHECK(connect(stream_fd, (struct sockaddr *)&address,
+                          sizeof(address)) == 0);
+            CHECK(write(stream_fd, request, strlen(request)) ==
+                  (ssize_t)strlen(request));
+            while (used + 1 < sizeof(header) &&
+                   read(stream_fd, header + used, 1) == 1 &&
+                   header[used++] != '\n')
+                ;
+            header[used] = '\0';
+            CHECK(strstr(header, "\"ok\":true") != NULL);
+            CHECK(strstr(header, "\"digital_gain\":400") != NULL);
+            CHECK(strstr(header, deferred ? "\"digital_gain_applied\":false"
+                                          : "\"digital_gain_applied\":true") != NULL);
+            /* One second of audio after the beamformer has settled. */
+            while (got < 16000U * 2U) {
+                ssize_t n = read(stream_fd, pcm + have, (size_t)(2 - have));
+
+                if (n <= 0)
+                    break;
+                have += (int)n;
+                if (have < 2)
+                    continue;
+                have = 0;
+                if (++got > 8000U) {
+                    int v = (int16_t)(pcm[0] | (pcm[1] << 8));
+
+                    if (abs(v) > peak[deferred])
+                        peak[deferred] = abs(v);
+                }
+            }
+            close(stream_fd);
+            stream_fd = -1;
+        }
+        CHECK(peak[1] > 0 && peak[0] < 32767);
+        CHECK(peak[0] >= peak[1] * 7 / 2 && peak[0] <= peak[1] * 9 / 2 + 4);
+        printf("micd: defer_gain streams at unity (peak %d vs %d at 4x) and "
+               "names the gain in the header\n", peak[1], peak[0]);
+    }
+    {
+        /*
          * A capture that cannot open (busy PCM, missing endpoint) exits with
          * no audio. The client must get an error, not an OK header followed
          * by an empty stream, which looks like a working microphone.
