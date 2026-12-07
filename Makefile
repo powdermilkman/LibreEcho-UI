@@ -291,6 +291,8 @@ test-sendspin-sink:
 	$(BUILD)/test-sendspin-lead-policy
 	$(CROSS_COMPILE)$(CXX) $(SENDPIN_CXXFLAGS) -Isrc/adapter/sendspin tests/test_sendspin_transport.cpp $(SENDPIN_LDLIBS) -o $(BUILD)/test-sendspin-transport
 	$(BUILD)/test-sendspin-transport
+	$(CROSS_COMPILE)$(CXX) $(SENDPIN_CXXFLAGS) -Isrc/adapter/sendspin tests/test_sendspin_now_playing.cpp $(BUILD)/sendspin-control_server.o $(BUILD)/sendspin-adapter_server.o $(BUILD)/sendspin-adapter_client.o $(BUILD)/sendspin-log.o $(SENDPIN_LDLIBS) -o $(BUILD)/test-sendspin-now-playing
+	$(BUILD)/test-sendspin-now-playing
 	$(BUILD)/test-sendspin-late-credit
 	$(BUILD)/test-sendspin-sink
 	$(BUILD)/test-sendspin-lifecycle
@@ -593,6 +595,12 @@ $(BUILD)/test-backend-linux-timers: tests/test_backend_linux_timers.c \
 		-Isrc -Isrc/adapter $^ -o $@
 
 $(BUILD)/test-backend-linux-simulate: tests/test_backend_linux_simulate.c \
+	src/json.c src/log.c src/service_env.c
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) \
+		$(WARN) -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
+		-Isrc -Isrc/adapter $^ -o $@
+
+$(BUILD)/test-backend-linux-playback: tests/test_backend_linux_playback.c \
 	src/json.c src/log.c src/service_env.c
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) \
 		$(WARN) -Werror -ffunction-sections -fdata-sections -Wl,--gc-sections \
@@ -1394,7 +1402,7 @@ clean:
 		$(BUILD)/test-networkd-health $(BUILD)/test-networkd-ap-scan \
 		$(BUILD)/test-backend-linux-wifi-emission \
 		$(BUILD)/test_network_recovery $(BUILD)/test-networkd-recovery \
-		$(BUILD)/test-backend-linux-timers $(BUILD)/test-backend-linux-simulate $(BUILD)/test-factory-reset \
+		$(BUILD)/test-backend-linux-timers $(BUILD)/test-backend-linux-simulate $(BUILD)/test-backend-linux-playback $(BUILD)/test-factory-reset \
 		$(BUILD)/test-update-identity \
 		$(BUILD)/test-thermal-zone-selection \
 		$(BUILD)/test-light-sensor \

@@ -366,7 +366,7 @@ int main(void)
     ctx.knock_retry_ms = 0;
     knock_maintain(&ctx, 2000);
     CHECK(ctx.knock_fd >= 0);
-    CHECK(count_in(MOCK_WAKE, "\"cmd\":\"set_smoke_alarm\",\"args\":{\"enabled\":true}") == 1);
+    CHECK(eventually(MOCK_WAKE, "\"cmd\":\"set_smoke_alarm\",\"args\":{\"enabled\":true}", 1));
     CHECK(count_in(MOCK_WAKE, "\"cmd\":\"set_knock\"") == 0);
     {
         FILE *f = fopen(test_config_path, "w");
@@ -377,7 +377,7 @@ int main(void)
     refresh_tone_setting(&ctx);
     knock_maintain(&ctx, 2001);
     CHECK(ctx.knock_fd == -1);
-    CHECK(count_in(MOCK_WAKE, "\"cmd\":\"set_smoke_alarm\",\"args\":{\"enabled\":false}") == 1);
+    CHECK(eventually(MOCK_WAKE, "\"cmd\":\"set_smoke_alarm\",\"args\":{\"enabled\":false}", 1));
 
     close(event_fd);
     if (failures) {
