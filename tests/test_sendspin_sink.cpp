@@ -453,6 +453,45 @@ void test_stale_or_bad_credit_never_counts() {
 
 }  // namespace
 
+// Late replies to timed-out PROGRESS_REQs pile up on the socket. They must be
+// skipped (before and during OPEN), never taken as the answer to the OPEN.
+void test_stale_replies_do_not_break_open() {
+    for (int mode = 0; mode < 2; ++mode) {
+        std::string path = unique_socket_path("peer");
+        RawPeer peer;
+        CHECK(peer.start(path, [mode](int fd) {
+                  auto flood = [fd]() {
+                      for (int i = 0; i < 12; ++i) {
+                          uint8_t pr[LE_AUDIO_SINK_HEADER_BYTES +
+                                     LE_AUDIO_SINK_PROGRESS_PAYLOAD_BYTES] = {0};
+                          le_audio_sink_encode_header(pr, LE_AUDIO_SINK_TYPE_PROGRESS,
+                                                      LE_AUDIO_SINK_PROGRESS_PAYLOAD_BYTES);
+                          raw_send(fd, pr, sizeof(pr));
+                          if (i % 4 == 0) {
+                              uint8_t cr[LE_AUDIO_SINK_HEADER_BYTES +
+                                         LE_AUDIO_SINK_CREDIT_PAYLOAD_BYTES];
+                              build_credit(cr, 0x1234, 1, 0, LE_AUDIO_SINK_OK, 0, 0);
+                              raw_send(fd, cr, sizeof(cr));
+                          }
+                      }
+                  };
+                  if (mode == 0) flood();  // backlog queued before the OPEN
+                  uint8_t buf[2048];
+                  (void)raw_recv(fd, buf, sizeof(buf));
+                  if (mode == 1) flood();  // flood between OPEN and its ACK
+                  uint8_t out[LE_AUDIO_SINK_HEADER_BYTES +
+                              LE_AUDIO_SINK_OPEN_ACK_PAYLOAD_BYTES];
+                  build_open_ack(out, 0x1234, 1);
+                  raw_send(fd, out, sizeof(out));
+              }),
+              "peer start");
+        EngineSink client;
+        CHECK(client.connect(path, 2000) == SinkResult::Ok, "connect");
+        CHECK(client.open(1, 1000) == SinkResult::Ok,
+              "OPEN survives 12 stale PROGRESS/CREDIT replies");
+    }
+}
+
 int main() {
     std::fprintf(stderr,
                  "test_sendspin_sink: engine-sink client vs real C99 engine\n");
@@ -463,6 +502,7 @@ int main() {
     test_stalled_engine_returns_zero_not_queued_bytes();
     test_malformed_open_ack_is_rejected();
     test_stale_or_bad_credit_never_counts();
+    test_stale_replies_do_not_break_open();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "test_sendspin_sink: %d check(s) FAILED\n",

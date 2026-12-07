@@ -65,6 +65,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -111,6 +112,22 @@ public:
 
     // --- SDK main loop -----------------------------------------------------
 
+    // One diagnostic line per start outcome (#392): no line at all means the
+    // server never sent a stream start; a line means the engine answered.
+    void log_start_result(const char* what, uint64_t n, SinkResult r) const {
+        char engine[96];
+        if (r == SinkResult::Ok)
+            std::snprintf(engine, sizeof engine, "ok");
+        else if (r == SinkResult::Timeout)
+            std::snprintf(engine, sizeof engine, "timeout (open still in flight)");
+        else
+            std::snprintf(engine, sizeof engine, "failed: result %d error %u",
+                          static_cast<int>(r), static_cast<unsigned>(session_.last_error()));
+        std::fprintf(stderr, "sendspind: %s #%llu -> engine %s generation %u\n", what,
+                     static_cast<unsigned long long>(n), engine,
+                     static_cast<unsigned>(session_.generation()));
+    }
+
     void on_stream_start() override {
         std::lock_guard<std::recursive_mutex> guard(mu_);
         have_boundary_ = false;
@@ -121,6 +138,7 @@ public:
         // The engine may still be opening its PCM; a timed-out OPEN stays in
         // flight and the feedback loop resumes it (bounded per call).
         const SinkResult started = session_.start_stream();
+        log_start_result("stream start", stream_starts_, started);
         pending_start_ = started == SinkResult::Timeout;
         // Any other failure keeps the SDK stream open with no generation: retry
         // from the feedback pump within the bounded re-arm budget.
@@ -134,6 +152,12 @@ public:
         std::lock_guard<std::recursive_mutex> guard(mu_);
         ++stream_ends_;
         pending_start_ = false;
+        if (reason == ::sendspin::SendspinStreamEndReason::NATURAL)
+            std::fprintf(stderr, "sendspind: stream end #%llu reason natural\n",
+                         static_cast<unsigned long long>(stream_ends_));
+        else
+            std::fprintf(stderr, "sendspind: stream end #%llu reason other(%d)\n",
+                         static_cast<unsigned long long>(stream_ends_), static_cast<int>(reason));
         if (reason == ::sendspin::SendspinStreamEndReason::NATURAL) {
             pending_finish_ = session_.stop_stream() != SinkResult::Ok;
         } else {
@@ -234,6 +258,8 @@ public:
         if (pending_start_) {
             const auto result = session_.start_stream();
             if (result == SinkResult::Timeout) return false;
+            // Logged once, on the transition out of the in-flight state.
+            log_start_result("pending stream start resolved", stream_starts_, result);
             pending_start_ = false;
             if (result != SinkResult::Ok) {
                 session_.request_rearm("stream start");
