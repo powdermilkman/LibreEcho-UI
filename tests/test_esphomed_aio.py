@@ -14,7 +14,7 @@ except ImportError as exc:
 if importlib.metadata.version('aioesphomeapi')!='46.2.0':
  raise SystemExit('NOT RUN: expected aioesphomeapi==46.2.0, refusing a different client')
 # Household settings (esphomed_household.inc): ha-libreecho syncs these across every Echo.
-HOUSEHOLD_KEYS={200,*range(202,235),237,238,239,240}
+HOUSEHOLD_KEYS={200,*range(202,235),237,238,239,240,241}
 
 class PinnedFixture(Fixture):
  async def wait_for(self,predicate,description):
