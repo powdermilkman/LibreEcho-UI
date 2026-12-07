@@ -206,6 +206,28 @@ The direction is the loudest beam, refined by a parabola through its
 neighbours. It shows where the most sound comes from, including steady noise,
 while the selected beam follows talkers. The two can therefore differ.
 
+## Developer settings (off by default)
+
+Two switches on the Audio page, kept by micd (`set_lane_aec`,
+`set_ring_follow`; saved as `microphone_lane_aec` and `ring_follow_voice`):
+
+- **Cancel echo on each microphone.** A client that asks `stream_mono` for
+  `"lanes":true` (waked, when it is built with AEC3) gets the beamformer's
+  microphone lanes, interleaved, instead of the beam (header `"lanes":true`,
+  `"channels"`, `"mic_mask"`). waked runs one multi-channel AEC3 over the
+  lanes (one linear filter per lane, one shared suppression gain, no noise
+  suppression), then the same beamformer micd would run, with the playback
+  hold and the wake lock applied there, then its usual canceller and noise
+  suppressor on the beam. It sends its beam view back to micd every ~96 ms
+  (`beam_report`), so `beams` keeps answering (`"source":"per-microphone-aec"`).
+  Changing the setting ends the stream; waked reconnects for the other format.
+  See `src/adapter/mic_lanes.h`. waked status: `per_microphone_aec`.
+- **Light follows voice.** ledd asks micd for `beams` (every 80 ms while on,
+  every 2 s otherwise) and, while the ring is otherwise idle, shows a dim
+  lobe at the direction of arrival whenever a beam stands 3 dB above the
+  average beam and 6 dB above its own noise floor. ledd status:
+  `ring_follow`, `follow_level`.
+
 ## Safety and privacy properties
 
 - No capture starts merely because the device boots.

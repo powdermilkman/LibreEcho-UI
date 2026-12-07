@@ -1468,6 +1468,8 @@ static void read_microphone_mix(struct le_audio_state *o)
     strcpy(o->microphone_mix, "beamformer");
     o->microphone_lane = -1;
     o->microphone_null = 0;
+    o->microphone_lane_aec = 0;
+    o->ring_follow_voice = 0;
     if (adapter_command(LE_ADAPTER_MIC_SOCK, "status", NULL,
                         response, sizeof(response)) != LE_OK)
         return;
@@ -1478,6 +1480,10 @@ static void read_microphone_mix(struct le_audio_state *o)
         o->microphone_lane = lane;
     if (json_get_bool(response, "microphone_null", &null_enabled) > 0)
         o->microphone_null = null_enabled;
+    if (json_get_bool(response, "microphone_lane_aec", &null_enabled) > 0)
+        o->microphone_lane_aec = null_enabled;
+    if (json_get_bool(response, "ring_follow_voice", &null_enabled) > 0)
+        o->ring_follow_voice = null_enabled;
 }
 
 static int microphone_mix(struct le_backend *b, const char *mode)
@@ -1507,6 +1513,17 @@ static int microphone_null(struct le_backend *b, int enabled)
 {
     (void)b;
     return adapter_json_command(LE_ADAPTER_MIC_SOCK, "set_null",
+                                enabled ? "{\"enabled\":true}"
+                                        : "{\"enabled\":false}");
+}
+
+/* Microphone dev settings, kept live by micd: see backend.h. */
+static int microphone_dev(struct le_backend *b, const char *name, int enabled)
+{
+    (void)b;
+    return adapter_json_command(LE_ADAPTER_MIC_SOCK,
+                                !strcmp(name, "lane_aec") ? "set_lane_aec"
+                                                          : "set_ring_follow",
                                 enabled ? "{\"enabled\":true}"
                                         : "{\"enabled\":false}");
 }
@@ -3765,7 +3782,8 @@ static const struct le_backend_ops ops = {
     dnd_get, dnd_put,
     microphone_null,
     led_music_style,
-    playback_transport
+    playback_transport,
+    microphone_dev
 };
 
 int le_linux_create(struct le_backend *b, const char *cfg)

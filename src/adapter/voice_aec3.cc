@@ -54,6 +54,7 @@ struct Aec3 {
   Apm apm;
   webrtc::AudioProcessing::Config config;
   int voice_scale;
+  int channels;
 };
 
 void Apply(Aec3 *state, bool noise_suppression) {
@@ -86,6 +87,7 @@ extern "C" void *le_voice_aec3_create(int voice_scale) {
 
   if (!state)
     return nullptr;
+  state->channels = 1;
   state->voice_scale = ClampScale(voice_scale);
   state->apm = Build(state->voice_scale);
   if (!state->apm) {
@@ -135,6 +137,53 @@ extern "C" int le_voice_aec3_process(void *aec3, const int16_t *microphone,
     return -1;
   state->apm->set_stream_delay_ms(0);
   return state->apm->ProcessStream(microphone, stream, stream, output) == 0
+             ? 0
+             : -1;
+}
+
+extern "C" void *le_voice_aec3_create_lanes(int voice_scale, int channels) {
+  Aec3 *state;
+
+  if (channels < 1 || channels > LE_VOICE_AEC3_MAX_LANES)
+    return nullptr;
+  state = new (std::nothrow) Aec3();
+  if (!state)
+    return nullptr;
+  state->channels = channels;
+  state->voice_scale = ClampScale(voice_scale);
+  state->apm = Build(state->voice_scale);
+  if (!state->apm) {
+    delete state;
+    return nullptr;
+  }
+  /* Without this the APM mixes the capture down to one channel. */
+  state->config.pipeline.multi_channel_capture = true;
+  state->config.echo_canceller.enabled = true;
+  state->config.echo_canceller.mobile_mode = false;
+  state->config.high_pass_filter.enabled = false;
+  state->config.noise_suppression.enabled = false;
+  state->config.gain_controller1.enabled = false;
+  state->config.gain_controller2.enabled = false;
+  state->apm->ApplyConfig(state->config);
+  return state;
+}
+
+extern "C" int le_voice_aec3_process_lanes(void *aec3,
+                                           const int16_t *microphones,
+                                           const int16_t *reference,
+                                           int16_t *output) {
+  Aec3 *state = static_cast<Aec3 *>(aec3);
+  int16_t reference_out[kRate / 100];
+
+  if (!state || !microphones || !reference || !output)
+    return -1;
+  webrtc::StreamConfig render(kRate, 1);
+  webrtc::StreamConfig capture(kRate, static_cast<size_t>(state->channels));
+  if (state->apm->ProcessReverseStream(reference, render, render,
+                                       reference_out) != 0)
+    return -1;
+  state->apm->set_stream_delay_ms(0);
+  return state->apm->ProcessStream(microphones, capture, capture, output) == 0
              ? 0
              : -1;
 }

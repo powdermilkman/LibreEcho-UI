@@ -216,6 +216,8 @@ make build/test-smoke-alarm-detector
 ./build/test-smoke-alarm-detector
 make build/test-false-wake-guard
 ./build/test-false-wake-guard
+make build/test-mic-lanes
+./build/test-mic-lanes
 sh tests/test_audio_retention_contract.sh
 python3 tests/test_startup_state_contract.py
 node tests/test_sidebar_status_startup.js
