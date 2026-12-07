@@ -31,6 +31,8 @@
 static float far_end[T], echo[T], talker[T], out_with[T], out_without[T];
 static int16_t plain[T];
 static int engine = LE_VOICE_AEC_ENGINE_SPEEX;
+/* AEC3 voice_scale for run(); 0 keeps the default. */
+static int aec3_voice;
 static uint32_t seed = 0x4c45504fU;
 
 static float noise(void)
@@ -133,6 +135,7 @@ static int run(int post, int with_talker, float *out, int16_t *raw)
     seed = 0x12345678U;
     if (le_voice_aec_init(&aec, N, LE_VOICE_AEC_DEFAULT_FILTER_SAMPLES) < 0 ||
         le_voice_aec_set_post(&aec, post < 0 ? 0U : (unsigned int)post) < 0 ||
+        (aec3_voice && le_voice_aec_set_aec3_voice(&aec, aec3_voice) < 0) ||
         le_voice_aec_set_engine(&aec, engine) < 0)
         return -1;
     for (f = 0; f < T; f += N) {
@@ -263,6 +266,27 @@ int main(void)
         if (low_a < 15.0 || high_a < 10.0) {
             fprintf(stderr, "AEC3 removed too little echo\n");
             return 1;
+        }
+        /* Stock suppressor tuning: must not keep more of the talker. */
+        {
+            double low_s, high_s, kept_s;
+
+            aec3_voice = 1;
+            if (run(LE_VOICE_AEC_POST_ALL, 0, out_without, NULL) < 0) {
+                fprintf(stderr, "AEC3 voice 1 did not start\n");
+                return 1;
+            }
+            erle(out_without, &low_s, &high_s);
+            kept_s = talker_kept(LE_VOICE_AEC_POST_ALL);
+            aec3_voice = 0;
+            printf("voice_aec3: voice 1 (stock) echo removed %.1f / %.1f dB, "
+                   "talker %.1f dB; voice %d talker %.1f dB\n",
+                   low_s, high_s, kept_s, LE_VOICE_AEC3_VOICE_SCALE_DEFAULT,
+                   kept_a);
+            if (kept_a + 0.5 < kept_s) {
+                fprintf(stderr, "AEC3 default voice kept less talker than stock\n");
+                return 1;
+            }
         }
     }
 #endif

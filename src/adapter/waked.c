@@ -69,6 +69,12 @@
  * this daemon was built with it, else Speex.
  */
 #define AEC_ENGINE_OVERRIDE "/run/libreecho-audio/aec-engine"
+/*
+ * AEC3 voice override, tmpfs: a digit 1-8 sets how much near-end voice its
+ * suppressor lets through during playback (1 stock AEC3; absent means the
+ * default, 4).  A change restarts AEC3.
+ */
+#define AEC3_VOICE_OVERRIDE "/run/libreecho-audio/aec3-voice"
 #define AEC_CAPTURE_DEFAULT_SECONDS 20U
 #define AEC_CAPTURE_MAX_SECONDS 60U
 #define AEC_CAPTURE_CHANNELS 4U
@@ -225,6 +231,31 @@ static void aec_post_poll(struct le_voice_aec *aec) {
           aec->post ? "" : "off",
           (aec->post & LE_VOICE_AEC_POST_SUPPRESS) ? "suppressor " : "",
           (aec->post & LE_VOICE_AEC_POST_LOW_CUT) ? "low-cut" : "");
+}
+
+static void aec3_voice_poll(struct le_voice_aec *aec) {
+  char text[4] = {0};
+  int scale = 0;
+  int fd;
+
+  if (!le_voice_aec3_available())
+    return;
+  fd = open(AEC3_VOICE_OVERRIDE, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+  if (fd >= 0) {
+    if (read(fd, text, sizeof(text) - 1U) > 0 && text[0] >= '1' &&
+        text[0] <= '8')
+      scale = text[0] - '0';
+    close(fd);
+  }
+  if (!scale)
+    scale = LE_VOICE_AEC3_VOICE_SCALE_DEFAULT;
+  if (scale == le_voice_aec_aec3_voice(aec))
+    return;
+  if (le_voice_aec_set_aec3_voice(aec, scale) < 0) {
+    fprintf(stderr, "waked: aec3 voice %d unavailable\n", scale);
+    return;
+  }
+  fprintf(stderr, "waked: aec3 voice %d\n", scale);
 }
 
 static void aec_engine_poll(struct le_voice_aec *aec) {
@@ -1415,6 +1446,7 @@ static int run_waked(const struct waked_config *config) {
     goto out;
   }
   /* Pick the canceller now so the first playback starts on it. */
+  aec3_voice_poll(&aec);
   aec_engine_poll(&aec);
   if (aec.engine == LE_VOICE_AEC_ENGINE_SPEEX)
     fprintf(stderr, "waked: echo canceller speex\n");
@@ -1518,6 +1550,7 @@ static int run_waked(const struct waked_config *config) {
       next_capture_poll_ms = monotonic_milliseconds() + 1000U;
       aec_capture_poll();
       aec_post_poll(&aec);
+      aec3_voice_poll(&aec);
       aec_engine_poll(&aec);
     }
     if (metrics.playback_active != mic_notified_playback ||

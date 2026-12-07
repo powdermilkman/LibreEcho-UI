@@ -185,7 +185,7 @@ int le_voice_aec_set_engine(struct le_voice_aec *aec, int engine)
     }
 #ifdef LE_VOICE_AEC3
     if (engine == LE_VOICE_AEC_ENGINE_AEC3) {
-        void *state = le_voice_aec3_create();
+        void *state = le_voice_aec3_create(le_voice_aec_aec3_voice(aec));
 
         if (!state)
             return -1;
@@ -198,6 +198,34 @@ int le_voice_aec_set_engine(struct le_voice_aec *aec, int engine)
     }
 #endif
     return -1;
+}
+
+int le_voice_aec_aec3_voice(const struct le_voice_aec *aec)
+{
+#ifdef LE_VOICE_AEC3
+    if (aec && aec->aec3_voice_scale > 0)
+        return aec->aec3_voice_scale;
+    return LE_VOICE_AEC3_VOICE_SCALE_DEFAULT;
+#else
+    (void)aec;
+    return 0;
+#endif
+}
+
+int le_voice_aec_set_aec3_voice(struct le_voice_aec *aec, int voice_scale)
+{
+#ifdef LE_VOICE_AEC3
+    if (!aec || voice_scale < 1 || voice_scale > LE_VOICE_AEC3_VOICE_SCALE_MAX)
+        return -1;
+    if (aec->aec3 && le_voice_aec3_set_voice_scale(aec->aec3, voice_scale) < 0)
+        return -1;
+    aec->aec3_voice_scale = voice_scale;
+    return 0;
+#else
+    (void)aec;
+    (void)voice_scale;
+    return -1;
+#endif
 }
 
 const char *le_voice_aec_engine_name(const struct le_voice_aec *aec)

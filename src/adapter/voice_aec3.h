@@ -16,7 +16,15 @@
 extern "C" {
 #endif
 
-void *le_voice_aec3_create(void);
+/*
+ * voice_scale widens the suppressor's 1-4 kHz mask so more near-end voice
+ * survives while music plays: 1 is AEC3's stock tuning, at most 8.  See
+ * voice_aec3.cc.
+ */
+
+void *le_voice_aec3_create(int voice_scale);
+/* Rebuilds AEC3 with a new voice_scale (it restarts converging). */
+int le_voice_aec3_set_voice_scale(void *aec3, int voice_scale);
 /* Noise suppressor on the output (moderate), on or off. */
 void le_voice_aec3_set_noise_suppression(void *aec3, int enabled);
 /* One 160-sample frame: the reference that played, then the microphone. */
