@@ -45,6 +45,9 @@ struct le_audio_state { int volume, microphone_gain, notification_volume, muted,
     voice without a wake (ledd). Off by default. */
  int microphone_lane_aec;
  int ring_follow_voice;
+ /* Dev setting kept by micd: microphones feeding the beams (and the
+    per-microphone cancelling), 4 (stock speech set), 6 (ring) or 7. */
+ int microphone_beam_mics;
  /* Owner four-band equaliser (owner_eq.h): band gains in half-decibels
     (bass, low_mid, high_mid, treble; -12..12 = -6..+6 dB) and the display
     preset name ("" means flat). boost_db is the speaker boost: 0, 3 or 6. */
