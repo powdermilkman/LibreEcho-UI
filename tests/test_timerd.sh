@@ -229,6 +229,14 @@ case "$out" in
     *) echo "FAIL: next reported the wrong timer: $out"; exit 1 ;;
 esac
 echo "  next reports the soonest timer: ok"
+# Auto restart asks next whether a reboot would lose a timer: countdowns are
+# counted whatever the kind filter, alongside Home Assistant timers.
+out=$(call next '{"kind":"alarm"}')
+case "$out" in
+    *'"count":0'*'"countdowns":2,"remote":0'*) ;;
+    *) echo "FAIL: next did not count countdowns for auto restart: $out"; exit 1 ;;
+esac
+echo "  next counts countdowns and remote timers: ok"
 
 # A label-targeted cancellation removes only the requested timer.
 out=$(call cancel '{"label":"two"}')
@@ -284,7 +292,7 @@ echo "  cancel_all clears the schedule: ok"
 # Nothing left: next must say so rather than reporting a stale timer.
 out=$(call next '{}')
 case "$out" in
-    *'"count":0'*) ;;
+    *'"count":0'*'"countdowns":0,"remote":0'*) ;;
     *) echo "FAIL: next after cancel_all: $out"; exit 1 ;;
 esac
 echo "  next reports an empty schedule: ok"
