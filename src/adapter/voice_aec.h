@@ -48,6 +48,9 @@ struct le_voice_aec_biquad {
  * suppressor bit selects AEC3's own noise suppressor instead of Speex's
  * residual suppressor, and the low cut stays the same.
  */
+#define LE_VOICE_AEC3_VOICE_SCALE_DEFAULT 4
+#define LE_VOICE_AEC3_VOICE_SCALE_MAX 8
+
 enum {
     LE_VOICE_AEC_ENGINE_SPEEX = 0,
     LE_VOICE_AEC_ENGINE_AEC3 = 1
@@ -58,6 +61,8 @@ struct le_voice_aec {
     /* LE_VOICE_AEC_ENGINE_*; aec3 is its state while that engine runs. */
     int engine;
     void *aec3;
+    /* AEC3's voice_scale (voice_aec3.h); 0 until set means the default. */
+    int aec3_voice_scale;
     void *suppress_state;
     unsigned int frame_samples;
     unsigned int filter_samples;
@@ -92,6 +97,14 @@ int le_voice_aec3_available(void);
  */
 int le_voice_aec_set_engine(struct le_voice_aec *aec, int engine);
 const char *le_voice_aec_engine_name(const struct le_voice_aec *aec);
+/*
+ * How much near-end voice AEC3's suppressor lets through during playback
+ * (1 = stock AEC3, default 4, max 8).  Kept for when AEC3 starts; applied at
+ * once if it is running (it restarts converging).  Returns -1 when this build
+ * has no AEC3 or the rebuild fails.
+ */
+int le_voice_aec_set_aec3_voice(struct le_voice_aec *aec, int voice_scale);
+int le_voice_aec_aec3_voice(const struct le_voice_aec *aec);
 /*
  * Choose the playback post-filter stages (LE_VOICE_AEC_POST_* bits).
  * le_voice_aec_init turns all of them on.  Returns -1 if the suppressor

@@ -1,7 +1,16 @@
 #include "voice_aec3.h"
 
+/* The library is built without debug dumps; its internal headers need this. */
+#ifndef WEBRTC_APM_DEBUG_DUMP
+#define WEBRTC_APM_DEBUG_DUMP 0
+#endif
+
+#include <api/audio/echo_canceller3_config.h>
+#include <api/audio/echo_control.h>
+#include <modules/audio_processing/aec3/echo_canceller3.h>
 #include <modules/audio_processing/include/audio_processing.h>
 
+#include <memory>
 #include <new>
 
 namespace {
@@ -10,9 +19,41 @@ constexpr int kRate = 16000;
 
 using Apm = decltype(webrtc::AudioProcessingBuilder().Create());
 
+/*
+ * AEC3 is built with its stock config except the suppressor's upper-band
+ * mask in normal (echo-dominant) operation.  With loud music it rarely
+ * decides the near end dominates, so that mask decides how much 1-4 kHz
+ * voice survives.  Scaling both thresholds by voice_scale lets more through:
+ * on Echo recordings x4 kept ~6 dB more voice at 1-4 kHz for ~4 dB less music
+ * removed there, with bass removal unchanged.  voice_scale 1 is stock.
+ */
+class Factory : public webrtc::EchoControlFactory {
+ public:
+  explicit Factory(int voice_scale) : voice_scale_(voice_scale) {}
+
+  std::unique_ptr<webrtc::EchoControl> Create(int sample_rate_hz,
+                                              int num_render_channels,
+                                              int num_capture_channels) override {
+    webrtc::EchoCanceller3Config config;
+
+    config.suppressor.normal_tuning.mask_hf.enr_transparent *=
+        static_cast<float>(voice_scale_);
+    config.suppressor.normal_tuning.mask_hf.enr_suppress *=
+        static_cast<float>(voice_scale_);
+    webrtc::EchoCanceller3Config::Validate(&config);
+    return std::unique_ptr<webrtc::EchoControl>(new webrtc::EchoCanceller3(
+        config, sample_rate_hz, static_cast<size_t>(num_render_channels),
+        static_cast<size_t>(num_capture_channels)));
+  }
+
+ private:
+  int voice_scale_;
+};
+
 struct Aec3 {
   Apm apm;
   webrtc::AudioProcessing::Config config;
+  int voice_scale;
 };
 
 void Apply(Aec3 *state, bool noise_suppression) {
@@ -27,14 +68,26 @@ void Apply(Aec3 *state, bool noise_suppression) {
   state->apm->ApplyConfig(state->config);
 }
 
+Apm Build(int voice_scale) {
+  return webrtc::AudioProcessingBuilder()
+      .SetEchoControlFactory(std::unique_ptr<webrtc::EchoControlFactory>(
+          new Factory(voice_scale)))
+      .Create();
+}
+
+int ClampScale(int voice_scale) {
+  return voice_scale < 1 ? 1 : voice_scale > 8 ? 8 : voice_scale;
+}
+
 }  // namespace
 
-extern "C" void *le_voice_aec3_create(void) {
+extern "C" void *le_voice_aec3_create(int voice_scale) {
   Aec3 *state = new (std::nothrow) Aec3();
 
   if (!state)
     return nullptr;
-  state->apm = webrtc::AudioProcessingBuilder().Create();
+  state->voice_scale = ClampScale(voice_scale);
+  state->apm = Build(state->voice_scale);
   if (!state->apm) {
     delete state;
     return nullptr;
@@ -48,6 +101,24 @@ extern "C" void le_voice_aec3_set_noise_suppression(void *aec3, int enabled) {
 
   if (state && state->config.noise_suppression.enabled != (enabled != 0))
     Apply(state, enabled != 0);
+}
+
+extern "C" int le_voice_aec3_set_voice_scale(void *aec3, int voice_scale) {
+  Aec3 *state = static_cast<Aec3 *>(aec3);
+  Apm apm;
+
+  if (!state)
+    return -1;
+  voice_scale = ClampScale(voice_scale);
+  if (voice_scale == state->voice_scale)
+    return 0;
+  apm = Build(voice_scale);
+  if (!apm)
+    return -1;
+  state->apm = apm;
+  state->voice_scale = voice_scale;
+  state->apm->ApplyConfig(state->config);
+  return 0;
 }
 
 extern "C" int le_voice_aec3_process(void *aec3, const int16_t *microphone,
