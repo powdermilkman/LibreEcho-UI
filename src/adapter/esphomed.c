@@ -649,7 +649,9 @@ static int dnd_command(unsigned type,const void *p,size_t n){struct le_dnd d;uns
  if(type==105&&(key==DND_START_KEY||key==DND_END_KEY)){uint64_t h=ep_get_uint(p,n,2,0),m=ep_get_uint(p,n,3,0);if(h>23||m>59)return -1;if(key==DND_START_KEY)d.start_minute=(int)(h*60+m);else d.end_minute=(int)(h*60+m);d.manual=LE_DND_MANUAL_SCHEDULE;d.manual_until=0;return dnd_write(&d);}
  return 1;}
 static int announce_done(int success){unsigned char b[4];struct ep_writer w={b,sizeof b,0,0};ep_uint(&w,1,(unsigned)success);return S.owner>=0?send_writer(&S.clients[S.owner],120,&w):-1;}
-static void capture_end(void){if(S.turn==2&&S.owner>=0){unsigned char b[4];struct ep_writer w={b,sizeof b,0,0};ep_uint(&w,2,1);(void)send_writer(&S.clients[S.owner],106,&w);}if(S.turn==1||S.turn==2){S.turn=3;S.followup_deadline=0;if(!S.server_turn)earcon(2);event_send(ACTIVITY_VOICE_KEY,"thinking");}if(!S.speech_on)profile("thinking");}
+/* The thinking pulse goes out once, when capture ends. Sending it again at TTS_END raced the reply's
+ * speech pattern: each LED job is its own connection, so ledd could apply the pulse after the speech look. */
+static void capture_end(void){if(S.turn==2&&S.owner>=0){unsigned char b[4];struct ep_writer w={b,sizeof b,0,0};ep_uint(&w,2,1);(void)send_writer(&S.clients[S.owner],106,&w);}if(S.turn==1||S.turn==2){S.turn=3;S.followup_deadline=0;if(!S.server_turn)earcon(2);event_send(ACTIVITY_VOICE_KEY,"thinking");if(!S.speech_on)profile("thinking");}}
 /* Playback ends through turn_clear or the tick; report it once, when S.playing drops. */
 static void playback_stopped(void){if(!S.playing)return;S.playing=0;event_send(ACTIVITY_PLAYBACK_KEY,"stopped");}
 /* Wake-word ducking (#550): from wake until the reply has played (turn 1-3,
