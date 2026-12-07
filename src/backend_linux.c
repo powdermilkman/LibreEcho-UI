@@ -1316,6 +1316,26 @@ static void read_owner_eq(const char *response, struct le_audio_state *o)
     snprintf(o->eq_preset, sizeof(o->eq_preset), "%s", canonical);
 }
 
+/* The room equaliser from audiod's status; an older audiod reports none,
+ * and anything that does not parse exactly reads as off with no filters. */
+static void read_room_eq(const char *response, struct le_audio_state *o)
+{
+    char list[LE_ROOM_LIST_MAX];
+    struct le_room_eq r;
+    int v;
+
+    memset(&o->room, 0, sizeof(o->room));
+    o->room_sweep_playing = json_get_bool(response, "room_sweep_playing", &v) > 0 && v;
+    memset(&r, 0, sizeof(r));
+    if (json_get_bool(response, "room_eq_enabled", &v) < 1)
+        return;
+    r.enabled = v ? 1 : 0;
+    if (json_get_string(response, "room_eq", list, sizeof(list)) < 1 ||
+        le_room_parse_list(list, strlen(list), &r) < 0)
+        return;
+    o->room = r;
+}
+
 static int audio(struct le_backend *b, struct le_audio_state *o)
 {
     char response[LE_ADAPTER_MSG_MAX];
@@ -1339,6 +1359,7 @@ static int audio(struct le_backend *b, struct le_audio_state *o)
         o->reply_volume = v; o->reply_volume_custom = 1;
     }
     read_owner_eq(response, o);
+    read_room_eq(response, o);
     if (json_get_bool(response, "volume_leveling", &v) > 0) o->volume_leveling = v;
     else if (json_get_bool(response, "microphone_muted", &v) > 0) { o->muted = v; found = 1; }
     read_microphone_mix(o);
@@ -3556,6 +3577,25 @@ static int owner_eq(struct le_backend *b, const char *preset, const int *halves)
     return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "set_tone", args);
 }
 
+/* Room equaliser: audiod persists it and publishes the engine's room.conf. */
+static int room_eq(struct le_backend *b, const struct le_room_eq *r)
+{
+    char list[LE_ROOM_LIST_MAX], args[LE_ROOM_LIST_MAX + 48];
+    (void)b;
+    if (le_room_list(list, sizeof(list), r) < 0) return LE_INVALID;
+    snprintf(args, sizeof(args), "{\"enabled\":%s,\"filters\":\"%s\"}", r->enabled ? "true" : "false", list);
+    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "set_room_eq", args);
+}
+
+static int room_sweep(struct le_backend *b, int repeats)
+{
+    char args[32];
+    (void)b;
+    if (!repeats) return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "room_sweep_stop", NULL);
+    snprintf(args, sizeof(args), "{\"repeats\":%d}", repeats);
+    return adapter_json_command(LE_ADAPTER_AUDIO_SOCK, "room_sweep", args);
+}
+
 static int speaker_boost(struct le_backend *b, int db)
 {
     char args[32];
@@ -3594,6 +3634,7 @@ static const struct le_backend_ops ops = {
     sendspin_set_unpaired,
     do_not_disturb,
     owner_eq, speaker_boost,
+    room_eq, room_sweep,
     dnd_get, dnd_put
 };
 

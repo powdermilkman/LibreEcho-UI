@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include "room_eq.h"
 /* Do not disturb settings, src/dnd.h. */
 struct le_dnd; struct le_backend;
 int le_get_dnd(struct le_backend*,struct le_dnd*,int*); int le_set_dnd(struct le_backend*,const struct le_dnd*);
@@ -43,7 +44,10 @@ struct le_audio_state { int volume, microphone_gain, notification_volume, muted,
  /* Owner four-band equaliser (owner_eq.h): band gains in half-decibels
     (bass, low_mid, high_mid, treble; -12..12 = -6..+6 dB) and the display
     preset name ("" means flat). boost_db is the speaker boost: 0, 3 or 6. */
- int eq_halves[4]; char eq_preset[16]; int boost_db; };
+ int eq_halves[4]; char eq_preset[16]; int boost_db;
+ /* Room equaliser (room_eq.h): measured peaking filters and whether they
+    apply; room_sweep_playing while the calibration sweep plays. */
+ struct le_room_eq room; int room_sweep_playing; };
 /*
  * Spotify Connect. installed is 0 when the librespot-based daemon is not in
  * the image, which is different from being switched off: the UI must be able
@@ -215,6 +219,9 @@ int le_start_noise_ex(struct le_backend*,const struct le_noise_request*);
 /* Owner equaliser: preset is a canonical name from owner_eq.h ("custom"
    included), halves the four band gains; LE_INVALID outside the rules. */
 int le_set_owner_eq(struct le_backend*,const char*preset,const int halves[4]); int le_set_speaker_boost(struct le_backend*,int db);
+/* Room equaliser: LE_INVALID outside room_eq.h's limits. le_room_sweep plays
+   the calibration sweep `repeats` (1-16) times; repeats 0 stops it. */
+int le_set_room_eq(struct le_backend*,const struct le_room_eq*); int le_room_sweep(struct le_backend*,int repeats);
 int le_get_led_state(struct le_backend*,struct le_led_state*); int le_set_led_colour(struct le_backend*,uint8_t,uint8_t,uint8_t); int le_set_led_brightness(struct le_backend*,int); int le_set_led_visualizer_enabled(struct le_backend*,int); int le_set_boot_led(struct le_backend*,const struct le_led_profile*); int le_set_led_profile(struct le_backend*,const char*,const struct le_led_profile*); int le_set_led_night(struct le_backend*,int,int,int); int le_run_led_test(struct le_backend*); int le_get_spotify_state(struct le_backend*,struct le_spotify_state*); int le_set_spotify_enabled(struct le_backend*,int); int le_get_light_state(struct le_backend*,struct le_light_state*);
 /* auto_off_minutes: 0, 5, 10, 30 or 60; -1 leaves the stored value unchanged. */
 int le_set_led_idle_mode(struct le_backend*,const char*,int auto_off_minutes);

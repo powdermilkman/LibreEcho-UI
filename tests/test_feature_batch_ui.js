@@ -5,7 +5,7 @@
  * by grepping source text: LED idle/sleep + output/music diagnostics, nursery
  * sounds, USB Opus capability gating, the recent-voice ring (collection,
  * detail, clear, stale/generation ownership), the Simulation latency alias and
- * the network recovery panel (opt-in auto fallback, owner-prepared secret,
+ * the network recovery panel (automatic fallback, owner-prepared secret,
  * stop). web/js/setup.js is driven in its own context for the configured-device
  * captive recovery flow: sign-in then a Wi-Fi-only page, never account
  * creation. Escaped output is asserted too.
@@ -821,7 +821,7 @@ async function caseNetworkRecovery() {
     has(html, 'Recovery access point', 'Network page renders the recovery panel');
     has(html, 'Automatic fallback', 'recovery panel shows the automatic-fallback setting');
     has(html, 'LibreEcho-Setup-1234', 'recovery panel shows the recovery SSID');
-    has(html, 'opt-in', 'the automatic fallback is described as opt-in');
+    has(html, 'every 5 minutes while nobody is joined', 'the automatic fallback says it goes back to the saved Wi-Fi');
     checkEqual($app('#recovery-auto').checked, false, 'automatic fallback defaults off');
     has(html, 'briefly disconnects', 'the panel explains the AP to STA handover disconnect');
 

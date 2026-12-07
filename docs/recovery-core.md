@@ -11,7 +11,7 @@ the captive web layer still authenticates the owner before any state change.
 `recovery_status` / the `recovery` object in `status` report one of:
 `client`, `armed`, `starting`, `recovery-ap`, `handover`, `unavailable`,
 `stopping`, `stopped`. `trigger` is `none`, `physical` (boot marker) or `auto`
-(opt-in watchdog). A marker alone never reports `recovery-ap`: the state machine
+(watchdog fallback). A marker alone never reports `recovery-ap`: the state machine
 requires a capability probe, the portal address applied, hostapd + dnsmasq
 running and (optionally) a readiness probe.
 
@@ -82,11 +82,17 @@ the web layer's owner session + CSRF.
 --recovery-net-up --recovery-net-down --recovery-address --hostapd --hostapd-conf
 --recovery-dhcp --recovery-dns --recovery-conf --led-socket`.
 
-Physical entry is on by default; `--recovery-auto` (opt-in) arms only on a unit
+Physical entry is on by default. `--recovery-auto` is passed by default in this
+fork's `init/libreecho-networkd.init` (`RECOVERY_AUTO=1`); it arms only on a unit
 with a saved Wi-Fi profile; `--recovery-disabled` turns the feature off entirely.
 `--recovery-timeout` (auto window) is bounded to 30 s–600 s (default 120 s); an
 owner value through `recovery_configure` outside that range is rejected rather
-than clamped. `--recovery-psk` defaults to the persistent
+than clamped. An automatic hotspot that nobody has joined for 5 minutes
+(`LE_RECOVERY_AUTO_RETRY_MS`; no resolved station for the interface in
+`/proc/net/arp` and no portal submission) is stopped with reason
+`auto-retry-saved-network`, which hands the radio back to the saved Wi-Fi; if
+that still fails, the auto window opens the hotspot again. A physical (button)
+request is never handed back on its own. `--recovery-psk` defaults to the persistent
 `/data/libreecho/config/recovery-psk`, `--recovery-config` to the persistent
 `/data/libreecho/config/recovery.json`; both parents must be protected
 (real directory, root-owned in production, not group/world-accessible, no

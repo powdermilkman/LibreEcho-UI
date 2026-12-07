@@ -6,6 +6,7 @@ from test_esphomed import Daemon,frame,num,receive,text
 from test_esphomed_led_light import all_fields,fixed
 
 ANNOUNCE,PLAY_SOUND,SET_RING,SET_AMBIENT,CLEAR_AMBIENT=60,61,62,66,67
+SET_ROOM_EQ,ROOM_EQ_SWEEP,ROOM_IDENT=63,64,65
 OWNER='esphome-action'
 
 def zigzag(n):return n*2 if n>=0 else -n*2-1
@@ -19,8 +20,8 @@ def int_arg(value):return num(5,zigzag(value))
 
 class Services(Daemon):
  def subscribe(self):
-  # As Home Assistant does: list entities (5 services before ListEntitiesDone), then subscribe.
-  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(29)];self.s.sendall(frame(20))
+  # As Home Assistant does: list entities (8 services before ListEntitiesDone), then subscribe.
+  self.hello();self.s.sendall(frame(11));self.listed=[receive(self.s) for _ in range(35)];self.s.sendall(frame(20))
  def calls(self,kind,cmd):return [r for r in self.adapters[kind].calls if r['cmd']==cmd]
  def ring_calls(self,name=None):
   # Overlay writes owned by the service (the startup stop is one of them).
@@ -44,10 +45,10 @@ class Services(Daemon):
 class ServiceList(Services):
  def test_services_are_listed_before_list_entities_done(self):
   self.subscribe()
-  self.assertEqual([t for t,_ in self.listed][-13:],[18,17,17,103,103,52,49,41,41,41,41,41,19])
-  svc=[all_fields(b) for t,b in self.listed[-6:-1]]
-  self.assertEqual([dict(f)[1] for f in svc],[b'announce',b'play_sound',b'set_ring',b'set_ambient',b'clear_ambient'])
-  self.assertEqual([struct.unpack('<I',dict(f)[2])[0] for f in svc],[ANNOUNCE,PLAY_SOUND,SET_RING,SET_AMBIENT,CLEAR_AMBIENT])
+  self.assertEqual([t for t,_ in self.listed][-19:],[18,17,17,103,103,52,49,17,18,97,41,41,41,41,41,41,41,41,19])
+  svc=[all_fields(b) for t,b in self.listed[-9:-1]]
+  self.assertEqual([dict(f)[1] for f in svc],[b'announce',b'play_sound',b'set_ring',b'set_ambient',b'clear_ambient',b'set_room_eq',b'room_eq_sweep',b'room_ident'])
+  self.assertEqual([struct.unpack('<I',dict(f)[2])[0] for f in svc],[ANNOUNCE,PLAY_SOUND,SET_RING,SET_AMBIENT,CLEAR_AMBIENT,SET_ROOM_EQ,ROOM_EQ_SWEEP,ROOM_IDENT])
   announce=[all_fields(v) for k,v in svc[0] if k==3]
   self.assertEqual([dict(a)[1] for a in announce],[b'text'])
   self.assertEqual([dict(a)[2] for a in announce],[3],'text is a STRING argument')

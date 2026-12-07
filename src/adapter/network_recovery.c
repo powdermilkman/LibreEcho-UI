@@ -326,6 +326,7 @@ void le_recovery_config_default(struct le_recovery_config *config,
                 "/usr/local/sbin/libreecho-recovery-net-down");
     copy_string(config->ap_address, sizeof(config->ap_address),
                 LE_RECOVERY_AP_ADDRESS_DEFAULT);
+    copy_string(config->arp_path, sizeof(config->arp_path), "/proc/net/arp");
     config->auto_timeout_ms = LE_RECOVERY_TIMEOUT_DEFAULT_MS;
     config->start_timeout_ms = LE_RECOVERY_START_DEFAULT_MS;
     config->stop_timeout_ms = LE_RECOVERY_STOP_DEFAULT_MS;
@@ -1421,6 +1422,31 @@ static void build_ssid(struct le_recovery *recovery)
     format_ssid(recovery, recovery->ssid, sizeof(recovery->ssid));
 }
 
+/* 1 when the neighbour table lists a resolved station on the AP interface
+ * (someone joined the hotspot and took a lease), 0 otherwise or unreadable. */
+static int ap_has_station(const struct le_recovery *recovery)
+{
+    char line[256], ip[64], hw[32], flags[16], mac[32], mask[16], dev[64];
+    FILE *arp;
+    int found = 0;
+
+    if (!recovery->config.arp_path[0] || !recovery->config.interface[0])
+        return 0;
+    arp = fopen(recovery->config.arp_path, "r");
+    if (!arp)
+        return 0;
+    while (!found && fgets(line, sizeof(line), arp)) {
+        if (sscanf(line, "%63s %31s %15s %31s %15s %63s", ip, hw, flags, mac,
+                   mask, dev) != 6)
+            continue;
+        if (!strcmp(dev, recovery->config.interface) &&
+            (strtol(flags, NULL, 16) & 0x2))
+            found = 1;
+    }
+    fclose(arp);
+    return found;
+}
+
 int le_recovery_tick(struct le_recovery *recovery, long long now_ms,
                      int associated)
 {
@@ -1466,6 +1492,21 @@ int le_recovery_tick(struct le_recovery *recovery, long long now_ms,
             recovery->mode = LE_RECOVERY_MODE_UNAVAILABLE;
             teardown_children(recovery, now_ms);
             transitioned = 1;
+        }
+        break;
+    case LE_RECOVERY_MODE_ACTIVE:
+        /* An idle automatic hotspot goes back to trying the saved Wi-Fi. A
+         * physical (button) request stays until the owner finishes or stops it,
+         * and nobody is dropped while their phone is joined. */
+        if (recovery->trigger == LE_RECOVERY_TRIGGER_AUTO &&
+            now_ms - recovery->active_since_ms >= LE_RECOVERY_AUTO_RETRY_MS &&
+            now_ms - recovery->last_activity_ms >= LE_RECOVERY_AUTO_RETRY_MS) {
+            if (ap_has_station(recovery)) {
+                recovery->last_activity_ms = now_ms;
+            } else {
+                le_recovery_stop(recovery, now_ms, "auto-retry-saved-network");
+                transitioned = 1;
+            }
         }
         break;
     case LE_RECOVERY_MODE_CLIENT:
@@ -1740,6 +1781,8 @@ int le_recovery_rate_limit(struct le_recovery *recovery, long long now_ms)
         recovery->rate_window_start_ms = now_ms;
         recovery->rate_count = 0;
     }
+    /* A portal submission counts as someone using the hotspot. */
+    recovery->last_activity_ms = now_ms;
     if (recovery->rate_count >= recovery->config.rate_max)
         return -1;
     recovery->rate_count++;

@@ -77,6 +77,10 @@ struct le_backend_ops {
     reports unsupported. */
  int (*owner_eq)(struct le_backend*,const char*,const int*);
  int (*speaker_boost)(struct le_backend*,int);
+ /* Room equaliser and its calibration sweep (repeats 0 stops). Appended
+    last for the positional-init reason above; null reports unsupported. */
+ int (*room_eq)(struct le_backend*,const struct le_room_eq*);
+ int (*room_sweep)(struct le_backend*,int);
  /* Do not disturb settings (src/dnd.h): read with whether the mode is on now, and replace.
     Appended last for the positional-init reason above; null reports unsupported. */
  int (*dnd_get)(struct le_backend*,struct le_dnd*,int*);
