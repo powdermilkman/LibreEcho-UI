@@ -3,6 +3,7 @@
 #include "../json.h"
 #include "adapter.h"
 #include "knock_detector.h"
+#include "mic_lanes.h"
 #include "smoke_alarm_detector.h"
 #include "voice_aec.h"
 #include "false_wake_guard.h"
@@ -42,7 +43,8 @@
 #define DEFAULT_LED_SOCKET LE_ADAPTER_LED_SOCK
 #define DEFAULT_REFERENCE_SOCKET "/run/libreecho-audio/aec-reference.sock"
 #define DEFAULT_MODEL_DIRECTORY "/usr/share/libreecho/wakeword"
-#define MIC_BUFFER_BYTES (LE_VOICE_AEC_FRAME_SAMPLES * 2U * 8U)
+#define MIC_BUFFER_BYTES \
+  (LE_VOICE_AEC_FRAME_SAMPLES * 2U * LE_VOICE_LOGICAL_CHANNELS * 4U)
 #define PREROLL_SAMPLES (LE_VOICE_AEC_RATE * 3U)
 #define REFERENCE_TIMEOUT_NS 250000000ULL
 /*
@@ -269,6 +271,58 @@ static void aec3_voice_poll(struct le_voice_aec *aec) {
   fprintf(stderr, "waked: aec3 voice %d\n", scale);
 }
 
+/*
+ * Per-microphone cancelling (micd's microphone_lane_aec dev setting, see
+ * mic_lanes.h): micd sends the lanes instead of the beam while it is on.
+ * mic_stream_lanes_mask is the lanes in the current stream, 0 for the beam.
+ */
+static uint64_t monotonic_milliseconds(void);
+static unsigned int mic_stream_lanes_mask;
+static struct le_mic_lanes mic_lanes;
+static int mic_lanes_active;
+
+/* Only a waked that asks for lanes sees micd end the stream on purpose. */
+static int mic_stream_lanes_mask_may_switch(void) {
+#ifdef LE_VOICE_AEC3
+  return 1;
+#else
+  return 0;
+#endif
+}
+
+static void mic_lanes_start(unsigned int mask, int voice_scale) {
+  if (mic_lanes_active) {
+    le_mic_lanes_close(&mic_lanes);
+    mic_lanes_active = 0;
+  }
+  if (!mask)
+    return;
+  if (le_mic_lanes_init(&mic_lanes, mask, voice_scale) < 0) {
+    fprintf(stderr, "waked: microphone lanes 0x%x unusable\n", mask);
+    return;
+  }
+  mic_lanes_active = 1;
+  fprintf(stderr,
+          "waked: per-microphone echo cancelling on (%u lanes, %s)\n",
+          mic_lanes.count, mic_lanes.aec3 ? "aec3" : "no aec3 in this build");
+}
+
+static void mic_beam_report(const char *socket_path) {
+  struct le_adapter *adapter;
+  char args[1024], response[128];
+
+  if (!mic_lanes_active ||
+      le_mic_lanes_report(&mic_lanes, args, sizeof(args)) < 0)
+    return;
+  adapter = le_adapter_connect(socket_path, 20);
+  if (!adapter)
+    return;
+  le_adapter_set_io_timeout(adapter, 50);
+  (void)le_adapter_call(adapter, "beam_report", args, response,
+                        sizeof(response));
+  le_adapter_close(adapter);
+}
+
 static void aec_engine_poll(struct le_voice_aec *aec) {
   char text[8] = {0};
   int engine = le_voice_aec3_available() ? LE_VOICE_AEC_ENGINE_AEC3
@@ -491,9 +545,14 @@ static void apply_deferred_gain(int16_t *samples, size_t count) {
 }
 
 static int connect_mic_stream(const char *socket_path) {
+  /* "lanes": per-microphone cancelling needs AEC3 (see mic_lanes.h). */
   static const char request[] =
       "{\"v\":1,\"id\":1,\"cmd\":\"stream_mono\","
+#ifdef LE_VOICE_AEC3
+      "\"args\":{\"defer_gain\":true,\"lanes\":true}}\n";
+#else
       "\"args\":{\"defer_gain\":true}}\n";
+#endif
   struct sockaddr_un address;
   char response[1024];
   size_t used = 0;
@@ -530,6 +589,18 @@ static int connect_mic_stream(const char *socket_path) {
     goto fail;
   }
   mic_deferred_gain = deferred_gain_from_header(response);
+  mic_stream_lanes_mask = 0;
+  if (strstr(response, "\"lanes\":true")) {
+    const char *p = strstr(response, "\"mic_mask\":");
+    unsigned long mask = p ? strtoul(p + strlen("\"mic_mask\":"), NULL, 10)
+                           : 0UL;
+
+    if (mask == 0 || mask >= (1UL << LE_VOICE_LOGICAL_CHANNELS)) {
+      errno = EPROTO;
+      goto fail;
+    }
+    mic_stream_lanes_mask = (unsigned int)mask;
+  }
   if (set_nonblocking(fd) < 0)
     goto fail;
   return fd;
@@ -763,6 +834,9 @@ static void publish_wake_event(struct waked_ipc *ipc,
   ++ipc->detected_count;
   ipc->last_event = *event;
   mic_beam_lock(ipc->mic_socket, ipc->beam_lock_ms);
+  if (mic_lanes_active && ipc->beam_lock_ms)
+    le_mic_lanes_lock(&mic_lanes,
+                      monotonic_milliseconds() + ipc->beam_lock_ms);
   if (le_wake_led_trigger(&ipc->led, monotonic_nanoseconds()) != LE_ADAPTER_OK)
     fprintf(stderr, "waked: warning: unable to start wake LED indicator\n");
   fprintf(stderr,
@@ -1063,7 +1137,7 @@ static void handle_control_client(struct waked_ipc *ipc,
                                   int client_fd) {
   char message[LE_ADAPTER_MSG_MAX];
   char command[64];
-  char status[1664];
+  char status[2048];
   char arbitration[320];
   char *args = NULL;
   unsigned long id = 0;
@@ -1109,6 +1183,8 @@ static void handle_control_client(struct waked_ipc *ipc,
              "\"knock_enabled\":%s,\"knock_count\":%u,\"knock_held_frames\":%u,"
              "\"smoke_alarm_enabled\":%s,\"smoke_alarm_count\":%u,"
              "\"false_wake_guard\":%s,\"false_wake_count\":%u,"
+             "\"per_microphone_aec\":{\"active\":%s,\"lanes\":%u,"
+             "\"aec3\":%s,\"aec_frames\":%lu},"
              "\"nearest_answers\":%s,"
              "\"stop_word\":\"%s\",\"stop_armed\":%s,\"stop_count\":%u,"
              "\"stop_sensitivity\":%d,"
@@ -1135,7 +1211,11 @@ static void handle_control_client(struct waked_ipc *ipc,
              ipc->smoke_alarm.enabled ? "true" : "false",
              ipc->smoke_alarm_count,
              ipc->false_wake_guard.enabled ? "true" : "false",
-             ipc->false_wake_count, arbitration,
+             ipc->false_wake_count,
+             mic_lanes_active ? "true" : "false",
+             mic_lanes_active ? mic_lanes.count : 0U,
+             mic_lanes_active && mic_lanes.aec3 ? "true" : "false",
+             mic_lanes_active ? mic_lanes.aec_frames : 0UL, arbitration,
              stop_loaded ? "available" : "missing",
              ipc->stop_armed ? "true" : "false", ipc->stop_count,
              ipc->stop_sensitivity,
@@ -1337,7 +1417,7 @@ static int
 process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
               struct le_voice_reference *reference, struct le_voice_vad *vad,
               struct le_wake_worker *wake_worker, struct waked_ipc *ipc,
-              const int16_t *microphone, uint64_t frame_ns, int16_t *preroll,
+              const int16_t *input, uint64_t frame_ns, int16_t *preroll,
               size_t *preroll_position, int dump_fd, uint64_t dump_limit,
               struct waked_metrics *metrics) {
   int16_t far_end[LE_VOICE_AEC_FRAME_SAMPLES];
@@ -1349,17 +1429,29 @@ process_frame(struct le_voice_aec *aec, struct le_voice_aec_guard *guard,
   int playback_active =
       le_voice_reference_active(reference, now_ns, REFERENCE_TIMEOUT_NS);
   size_t dump_count = LE_VOICE_AEC_FRAME_SAMPLES;
+  int16_t beam[LE_VOICE_AEC_FRAME_SAMPLES];
+  const int16_t *microphone = input;
 
   metrics->playback_active = playback_active;
-  /* Microphone clipping before the deferred gain: real overload only. */
-  le_false_wake_guard_observe(&ipc->false_wake_guard, microphone,
-                              LE_VOICE_AEC_FRAME_SAMPLES);
   /* The guard places the reference by when this frame was captured, which
    * the main loop estimates from when its read burst arrived. */
   (void)le_voice_aec_guard_update(guard, aec, reference, playback_active,
                                   frame_ns);
-  if (playback_active) {
+  if (playback_active)
     le_voice_reference_read(reference, far_end, LE_VOICE_AEC_FRAME_SAMPLES);
+  /* Lanes from micd: cancel on each microphone, then beamform here. */
+  if (mic_lanes_active) {
+    if (le_mic_lanes_process(&mic_lanes, input,
+                             playback_active ? far_end : NULL,
+                             playback_active, monotonic_milliseconds(),
+                             beam))
+      mic_beam_report(ipc->mic_socket);
+    microphone = beam;
+  }
+  /* Microphone clipping before the deferred gain: real overload only. */
+  le_false_wake_guard_observe(&ipc->false_wake_guard, microphone,
+                              LE_VOICE_AEC_FRAME_SAMPLES);
+  if (playback_active) {
     le_voice_aec_process(aec, microphone, far_end, clean);
     (void)le_voice_aec_guard_track(guard, aec, reference, microphone, far_end,
                                    clean, LE_VOICE_AEC_FRAME_SAMPLES, now_ns);
@@ -1570,6 +1662,7 @@ static int run_waked(const struct waked_config *config) {
     perror("waked: microphone stream");
     goto out;
   }
+  mic_lanes_start(mic_stream_lanes_mask, le_voice_aec_aec3_voice(&aec));
   if (config->dump_path) {
     dump_fd = open(config->dump_path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (dump_fd < 0) {
@@ -1644,6 +1737,9 @@ static int run_waked(const struct waked_config *config) {
       aec_post_poll(&aec);
       aec3_voice_poll(&aec);
       aec_engine_poll(&aec);
+      if (mic_lanes_active)
+        le_mic_lanes_set_voice_scale(&mic_lanes,
+                                     le_voice_aec_aec3_voice(&aec));
     }
     if (metrics.playback_active != mic_notified_playback ||
         (metrics.playback_active &&
@@ -1680,14 +1776,36 @@ static int run_waked(const struct waked_config *config) {
       if (client_fd >= 0)
         handle_control_client(&ipc, &wake_worker, &metrics, client_fd);
     }
-    if (descriptors[0].revents & (POLLERR | POLLHUP | POLLNVAL))
+    if ((descriptors[0].revents & (POLLERR | POLLNVAL)) ||
+        ((descriptors[0].revents & POLLHUP) &&
+         !mic_stream_lanes_mask_may_switch()))
       break;
-    if (descriptors[0].revents & POLLIN) {
+    if (descriptors[0].revents & (POLLIN | POLLHUP)) {
       ssize_t count = read(microphone_fd, microphone_bytes + microphone_used,
                            sizeof(microphone_bytes) - microphone_used);
 
       if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
         continue;
+      if (count <= 0 && mic_stream_lanes_mask_may_switch()) {
+        /* micd ends the stream when the per-microphone setting changes;
+         * reconnect for the other format. */
+        int attempt;
+
+        close(microphone_fd);
+        microphone_fd = -1;
+        microphone_used = 0;
+        for (attempt = 0; attempt < 50 && running && microphone_fd < 0;
+             ++attempt) {
+          struct timespec pause = {0, 100000000L};
+
+          nanosleep(&pause, NULL);
+          microphone_fd = connect_mic_stream(config->mic_socket);
+        }
+        if (microphone_fd < 0)
+          break;
+        mic_lanes_start(mic_stream_lanes_mask, le_voice_aec_aec3_voice(&aec));
+        continue;
+      }
       if (count <= 0)
         break;
       microphone_used += (size_t)count;
@@ -1695,9 +1813,12 @@ static int run_waked(const struct waked_config *config) {
        * of a burst is the one just captured, earlier ones are 10 ms older
        * each. */
       uint64_t burst_ns = monotonic_nanoseconds();
-      while (microphone_used >= LE_VOICE_AEC_FRAME_SAMPLES * sizeof(int16_t)) {
-        int16_t microphone[LE_VOICE_AEC_FRAME_SAMPLES];
-        const size_t frame_bytes = LE_VOICE_AEC_FRAME_SAMPLES * sizeof(int16_t);
+      const size_t frame_bytes =
+          LE_VOICE_AEC_FRAME_SAMPLES * sizeof(int16_t) *
+          (mic_lanes_active ? mic_lanes.count : 1U);
+      while (microphone_used >= frame_bytes) {
+        int16_t microphone[LE_VOICE_AEC_FRAME_SAMPLES *
+                           LE_VOICE_LOGICAL_CHANNELS];
         uint64_t frame_ns;
         int frame_result;
 

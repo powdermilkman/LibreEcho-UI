@@ -1043,6 +1043,9 @@ $(BUILD)/test-knock-detector: tests/test_knock_detector.c src/adapter/knock_dete
 $(BUILD)/test-smoke-alarm-detector: tests/test_smoke_alarm_detector.c src/adapter/smoke_alarm_detector.c src/adapter/smoke_alarm_detector.h
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/smoke_alarm_detector.c -lm -o $@
 
+$(BUILD)/test-mic-lanes: tests/test_mic_lanes.c src/adapter/mic_lanes.c src/adapter/mic_lanes.h src/adapter/mic_beamformer.c src/adapter/mic_beamformer.h
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/mic_lanes.c src/adapter/mic_beamformer.c -lm -o $@
+
 $(BUILD)/test-false-wake-guard: tests/test_false_wake_guard.c src/adapter/false_wake_guard.c src/adapter/false_wake_guard.h
 	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< src/adapter/false_wake_guard.c -lm -o $@
 
@@ -1096,7 +1099,7 @@ $(BUILD)/test-home-assistant-discovery: tests/test_home_assistant_discovery_life
 		-Isrc -Isrc/adapter $< src/backend.c src/json.c src/config_store.c \
 		src/service_env.c src/adapter/voice_clip_store.c src/adapter/tuner_trace.c -o $@
 
-$(BUILD)/libreecho-waked: src/adapter/waked.c src/adapter/voice_aec.c \
+$(BUILD)/libreecho-waked: src/adapter/waked.c src/adapter/voice_aec.c src/adapter/mic_lanes.c src/adapter/mic_beamformer.c \
 		src/adapter/voice_aec_guard.c src/adapter/voice_reference.c src/adapter/voice_dsp.c \
 		src/adapter/voice_stream.c src/adapter/knock_detector.c src/adapter/wake_arbiter.c \
 		src/adapter/smoke_alarm_detector.c src/adapter/false_wake_guard.c \
@@ -1106,7 +1109,7 @@ $(BUILD)/libreecho-waked: src/adapter/waked.c src/adapter/voice_aec.c \
 		-Wpedantic -Werror -Isrc -I$(SPEEX_PREFIX)/include \
 		$(filter %.c,$^) $(SPEEX_PREFIX)/lib/libspeexdsp.a -lm -o $@
 
-$(BUILD)/libreecho-waked-arm32: src/adapter/waked.c src/adapter/voice_aec.c \
+$(BUILD)/libreecho-waked-arm32: src/adapter/waked.c src/adapter/voice_aec.c src/adapter/mic_lanes.c src/adapter/mic_beamformer.c \
 		src/adapter/voice_aec_guard.c src/adapter/voice_reference.c src/adapter/voice_dsp.c \
 		src/adapter/voice_stream.c src/adapter/knock_detector.c src/adapter/wake_arbiter.c \
 		src/adapter/smoke_alarm_detector.c src/adapter/false_wake_guard.c \
@@ -1170,7 +1173,7 @@ $(BUILD)/waked.mww.arm.o: src/adapter/adapter.h \
 	src/adapter/voice_reference.h src/adapter/voice_stream.h \
 	src/adapter/knock_detector.h src/adapter/wake_arbiter.h \
 	src/adapter/smoke_alarm_detector.h src/adapter/false_wake_guard.h \
-	src/adapter/wake_led.h \
+	src/adapter/mic_lanes.h src/adapter/wake_led.h \
 	src/adapter/wake_worker.h src/json.h
 $(BUILD)/wake_arbiter.mww.arm.o: src/adapter/wake_arbiter.h src/peer_auth.h
 $(BUILD)/voice_aec.mww.arm.o: src/adapter/voice_aec.h src/adapter/voice_aec3.h
@@ -1179,6 +1182,10 @@ $(BUILD)/voice_aec_guard.mww.arm.o: src/adapter/voice_aec_guard.h \
 $(BUILD)/knock_detector.mww.arm.o: src/adapter/knock_detector.h
 $(BUILD)/smoke_alarm_detector.mww.arm.o: src/adapter/smoke_alarm_detector.h
 $(BUILD)/false_wake_guard.mww.arm.o: src/adapter/false_wake_guard.h
+$(BUILD)/mic_lanes.mww.arm.o: src/adapter/mic_lanes.h \
+	src/adapter/mic_beamformer.h src/adapter/voice_aec3.h
+$(BUILD)/mic_beamformer.mww.arm.o: src/adapter/mic_beamformer.h \
+	src/adapter/mic_array_geometry.h
 $(BUILD)/voice_reference.mww.arm.o: src/adapter/voice_reference.h
 $(BUILD)/voice_dsp.mww.arm.o: src/adapter/voice_dsp.h
 $(BUILD)/wake_worker.mww.arm.o: src/adapter/wake_worker.h \
@@ -1279,6 +1286,8 @@ WAKE_DAEMON_MWW_ARM_OBJECTS = $(BUILD)/waked.mww.arm.o \
 	$(BUILD)/knock_detector.mww.arm.o \
 	$(BUILD)/smoke_alarm_detector.mww.arm.o \
 	$(BUILD)/false_wake_guard.mww.arm.o \
+	$(BUILD)/mic_lanes.mww.arm.o \
+	$(BUILD)/mic_beamformer.mww.arm.o \
 	$(BUILD)/voice_aec.mww.arm.o \
 	$(BUILD)/voice_aec_guard.mww.arm.o \
 	$(BUILD)/voice_reference.mww.arm.o \

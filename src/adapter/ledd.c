@@ -400,6 +400,21 @@ struct daemon_context {
     double aim_shown_px;
     double aim_weight;
     double aim_rendered_at;
+    /*
+     * Dev: the ring follows voice without a wake (micd's ring_follow_voice).
+     * ledd asks micd for its beams; while one stands out from the room, a
+     * dim lobe sits at that direction.  Empty mic_socket: never asks.
+     */
+    char mic_socket[LE_ADAPTER_PATH_MAX];
+    int follow_on;
+    double follow_next_poll;
+    double follow_target;
+    double follow_level;
+    double follow_target_px;
+    double follow_shown_px;
+    double follow_heard_at;
+    double follow_rendered_at;
+    int follow_drawn;
     int visualizer_enabled;
     /* Home Assistant says the player is reading an audiobook or podcast:
        music frames are dropped like a disabled visualiser, but the saved
@@ -3736,6 +3751,180 @@ static void apply_speech_shape(struct daemon_context *ctx,
     commit_fractions(ctx, c, f);
 }
 
+#define FOLLOW_POLL_ON_S 0.08
+#define FOLLOW_POLL_OFF_S 2.0
+/* A beam this far above the average beam, and above its own noise floor,
+   is someone talking from that side rather than the room's hum. */
+#define FOLLOW_CONTRAST_DB 3.0
+#define FOLLOW_SNR_DB 6.0
+#define FOLLOW_HANG_S 0.4
+#define FOLLOW_ATTACK_S 0.08
+#define FOLLOW_RELEASE_S 0.35
+#define FOLLOW_GLIDE_S 0.15
+#define FOLLOW_LEVEL 0.6
+
+/* One request to micd; the reply line in reply, or -1.  Bounded to ~40 ms. */
+static int follow_ask_micd(const char *path, char *reply, size_t size)
+{
+    static const char request[] = "{\"v\":1,\"id\":1,\"cmd\":\"beams\"}\n";
+    struct sockaddr_un address;
+    size_t used = 0;
+    int fd, flags;
+
+    if (!path[0] || strlen(path) >= sizeof(address.sun_path))
+        return -1;
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0)
+        return -1;
+    memset(&address, 0, sizeof(address));
+    address.sun_family = AF_UNIX;
+    strcpy(address.sun_path, path);
+    flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0 ||
+        connect(fd, (struct sockaddr *)&address, sizeof(address)) < 0 ||
+        write(fd, request, sizeof(request) - 1) != (ssize_t)(sizeof(request) - 1)) {
+        close(fd);
+        return -1;
+    }
+    while (used + 1 < size) {
+        struct pollfd pfd = {fd, POLLIN, 0};
+        ssize_t n;
+
+        if (poll(&pfd, 1, 40) <= 0)
+            break;
+        n = read(fd, reply + used, size - 1 - used);
+        if (n <= 0)
+            break;
+        used += (size_t)n;
+        if (memchr(reply, '\n', used))
+            break;
+    }
+    close(fd);
+    reply[used] = '\0';
+    return used ? 0 : -1;
+}
+
+static int follow_number(const char *text, const char *key, double *out)
+{
+    const char *p = strstr(text, key);
+    char *end;
+
+    if (!p)
+        return -1;
+    p += strlen(key);
+    *out = strtod(p, &end);
+    return end == p ? -1 : 0;
+}
+
+/* The loudest beam's own signal-to-noise, from micd's "beams" answer. */
+static double follow_best_snr(const char *text)
+{
+    const char *p = strstr(text, "\"beams\":[");
+    double best = -100.0;
+
+    while (p && (p = strstr(p, "\"snr_db\":")) != NULL) {
+        char *end;
+        double v;
+
+        p += 9;
+        v = strtod(p, &end);
+        if (end != p && v > best)
+            best = v;
+    }
+    return best;
+}
+
+static void follow_poll(struct daemon_context *ctx, double now)
+{
+    char reply[4096];
+    double doa, contrast;
+
+    if (!ctx->mic_socket[0] || now < ctx->follow_next_poll)
+        return;
+    ctx->follow_next_poll = now + FOLLOW_POLL_OFF_S;
+    if (follow_ask_micd(ctx->mic_socket, reply, sizeof(reply)) < 0 ||
+        !strstr(reply, "\"ok\":true")) {
+        ctx->follow_on = 0;
+        return;
+    }
+    if (strstr(reply, "\"ring_follow\":true") != NULL) {
+        if (!ctx->follow_on)
+            le_log_info("ring follows voice (dev) on");
+        ctx->follow_on = 1;
+    } else {
+        if (ctx->follow_on)
+            le_log_info("ring follows voice (dev) off");
+        ctx->follow_on = 0;
+    }
+    if (ctx->follow_on)
+        ctx->follow_next_poll = now + FOLLOW_POLL_ON_S;
+    if (ctx->follow_on && strstr(reply, "\"running\":true") &&
+        follow_number(reply, "\"doa_deg\":", &doa) == 0 &&
+        follow_number(reply, "\"contrast_db\":", &contrast) == 0 &&
+        contrast >= FOLLOW_CONTRAST_DB &&
+        follow_best_snr(reply) >= FOLLOW_SNR_DB && doa >= 0.0 && doa < 360.0) {
+        ctx->follow_target_px = aim_position_px((unsigned int)doa);
+        if (ctx->follow_level <= 0.0)
+            ctx->follow_shown_px = ctx->follow_target_px;
+        ctx->follow_heard_at = now;
+    }
+}
+
+/* The ring is showing its plain idle base: nothing else owns it. */
+static int follow_ring_free(const struct daemon_context *ctx)
+{
+    return !ctx->startup_animation_active && !ctx->test_active &&
+           !ctx->animation_active && !ctx->pattern_active &&
+           !ctx->visualizer_active && !ctx->meter_active &&
+           !ctx->timer_active && !ctx->sleep_active && !base_pulsing(ctx);
+}
+
+/* Draw (or fade out) the follow lobe; returns 1 while it is animating. */
+static int follow_render(struct daemon_context *ctx, double now)
+{
+    double dt = now - ctx->follow_rendered_at;
+    double target = ctx->follow_on && now - ctx->follow_heard_at < FOLLOW_HANG_S
+                        ? 1.0
+                        : 0.0;
+
+    if (dt < 0.0) dt = 0.0;
+    if (dt > 0.2) dt = 0.2;
+    ctx->follow_rendered_at = now;
+    ctx->follow_level += (target - ctx->follow_level) * dt /
+        ((target > ctx->follow_level ? FOLLOW_ATTACK_S : FOLLOW_RELEASE_S) + dt);
+    if (target == 0.0 && ctx->follow_level < 0.01)
+        ctx->follow_level = 0.0;
+    ctx->follow_shown_px = ring_wrap(ctx->follow_shown_px +
+        ring_delta(ctx->follow_shown_px, ctx->follow_target_px) * dt /
+            (FOLLOW_GLIDE_S + dt));
+    if (!follow_ring_free(ctx)) {
+        ctx->follow_drawn = 0;
+        return 0;
+    }
+    if (ctx->follow_level > 0.0) {
+        struct colour c = ctx->state.profiles[PROFILE_LISTENING];
+        double f[RING_PIXELS];
+        size_t i;
+
+        for (i = 0; i < RING_PIXELS; i++) {
+            double x = 1.0 - ring_distance(ctx->follow_shown_px, (double)i) /
+                                 AIM_WIDTH_PX;
+
+            f[i] = x <= 0.0 ? 0.0
+                            : FOLLOW_LEVEL * ctx->follow_level * x * x *
+                                  (3.0 - 2.0 * x);
+        }
+        commit_fractions(ctx, &c, f);
+        ctx->follow_drawn = 1;
+        return 1;
+    }
+    if (ctx->follow_drawn) {
+        ctx->follow_drawn = 0;
+        apply_base_state(ctx, now);
+    }
+    return 0;
+}
+
 static void update_pattern(struct daemon_context *ctx, double now)
 {
     double elapsed = now - ctx->pattern_started;
@@ -4201,6 +4390,7 @@ static int status_json(const struct daemon_context *ctx, char *out,
         "\"speech_reactive\":%s,\"speech_style\":\"%s\","
         "\"music_style\":\"%s\",\"music_palette_colours\":%u,"
         "\"ring_aim\":%s,\"aim_deg\":%d,"
+        "\"ring_follow\":%s,\"follow_level\":%.2f,"
         "\"meter_active\":%s,\"meter_value\":%u,\"meter_owner\":\"%s\","
         "\"night\":{\"enabled\":%s,\"active\":%s,"
         "\"start_minute\":%d,\"end_minute\":%d},"
@@ -4243,6 +4433,7 @@ static int status_json(const struct daemon_context *ctx, char *out,
         ctx->music_palette_count,
         ctx->state.ring_aim ? "true" : "false",
         ctx->aim_active ? (int)ctx->aim_deg : -1,
+        ctx->follow_on ? "true" : "false", ctx->follow_level,
         ctx->meter_active ? "true" : "false", ctx->meter_value,
         ctx->meter_owner,
         ctx->dnd.schedule ? "true" : "false",
@@ -5431,7 +5622,7 @@ static int daemonize_process(void)
 
 static void usage(const char *program)
 {
-    fprintf(stderr, "usage: %s [--socket PATH] [--foreground] [--stub] [--startup-animation] [--startup-ready PATH]\n",
+    fprintf(stderr, "usage: %s [--socket PATH] [--mic-socket PATH] [--foreground] [--stub] [--startup-animation] [--startup-ready PATH]\n",
             program);
 }
 
@@ -5441,6 +5632,7 @@ int main(int argc, char **argv)
     struct sigaction action;
     int force_stub = 0;
     int startup_animation_requested = 0;
+    int mic_socket_given = 0;
     int i;
 
     memset(&ctx, 0, sizeof(ctx));
@@ -5471,6 +5663,14 @@ int main(int argc, char **argv)
             strncpy(ctx.startup_ready_path, argv[i],
                     sizeof(ctx.startup_ready_path) - 1);
             ctx.startup_ready_path[sizeof(ctx.startup_ready_path) - 1] = '\0';
+        } else if (strcmp(argv[i], "--mic-socket") == 0 && i + 1 < argc) {
+            i++;
+            if (strlen(argv[i]) >= sizeof(ctx.mic_socket)) {
+                usage(argv[0]);
+                return EXIT_FAILURE;
+            }
+            strncpy(ctx.mic_socket, argv[i], sizeof(ctx.mic_socket) - 1);
+            mic_socket_given = 1;
         } else if (strcmp(argv[i], "--socket") == 0 && i + 1 < argc) {
             i++;
             if (strlen(argv[i]) >= sizeof(ctx.socket_path)) {
@@ -5487,6 +5687,10 @@ int main(int argc, char **argv)
         }
     }
 
+    /* The device's own ledd asks micd; a test ledd only when told to. */
+    if (!mic_socket_given && strcmp(ctx.socket_path, LE_ADAPTER_LED_SOCK) == 0)
+        strncpy(ctx.mic_socket, LE_ADAPTER_MIC_SOCK,
+                sizeof(ctx.mic_socket) - 1);
     if (mkdir_p("/run/libreecho") != 0 && strcmp(ctx.socket_path,
                                                    LE_ADAPTER_LED_SOCK) == 0) {
         le_log_error( "cannot create /run/libreecho: %s",
@@ -5610,6 +5814,16 @@ int main(int argc, char **argv)
             if (timeout < 0 || dnd_wait < timeout)
                 timeout = dnd_wait;
         }
+        if (ctx.mic_socket[0]) {
+            int follow_wait = ctx.follow_level > 0.0
+                ? FRAME_MS
+                : (int)((ctx.follow_next_poll - now) * 1000.0) + 1;
+
+            if (follow_wait < 1)
+                follow_wait = 1;
+            if (timeout < 0 || follow_wait < timeout)
+                timeout = follow_wait;
+        }
         {
             int flush_timeout = output_flush_timeout(&ctx, now);
             int auto_off_timeout = idle_auto_off_timeout(&ctx, now);
@@ -5659,6 +5873,8 @@ int main(int argc, char **argv)
         sleep_tick(&ctx, now);
         sunrise_tick(&ctx, now);
         dnd_tick(&ctx, now, 0);
+        follow_poll(&ctx, now);
+        (void)follow_render(&ctx, now);
         (void)output_flush(&ctx, monotonic_seconds(), 0);
     }
 
