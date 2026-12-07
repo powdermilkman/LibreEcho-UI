@@ -97,6 +97,19 @@ async function routeJson(page, glob, handler) {
     await route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ok: true, data: result, error: null }) });
   });
 }
+/* The menu lists five sections; the other pages are tabs inside them. Open a
+   page the way a person does: its section in the menu, then its tab. */
+async function openPage(page, name) {
+  const section = await page.evaluate(n => pageSection(n), name);
+  const item = page.locator('#nav .nav-item').getByText(section, { exact: true });
+  await item.waitFor({ state: 'visible', timeout: 5000 });
+  await item.click();
+  /* A section reopens on its last tab, so pick the tab whenever there is one. */
+  const tab = page.locator('#page-tabs .tab').getByText(name, { exact: true });
+  if (section !== name) await tab.waitFor({ state: 'visible', timeout: 5000 });
+  if (await tab.count()) await tab.click();
+}
+
 async function waitForPage(page, title) {
   await page.waitForFunction(expected => {
     const heading = document.querySelector('#page-title');
@@ -204,9 +217,9 @@ async function caseLedSave(browser) {
   }
 
   /* Re-render and full reload must re-bind the same real handlers. */
-  await page.locator('#nav').getByText('Audio', { exact: true }).click();
+  await openPage(page, 'Audio');
   await waitForPage(page, 'Audio');
-  await page.locator('#nav').getByText('LED & Buttons', { exact: true }).click();
+  await openPage(page, 'LED & Buttons');
   await waitForPage(page, 'LED & Buttons');
   check(await page.evaluate(() => typeof document.querySelector('#save-dnd').onclick === 'function'),
     'the do-not-disturb Save handler is re-bound after an SPA re-render');
@@ -251,9 +264,9 @@ async function caseUsbCapability(browser) {
 
   /* Re-render with the decoder absent: .opus is listed but not playable. */
   formats = ['mp3'];
-  await page.locator('#nav').getByText('Overview', { exact: true }).click();
+  await openPage(page, 'Overview');
   await waitForPage(page, 'Overview');
-  await page.locator('#nav').getByText('System', { exact: true }).click();
+  await openPage(page, 'System');
   await waitForPage(page, 'System');
   await page.waitForSelector('#usb-storage .usb-list', { timeout: 8000 });
   html = await page.locator('#usb-storage').innerHTML();
