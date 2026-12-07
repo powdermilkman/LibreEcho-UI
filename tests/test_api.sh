@@ -335,6 +335,18 @@ curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
     -H 'Content-Type: application/json' \
     --data '{"ring_aim":true}' |
     jq -e '.ok and .data.ring_aim == true' >/dev/null
+# Auto ring brightness from the room light: off by default, a strict boolean.
+curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.auto_brightness == false and .data.room_light.scale_percent == 100' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" -H 'Content-Type: application/json' \
+    --data '{"auto_brightness":true}' | jq -e '.ok and .data.auto_brightness == true and .data.ring_aim == true' >/dev/null
+for bad in '{"auto_brightness":1}' '{"auto_brightness":"on","ring_aim":false}'; do
+    code=$(curl -sS -o /tmp/le-invalid-auto.out -w '%{http_code}' -X PUT "$URL/api/v1/led" -H "$CSRF" \
+        -H 'Content-Type: application/json' --data "$bad")
+    [ "$code" = 400 ]
+done
+curl -fsS "$URL/api/v1/led" | jq -e '.data.auto_brightness == true and .data.ring_aim == true' >/dev/null
+curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" -H 'Content-Type: application/json' \
+    --data '{"auto_brightness":false}' | jq -e '.data.auto_brightness == false' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/led/profile" -H "$CSRF" \
     -H 'Content-Type: application/json' \
     --data '{"name":"listening","r":72,"g":216,"b":118,"brightness":80}' | \

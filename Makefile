@@ -802,6 +802,15 @@ $(BUILD)/test-led-night-review: tests/test_led_night_review.c \
 		src/adapter/led_music_director.c src/adapter/led_music_render.c \
 		src/adapter/adapter_server.c src/log.c -o $@
 
+$(BUILD)/test-led-room-light: tests/test_led_room_light.c \
+	src/adapter/ledd.c src/adapter/adapter_server.c src/log.c \
+	src/adapter/led_output.c src/adapter/music_visualizer_protocol.c \
+	src/adapter/led_music_director.c src/adapter/led_music_render.c
+	$(CC) -D_POSIX_C_SOURCE=200809L $(CSTD) $(WARN) -Werror -Isrc -Isrc/adapter $< \
+		src/adapter/led_output.c src/adapter/music_visualizer_protocol.c \
+		src/adapter/led_music_director.c src/adapter/led_music_render.c \
+		src/adapter/adapter_server.c src/log.c -o $@
+
 # Compiles ledd.c into the test so the real request handler runs: the wake
 # indicator's brightness has to be resolved by the daemon, not asserted about.
 $(BUILD)/test-wake-led-profile: tests/test_wake_led_profile.c \
@@ -1428,7 +1437,7 @@ clean:
 		$(BUILD)/test-voice-stream \
 		$(BUILD)/test-esphome-radio-controls \
 		$(BUILD)/test-esphome-remote-timer \
-		$(BUILD)/test-audiod-review $(BUILD)/test-led-night-review \
+		$(BUILD)/test-audiod-review $(BUILD)/test-led-night-review $(BUILD)/test-led-room-light \
 		$(BUILD)/mock-audio-adapter \
 		$(BUILD)/test-voice-pipeline-restart \
 		$(BUILD)/test-voice-whisper \

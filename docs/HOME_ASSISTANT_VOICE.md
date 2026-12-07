@@ -530,6 +530,7 @@ value).
 | 217 | Speaker boost | select Off, +3 dB, +6 dB | audiod (`set_boost`) |
 | 218-219 | Idle light, idle light auto-off | selects | ledd (`set_idle_mode`) |
 | 220-223 | Music visualizer, speech-reactive ring, speech style, ring points at talker | switches, select | ledd |
+| 140 | Auto ring brightness (follows the room light, off by default) | switch | ledd (`set_auto_brightness`) |
 | 224-225 | Do not disturb indicator, announcements during Do not disturb | switches | dnd.json |
 | 226-227 | Action button press and long press | selects | web config `button_action`, `button_action_long` |
 | 228 | Knock commands | switch | web config `knock_commands` |

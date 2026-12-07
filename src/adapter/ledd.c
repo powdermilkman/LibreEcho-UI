@@ -117,6 +117,17 @@
 #define DND_POLL_MS 5000
 /* The night light's slow pulse while do not disturb is on. */
 #define DND_NIGHT_LIGHT_PERIOD_MS 6000U
+/* Auto brightness from the room light (TSL2540 lux).  All of these are first
+   guesses until tuned on a real Echo; see room_light_tick(). */
+#define ROOM_LIGHT_READ_MS 2000
+#define ROOM_LIGHT_FLOOR 0.25       /* fraction kept in a dark room (3 lux or less) */
+#define ROOM_LIGHT_RISE 0.5         /* share of the gap closed per read, brighter */
+#define ROOM_LIGHT_FALL 0.2         /* and darker (slower, so a passing shadow does little) */
+#define ROOM_LIGHT_STEP 0.02        /* smallest change that redraws the ring */
+/* The sensor sits under the ring, so a bright ring lights it.  While the
+   ring's average brightest channel is above this code, reads are skipped
+   and the level holds. */
+#define ROOM_LIGHT_LEAK_CODE 64U
 /*
  * Speech-reactive ring.  While a spoken reply plays, its owner sends the
  * loudness of the audio (0..255, already normalised to the voice) and the
@@ -295,6 +306,8 @@ struct led_state {
     /* Point the voice ring at the talker; on by default. */
     int ring_aim;
     int music_style;
+    /* Scale the ring with the room light; off by default until tuned. */
+    int auto_brightness;
 };
 
 static const char *const speech_style_names[SPEECH_STYLE_COUNT] = {
@@ -472,6 +485,14 @@ struct daemon_context {
     int dnd_initialized;
     double dnd_next_check;
     double dnd_light_started;
+    /* Auto brightness: the light sensor file (found on first read), the last
+       lux read (-1 none), the smoothed scale (0 = not started) and when to
+       read next. */
+    char room_light_path[160];
+    int room_light_probed;
+    int room_light_lux;
+    double room_light_scale;
+    double room_light_next_read;
     /* Common output stage diagnostics (#66). */
     struct led_output_state output_state;
     struct led_output_diag output_diag;
@@ -860,6 +881,17 @@ static unsigned int quiet_cap(const struct daemon_context *ctx)
     return cap < 0 ? 0U : cap > 100 ? 100U : (unsigned int)cap;
 }
 
+/* Auto brightness: the share of the requested brightness to draw, from the
+   room light.  Do not disturb has its own explicit quiet brightness, so the
+   room light does not dim the ring further while it is on. */
+static double room_light_factor(const struct daemon_context *ctx)
+{
+    if (!ctx->state.auto_brightness || ctx->dnd_active ||
+        ctx->room_light_scale <= 0.0)
+        return 1.0;
+    return ctx->room_light_scale;
+}
+
 static struct colour night_capped(const struct daemon_context *ctx,
                                   struct colour c)
 {
@@ -1121,6 +1153,7 @@ static void output_commit_level(struct daemon_context *ctx,
 {
     unsigned int whole;
 
+    brightness *= room_light_factor(ctx);
     if (brightness < 0.0)
         brightness = 0.0;
     if (brightness > 100.0)
@@ -1154,10 +1187,14 @@ static void output_commit_transfer(struct daemon_context *ctx,
     }
     /* Linear (music) frames: same fine-level route, following the exact
        linear target instead of the gamma-2 curve. */
-    if (brightness > 100U)
-        brightness = 100U;
-    output_render_transfer(ctx, logical, brightness, transfer);
-    output_smooth_fine(ctx, logical, (double)brightness, transfer);
+    {
+        double level = (double)(brightness > 100U ? 100U : brightness) *
+                       room_light_factor(ctx);
+
+        output_render_transfer(ctx, logical, (unsigned int)(level + 0.5),
+                               transfer);
+        output_smooth_fine(ctx, logical, level, transfer);
+    }
     (void)output_flush(ctx, monotonic_seconds(), 0);
 }
 
@@ -1258,6 +1295,7 @@ static void output_pixels(struct daemon_context *ctx,
 }
 
 static int base_layer_visible(const struct daemon_context *ctx);
+static int base_pulsing(const struct daemon_context *ctx);
 
 /* Re-read the do-not-disturb settings (at most every DND_POLL_MS unless
    forced) and redraw the resting ring when the mode or its look changed. */
@@ -1292,6 +1330,146 @@ static void dnd_tick(struct daemon_context *ctx, double now, int force)
         apply_base_state(ctx, now);
     ctx->dnd_initialized = 1;
     (void)changed;
+}
+
+/* The room light's target scale for a lux reading: the floor in the dark,
+   full in a bright room, roughly logarithmic between (as eyes are), by
+   straight lines between these points. */
+static const struct { int lux; double scale; } room_light_curve[] = {
+    {3, ROOM_LIGHT_FLOOR}, {10, 0.45}, {30, 0.65}, {100, 0.85}, {250, 1.0}
+};
+
+static double room_light_target(int lux)
+{
+    size_t i, n = sizeof(room_light_curve) / sizeof(room_light_curve[0]);
+
+    if (lux <= room_light_curve[0].lux)
+        return room_light_curve[0].scale;
+    for (i = 1; i < n; i++)
+        if (lux < room_light_curve[i].lux) {
+            double a = room_light_curve[i - 1].scale;
+            double b = room_light_curve[i].scale;
+            double t = (double)(lux - room_light_curve[i - 1].lux) /
+                       (double)(room_light_curve[i].lux -
+                                room_light_curve[i - 1].lux);
+            return a + (b - a) * t;
+        }
+    return room_light_curve[n - 1].scale;
+}
+
+static int room_light_read(struct daemon_context *ctx)
+{
+    static const char *const probe[] = {
+        "/sys/bus/i2c/devices/0-0039/als_lux",
+        "/sys/bus/i2c/devices/1-0039/als_lux"
+    };
+    char text[32];
+    ssize_t n;
+    long v;
+    char *end;
+    int fd;
+    size_t i;
+
+    if (!ctx->room_light_path[0] && !ctx->room_light_probed) {
+        ctx->room_light_probed = 1;
+        for (i = 0; i < sizeof(probe) / sizeof(probe[0]); i++)
+            if (access(probe[i], R_OK) == 0) {
+                snprintf(ctx->room_light_path, sizeof(ctx->room_light_path),
+                         "%s", probe[i]);
+                break;
+            }
+    }
+    if (!ctx->room_light_path[0])
+        return -1;
+    fd = open(ctx->room_light_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    n = read(fd, text, sizeof(text) - 1);
+    close(fd);
+    if (n <= 0)
+        return -1;
+    text[n] = 0;
+    errno = 0;
+    v = strtol(text, &end, 10);
+    if (errno || end == text || v < 0 || v > 1000000)
+        return -1;
+    return (int)v;
+}
+
+static double room_light_abs(double v)
+{
+    return v < 0.0 ? -v : v;
+}
+
+/* How brightly the ring itself is lit now: the average brightest channel. */
+static unsigned int room_light_ring_level(const struct daemon_context *ctx)
+{
+    unsigned int total = 0, m;
+    size_t i;
+
+    for (i = 0; i < RING_PIXELS; i++) {
+        m = ctx->rendered_pixels[i].r;
+        if (ctx->rendered_pixels[i].g > m)
+            m = ctx->rendered_pixels[i].g;
+        if (ctx->rendered_pixels[i].b > m)
+            m = ctx->rendered_pixels[i].b;
+        total += m;
+    }
+    return total / RING_PIXELS;
+}
+
+/* Read the room light every ROOM_LIGHT_READ_MS and ease the ring towards
+   its level.  A still ring is redrawn when the level moves enough to see;
+   anything animating picks the new level up on its next frame. */
+static void room_light_tick(struct daemon_context *ctx, double now)
+{
+    double before = room_light_factor(ctx), target;
+    int lux;
+
+    if (!ctx->state.auto_brightness) {
+        ctx->room_light_scale = 0.0;
+        return;
+    }
+    if (ctx->room_light_scale > 0.0 && now < ctx->room_light_next_read)
+        return;
+    ctx->room_light_next_read = now + ROOM_LIGHT_READ_MS / 1000.0;
+    if (ctx->room_light_scale > 0.0 &&
+        room_light_ring_level(ctx) > ROOM_LIGHT_LEAK_CODE)
+        return;
+    lux = room_light_read(ctx);
+    ctx->room_light_lux = lux;
+    if (lux < 0) {
+        /* No sensor: the ring keeps its own brightness. */
+        if (ctx->room_light_scale <= 0.0)
+            ctx->room_light_scale = 1.0;
+        return;
+    }
+    target = room_light_target(lux);
+    if (ctx->room_light_scale <= 0.0)
+        ctx->room_light_scale = target;
+    else
+        ctx->room_light_scale +=
+            (target - ctx->room_light_scale) *
+            (target > ctx->room_light_scale ? ROOM_LIGHT_RISE : ROOM_LIGHT_FALL);
+    if (room_light_abs(ctx->room_light_scale - target) < ROOM_LIGHT_STEP / 2.0)
+        ctx->room_light_scale = target;
+    if (room_light_abs(room_light_factor(ctx) - before) >= ROOM_LIGHT_STEP ||
+        (room_light_factor(ctx) != before && ctx->room_light_scale == target))
+        if (!ctx->startup_animation_active && base_layer_visible(ctx) &&
+            !base_pulsing(ctx))
+            apply_base_state(ctx, now);
+}
+
+static int room_light_timeout(const struct daemon_context *ctx, double now)
+{
+    double remaining;
+
+    if (!ctx->state.auto_brightness)
+        return -1;
+    if (ctx->room_light_scale <= 0.0 || ctx->room_light_next_read <= now)
+        return 0;
+    remaining = (ctx->room_light_next_read - now) * 1000.0;
+    return remaining <= 1.0 ? 1 : (int)remaining + 1;
 }
 
 static int dnd_timeout(const struct daemon_context *ctx, double now)
@@ -1958,6 +2136,7 @@ static void default_state(struct led_state *state)
     state->speech_style = SPEECH_STYLE_GLOW;
     state->ring_aim = 1;
     state->music_style = MUSIC_STYLE_LIVELY;
+    state->auto_brightness = 0;
 }
 
 static void read_colour(struct json_span object, struct colour *colour,
@@ -2098,6 +2277,13 @@ static void load_state(struct led_state *state)
         if (get_arg_unsigned(&r, "style", &v, MUSIC_STYLE_COUNT - 1U) == 0)
             state->music_style = (int)v;
     }
+    if (json_object_find(root, "room_light", &object) == 1 &&
+        json_span_is_object(object)) {
+        struct request r = { .args = object, .have_args = 1 };
+        unsigned int v;
+        if (get_arg_unsigned(&r, "auto", &v, 1) == 0)
+            state->auto_brightness = (int)v;
+    }
 }
 
 static int persist_state(const struct led_state *state);
@@ -2181,6 +2367,7 @@ static int persist_state(const struct led_state *state)
         "\"timer_minutes\":%d,\"restore_on_boot\":%d},"
         "\"speech\":{\"reactive\":%d,\"style\":%d,\"aim\":%d},"
         "\"music\":{\"style\":%d},"
+        "\"room_light\":{\"auto\":%d},"
         "\"profiles\":{",
         state->current.r, state->current.g, state->current.b,
         state->current.brightness, state->boot.r, state->boot.g, state->boot.b,
@@ -2191,7 +2378,7 @@ static int persist_state(const struct led_state *state)
         state->sleep_brightness, state->sleep_period_ms,
         state->sleep_timer_minutes, state->sleep_restore_on_boot,
         state->speech_reactive ? 1 : 0, state->speech_style,
-        state->ring_aim ? 1 : 0, state->music_style);
+        state->ring_aim ? 1 : 0, state->music_style, state->auto_brightness ? 1 : 0);
     if (n < 0 || (size_t)n >= sizeof(text))
         return -1;
     for (i = 0; i < PROFILE_COUNT; i++) {
@@ -2950,6 +3137,9 @@ static void sleep_pulse_render(struct daemon_context *ctx,
     int exact = 1;
     size_t i;
 
+    /* Already in PWM units below, so the room light scales it here. */
+    capped.brightness = (int)((double)capped.brightness *
+                              room_light_factor(ctx) + 0.5);
     sleep_pulse_channel(&ctx->hw, capped.r, capped.brightness, wave, r);
     sleep_pulse_channel(&ctx->hw, capped.g, capped.brightness, wave, g);
     sleep_pulse_channel(&ctx->hw, capped.b, capped.brightness, wave, b);
@@ -4391,6 +4581,7 @@ static int status_json(const struct daemon_context *ctx, char *out,
         "\"music_style\":\"%s\",\"music_palette_colours\":%u,"
         "\"ring_aim\":%s,\"aim_deg\":%d,"
         "\"ring_follow\":%s,\"follow_level\":%.2f,"
+        "\"auto_brightness\":%s,\"room_light\":{\"lux\":%d,\"scale_percent\":%d},"
         "\"meter_active\":%s,\"meter_value\":%u,\"meter_owner\":\"%s\","
         "\"night\":{\"enabled\":%s,\"active\":%s,"
         "\"start_minute\":%d,\"end_minute\":%d},"
@@ -4434,6 +4625,9 @@ static int status_json(const struct daemon_context *ctx, char *out,
         ctx->state.ring_aim ? "true" : "false",
         ctx->aim_active ? (int)ctx->aim_deg : -1,
         ctx->follow_on ? "true" : "false", ctx->follow_level,
+        ctx->state.auto_brightness ? "true" : "false",
+        ctx->state.auto_brightness ? ctx->room_light_lux : -1,
+        (int)(room_light_factor(ctx) * 100.0 + 0.5),
         ctx->meter_active ? "true" : "false", ctx->meter_value,
         ctx->meter_owner,
         ctx->dnd.schedule ? "true" : "false",
@@ -4625,6 +4819,31 @@ static int handle_request(struct daemon_context *ctx, int fd,
                              NULL);
     }
 
+    if (strcmp(request.command, "set_auto_brightness") == 0) {
+        int enabled, previous = ctx->state.auto_brightness;
+        if (!request.have_args ||
+            json_get_boolean(request.args, "enabled", &enabled) != 0)
+            return send_response(fd, request.id, 0, NULL,
+                                 "enabled must be boolean");
+        ctx->state.auto_brightness = enabled ? 1 : 0;
+        if (ctx->state.auto_brightness != previous &&
+            persist_state(&ctx->state) != 0) {
+            ctx->state.auto_brightness = previous;
+            return send_response(fd, request.id, 0, NULL,
+                                 "auto brightness could not be saved");
+        }
+        if (ctx->state.auto_brightness != previous) {
+            /* Start from a fresh read, and redraw a still ring at once. */
+            ctx->room_light_scale = 0.0;
+            room_light_tick(ctx, monotonic_seconds());
+            if (!enabled && !ctx->startup_animation_active &&
+                base_layer_visible(ctx) && !base_pulsing(ctx))
+                apply_base_state(ctx, monotonic_seconds());
+        }
+        return send_response(fd, request.id, 1,
+                             enabled ? "{\"auto_brightness\":true}"
+                                     : "{\"auto_brightness\":false}", NULL);
+    }
     if (strcmp(request.command, "set_ring_aim") == 0) {
         int enabled, previous = ctx->state.ring_aim;
         if (!request.have_args ||
@@ -5809,6 +6028,12 @@ int main(int argc, char **argv)
                 timeout = ambient_wait;
         }
         {
+            int room_wait = room_light_timeout(&ctx, now);
+
+            if (room_wait >= 0 && (timeout < 0 || room_wait < timeout))
+                timeout = room_wait;
+        }
+        {
             int dnd_wait = dnd_timeout(&ctx, now);
 
             if (timeout < 0 || dnd_wait < timeout)
@@ -5875,6 +6100,7 @@ int main(int argc, char **argv)
         dnd_tick(&ctx, now, 0);
         follow_poll(&ctx, now);
         (void)follow_render(&ctx, now);
+        room_light_tick(&ctx, now);
         (void)output_flush(&ctx, monotonic_seconds(), 0);
     }
 

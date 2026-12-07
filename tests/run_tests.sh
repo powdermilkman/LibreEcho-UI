@@ -145,7 +145,7 @@ grep -q '"SAVE_CONFIG\\n"' src/adapter/networkd.c
 sh tests/test_led_pattern_ownership.sh
 make build/libreecho-ledd build/libreecho-buttond
 python3 tests/test_buttond_led_restart.py
-make build/test-action-sample build/test-dnd-audio build/test-cue-rate-limit build/test-earcon build/test-audiod-review build/test-led-night-review build/test-button-settings build/test-buttond-privacy build/test-buttond-events build/test-buttond-actions build/test-buttond-knock build/test-buttond-timing build/test-buttond-gesture build/test-watchdog-policy
+make build/test-action-sample build/test-dnd-audio build/test-cue-rate-limit build/test-earcon build/test-audiod-review build/test-led-night-review build/test-led-room-light build/test-button-settings build/test-buttond-privacy build/test-buttond-events build/test-buttond-actions build/test-buttond-knock build/test-buttond-timing build/test-buttond-gesture build/test-watchdog-policy
 ./build/test-action-sample
 # Owner event sounds (#410): WAV conversion/store and audiod playback.
 make build/test-sound-store build/test-event-sound
@@ -156,6 +156,7 @@ make build/test-sound-store build/test-event-sound
 ./build/test-earcon
 ./build/test-audiod-review
 ./build/test-led-night-review
+./build/test-led-room-light
 ./build/test-button-settings
 ./build/test-buttond-privacy
 ./build/test-buttond-events

@@ -62,7 +62,7 @@ strcpy(m->net.recovery.ssid,"LibreEcho-Setup-MOCK");
 strcpy(m->net.recovery.ap_address,"192.168.4.1");
 m->net.recovery.available=1;m->net.recovery.enabled=1;m->net.recovery.net_configured=1;
 m->net.recovery.auto_timeout_ms=120000;
-m->led.idle_mode=1;m->led.speech_reactive=1;strcpy(m->led.speech_style,"glow");m->led.ring_aim=1;strcpy(m->led.music_style,"lively");
+m->led.idle_mode=1;m->led.speech_reactive=1;strcpy(m->led.speech_style,"glow");m->led.ring_aim=1;strcpy(m->led.music_style,"lively");m->led.auto_brightness=0;m->led.room_lux=120;m->led.room_scale_percent=100;
 strcpy(m->led.sleep_light.mode,"off");
 m->led.sleep_light.period_ms=6000;
 m->led.output.effective_brightness=m->led.current.brightness;
@@ -192,6 +192,7 @@ static int radio_playing_mock(struct le_backend*b,struct le_radio_status*o){(voi
  return LE_OK;}
 static int led_speech_reactive_mock(struct le_backend*b,int v){if(v!=0&&v!=1)return LE_INVALID;M(b)->led.speech_reactive=v;return LE_OK;}
 static int led_music_style_mock(struct le_backend*b,const char*s){if(!s||(strcmp(s,"lively")&&strcmp(s,"tide")&&strcmp(s,"breathe")&&strcmp(s,"drift")))return LE_INVALID;strcpy(M(b)->led.music_style,s);return LE_OK;}
+static int led_auto_brightness_mock(struct le_backend*b,int v){if(v!=0&&v!=1)return LE_INVALID;M(b)->led.auto_brightness=v;M(b)->led.room_scale_percent=v?60:100;return LE_OK;}
 static int led_ring_aim_mock(struct le_backend*b,int v){if(v!=0&&v!=1)return LE_INVALID;M(b)->led.ring_aim=v;return LE_OK;}
 static int led_speech_style_mock(struct le_backend*b,const char*s){if(!s||(strcmp(s,"glow")&&strcmp(s,"bloom")&&strcmp(s,"drift")))return LE_INVALID;strcpy(M(b)->led.speech_style,s);return LE_OK;}
 static int led_idle_mode_mock(struct le_backend*b,const char*mode,int auto_off){
@@ -335,5 +336,7 @@ static const struct le_backend_ops ops={destroy,status,device,audio,volume,gain,
  microphone_null_mock,
  led_music_style_mock,
  playback_transport_mock,
- microphone_dev_mock};
+ microphone_dev_mock,
+
+ led_auto_brightness_mock};
 int le_mock_create(struct le_backend*b,const char*mock,const char*cfg,unsigned seed){struct mock_state*m=calloc(1,sizeof(*m));if(!m)return LE_IO;defaults(m,seed);load_profile(m,mock,seed);if(cfg){strncpy(m->config_path,cfg,sizeof(m->config_path)-1);load(m,cfg);}b->data=m;b->ops=&ops;return LE_OK;}
