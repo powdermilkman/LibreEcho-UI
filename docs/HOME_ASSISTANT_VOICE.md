@@ -67,6 +67,28 @@ volume 30 raised the reading by about 25 dB), so only audio captured while the
 device was quiet counts. waked marks those frames with the stream's `PLAYBACK`
 flag (bit 0), and a level window is one second of unmarked audio.
 
+**Voice heard** is a binary sensor (device class `sound`) that turns on when
+the device hears someone, so Home Assistant can send an announcement to the
+Echo where a person was last heard. It turns on for sustained voice activity
+(at least `esphome_voice_heard_min_ms` of voice, default 400 ms, within a
+one-second window), or when this device wins a wake word. It stays on for
+`esphome_voice_heard_hold_seconds` (default 60, 10-600) after the last one,
+then turns off. It is off by default and listed only when the owner sets
+`"esphome_voice_heard_sensor": true` in the web configuration. Like Room level
+it reads the ring's stream and only the on/off state leaves the device. waked
+marks frames its voice activity detector judged active with the stream's
+`VOICE` flag (bit 1); frames captured while the device plays (`PLAYBACK`) and
+muted audio never count. The detector is energy-based, so a TV or radio with
+people talking counts as voice too. The minimum and hold time are first
+guesses and need checking on hardware.
+
+The script blueprint `docs/blueprints/libreecho_announce_nearby.yaml` uses it:
+given each Echo's Voice heard sensor, it announces through
+`assist_satellite.announce` on the Echo whose sensor is on and turned on most
+recently, or, if none is on, the one that turned off most recently within a
+time limit (15 minutes by default). If nobody was heard within that time, it
+announces on a fallback list, or on every listed Echo.
+
 **Sound** is an event entity for household sounds: `smoke_alarm` (smoke and
 fire alarms, which also covers the beeping of most CO alarms), `doorbell`,
 `dog_bark`, `baby_crying`, `glass_breaking` and `siren`. It is off by default
