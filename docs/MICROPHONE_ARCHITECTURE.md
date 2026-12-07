@@ -106,8 +106,9 @@ with its power and do not take the beam. A rival must be 3 dB above its floor
 and beat the selected beam by 1.5 dB for 96 ms to take over. Between
 utterances the selection stays on the last talker.
 
-`LE_MIC_BEAM_MICS` (for example `0,1,2,3,4,5`) selects a different microphone
-subset for experiments; the default is the stock speech front end's four.
+The Beam microphones setting (below) picks 4, 6 or 7 microphones;
+`LE_MIC_BEAM_MICS` (for example `0,1,2,3,4,5`) overrides it with any subset
+for experiments. The default is the stock speech front end's four.
 
 The earlier fixed 4-sample delay-and-sum on lanes 0 and 3 was removed in
 0.14.4: the lanes arrive in step, so a fixed delay suited one source direction
@@ -208,8 +209,9 @@ while the selected beam follows talkers. The two can therefore differ.
 
 ## Developer settings
 
-Two switches on the Audio page, kept by micd (`set_lane_aec`,
-`set_ring_follow`; saved as `microphone_lane_aec` and `ring_follow_voice`):
+Three settings on the Audio page, kept by micd (`set_lane_aec`,
+`set_ring_follow`, `set_beam_mics`; saved as `microphone_lane_aec`,
+`ring_follow_voice` and `microphone_beam_mics`):
 
 - **Cancel echo on each microphone** (on by default: on the dev Echo, wakes
   over music scored ~0.91 median against ~0.79 with one canceller after the
@@ -229,6 +231,12 @@ Two switches on the Audio page, kept by micd (`set_lane_aec`,
   lobe at the direction of arrival whenever a beam stands 3 dB above the
   average beam and 6 dB above its own noise floor. ledd status:
   `ring_follow`, `follow_level`.
+- **Beam microphones**: 4 (default, lanes 0, 1, 3 and 4), 6 (the ring,
+  lanes 0-5) or 7 (ring and centre). It picks the beamformer's microphones
+  and so, with per-microphone cancelling, the lanes waked cancels. Each lane
+  adds roughly 7% of one core in waked while music plays. Changing it ends
+  every mono stream so clients reconnect with the new set.
+  `LE_MIC_BEAM_MICS` still overrides it.
 
 ## Safety and privacy properties
 

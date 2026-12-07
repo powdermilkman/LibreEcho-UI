@@ -106,6 +106,10 @@ struct beam_view {
      */
     volatile int lane_aec;
     volatile int ring_follow;
+    /* Dev setting: how many microphones feed the beams, 4 (the stock speech
+     * set, lanes 0, 1, 3 and 4), 6 (the ring) or 7 (ring and centre).
+     * Streams end when it changes, so clients reconnect with the new set. */
+    volatile int beam_mics;
     volatile int lanes_streaming;
     /* The client's beam view while it streams lanes; its own seqlock,
      * written only by the main process. */
@@ -306,9 +310,34 @@ static int lane_from_json(const char *text, const char *key, int *lane)
     return 0;
 }
 
+/* 4, 6 or 7 beam microphones from key; -1 when absent or anything else. */
+static int beam_mics_from_json(const char *text, const char *key, int *mics)
+{
+    const char *p;
+    char *end;
+    long value;
+
+    if (!text || !key || !mics || !(p = strstr(text, key)))
+        return -1;
+    p += strlen(key);
+    while (*p == ' ' || *p == '\t')
+        ++p;
+    if (*p++ != ':')
+        return -1;
+    while (*p == ' ' || *p == '\t')
+        ++p;
+    errno = 0;
+    value = strtol(p, &end, 10);
+    if (errno || end == p || (value != 4 && value != 6 && value != 7))
+        return -1;
+    *mics = (int)value;
+    return 0;
+}
+
 /* The owner's saved mix mode, lane and null from LE_MIC_CONFIG, read once at start-up. */
 static void saved_mix_settings(int *mode, int *lane, int *null_enabled,
-                               int *lane_aec, int *ring_follow)
+                               int *lane_aec, int *ring_follow,
+                               int *beam_mics)
 {
     const char *path = getenv("LE_MIC_CONFIG");
     static char text[MIX_CONFIG_MAX_BYTES];
@@ -324,6 +353,7 @@ static void saved_mix_settings(int *mode, int *lane, int *null_enabled,
      * canceller after the beam, for ~66% of one core in waked (was ~38%). */
     *lane_aec = 1;
     *ring_follow = 0;
+    *beam_mics = 4;
     if (path && path[0] && (file = fopen(path, "r"))) {
         used = fread(text, 1, sizeof(text) - 1, file);
         (void)fclose(file);
@@ -340,6 +370,8 @@ static void saved_mix_settings(int *mode, int *lane, int *null_enabled,
         *lane_aec = value;
     if (bool_from_json(text, "\"ring_follow_voice\"", &value) == 0)
         *ring_follow = value;
+    if (beam_mics_from_json(text, "\"microphone_beam_mics\"", &value) == 0)
+        *beam_mics = value;
 }
 
 static long long monotonic_ms(void)
@@ -842,15 +874,22 @@ static unsigned int digital_gain_from_environment(void)
 
 /*
  * Microphones fed to the fixed beams.  The default is the stock speech set
- * (lanes 0, 1, 3 and 4); LE_MIC_BEAM_MICS="all" or a list such as "0,1,3,4,6"
- * selects another subset for comparison.  An invalid value falls back to the
- * default rather than failing the stream.
+ * (lanes 0, 1, 3 and 4); the beam_mics dev setting picks the six ring
+ * microphones or all seven.  LE_MIC_BEAM_MICS="all" or a list such as
+ * "0,1,3,4,6" overrides both for experiments.  An invalid value falls back
+ * rather than failing the stream.
  */
 static unsigned int beam_mic_mask(void)
 {
     unsigned int mask = le_beamformer_parse_mics(getenv("LE_MIC_BEAM_MICS"));
 
-    return mask && (mask & (mask - 1U)) ? mask : LE_BEAM_DEFAULT_MIC_MASK;
+    if (mask && (mask & (mask - 1U)))
+        return mask;
+    if (beam_view && beam_view->beam_mics == 6)
+        return 0x3FU;
+    if (beam_view && beam_view->beam_mics == 7)
+        return LE_BEAM_ALL_MIC_MASK;
+    return LE_BEAM_DEFAULT_MIC_MASK;
 }
 
 /* Writes the selected lanes as "0,1,3,4"; needs 14 bytes for all seven. */
@@ -1126,7 +1165,7 @@ static int format_status(char *buffer, size_t size,
         "\"microphone_mix\":\"%s\",\"microphone_lane\":%d,"
         "\"microphone_null\":%s,"
         "\"microphone_lane_aec\":%s,\"lanes_streaming\":%s,"
-        "\"ring_follow_voice\":%s,"
+        "\"ring_follow_voice\":%s,\"microphone_beam_mics\":%d,"
         "\"beams\":%d,\"fft\":%d,\"hop\":%d,"
         "\"beam_design\":\"superdirective, white-noise gain >= -3 dB\","
         "\"highpass_hz\":80,\"highpass_order\":2,"
@@ -1146,6 +1185,7 @@ static int format_status(char *buffer, size_t size,
         beam_view && beam_view->lane_aec ? "true" : "false",
         beam_view && beam_view->lanes_streaming ? "true" : "false",
         beam_view && beam_view->ring_follow ? "true" : "false",
+        beam_view && beam_view->beam_mics ? beam_view->beam_mics : 4,
         LE_BEAM_DEFAULT_BEAMS, LE_BEAM_FFT, LE_BEAM_HOP, occluded);
     return n < 0 || (size_t)n >= size ? -1 : n;
 }
@@ -1476,6 +1516,10 @@ static int relay_capture_mono(int client_fd, unsigned long id,
                 if (lanes_ok && beam_view &&
                     (beam_view->lane_aec ? 1 : 0) != lanes)
                     break;
+                /* Likewise for the beam microphone set: the beamformer (here
+                 * or in the client) is designed for one set. */
+                if (beam_mic_mask() != mix_mask)
+                    break;
             }
             pending = available - consumed;
             if (pending > 0)
@@ -1641,11 +1685,12 @@ int main(int argc, char **argv)
     if (beam_view == MAP_FAILED)
         beam_view = NULL;
     else {
-        int mode, lane, null_enabled, lane_aec, ring_follow;
+        int mode, lane, null_enabled, lane_aec, ring_follow, beam_mics;
 
         memset(beam_view, 0, sizeof(*beam_view));
         saved_mix_settings(&mode, &lane, &null_enabled, &lane_aec,
-                           &ring_follow);
+                           &ring_follow, &beam_mics);
+        beam_view->beam_mics = beam_mics;
         beam_view->lane_aec = lane_aec;
         beam_view->ring_follow = ring_follow;
         beam_view->mix_mode = (unsigned int)mode;
@@ -1853,6 +1898,24 @@ int main(int argc, char **argv)
                                lane_aec ? "{\"microphone_lane_aec\":%s}"
                                         : "{\"ring_follow_voice\":%s}",
                                enabled ? "true" : "false");
+                (void)respond(client_fd, id, 1, status);
+            }
+            close(client_fd);
+        } else if (!strcmp(command, "set_beam_mics")) {
+            /* Dev setting, {"mics":4|6|7}; see struct beam_view. */
+            int mics = 0;
+
+            if (beam_mics_from_json(args, "\"mics\"", &mics) < 0) {
+                (void)respond(client_fd, id, 0,
+                              "mics must be 4, 6 or 7");
+            } else if (!beam_view) {
+                (void)respond(client_fd, id, 0,
+                              "beam selection is unavailable");
+            } else {
+                beam_view->beam_mics = mics;
+                le_log_info("beam microphones: %d", mics);
+                (void)snprintf(status, sizeof(status),
+                               "{\"microphone_beam_mics\":%d}", mics);
                 (void)respond(client_fd, id, 1, status);
             }
             close(client_fd);

@@ -100,7 +100,8 @@ struct le_backend_ops {
     Assistant over Sendspin). Appended last for the positional-init reason
     above; null reports unsupported. */
  int (*playback_transport)(struct le_backend*,const char*);
- /* A microphone dev setting ("lane_aec" or "ring_follow") on or off.
+ /* A microphone dev setting: "lane_aec" or "ring_follow" on or off, or
+    "beam_mics" 4, 6 or 7.
     Appended last for the positional-init reason above; null reports unsupported. */
  int (*microphone_dev)(struct le_backend*,const char*,int);
  /* Ring brightness follows the room light. Appended last for the

@@ -1470,6 +1470,7 @@ static void read_microphone_mix(struct le_audio_state *o)
     o->microphone_null = 0;
     o->microphone_lane_aec = 0;
     o->ring_follow_voice = 0;
+    o->microphone_beam_mics = 4;
     if (adapter_command(LE_ADAPTER_MIC_SOCK, "status", NULL,
                         response, sizeof(response)) != LE_OK)
         return;
@@ -1484,6 +1485,9 @@ static void read_microphone_mix(struct le_audio_state *o)
         o->microphone_lane_aec = null_enabled;
     if (json_get_bool(response, "ring_follow_voice", &null_enabled) > 0)
         o->ring_follow_voice = null_enabled;
+    if (json_get_int(response, "microphone_beam_mics", &lane) > 0 &&
+        (lane == 4 || lane == 6 || lane == 7))
+        o->microphone_beam_mics = lane;
 }
 
 static int microphone_mix(struct le_backend *b, const char *mode)
@@ -1521,6 +1525,13 @@ static int microphone_null(struct le_backend *b, int enabled)
 static int microphone_dev(struct le_backend *b, const char *name, int enabled)
 {
     (void)b;
+    if (!strcmp(name, "beam_mics")) {
+        char args[24];
+
+        snprintf(args, sizeof(args), "{\"mics\":%d}", enabled);
+        return adapter_json_command(LE_ADAPTER_MIC_SOCK, "set_beam_mics",
+                                    args);
+    }
     return adapter_json_command(LE_ADAPTER_MIC_SOCK,
                                 !strcmp(name, "lane_aec") ? "set_lane_aec"
                                                           : "set_ring_follow",

@@ -665,6 +665,31 @@ int main(void)
         /* Per-microphone cancelling is on by default; ring follow is off. */
         CHECK(strstr(response, "\"microphone_lane_aec\":true") != NULL);
         CHECK(strstr(response, "\"ring_follow_voice\":false") != NULL);
+        CHECK(strstr(response, "\"microphone_beam_mics\":4") != NULL);
+        CHECK(strstr(response, "\"selected_logical_mics\":[0,1,3,4]") != NULL);
+        le_adapter_close(adapter);
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "set_beam_mics", "{\"mics\":5}",
+                              response, sizeof(response)) ==
+              LE_ADAPTER_ERR_REJECTED);
+        le_adapter_close(adapter);
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "set_beam_mics", "{\"mics\":7}",
+                              response, sizeof(response)) == LE_ADAPTER_OK);
+        CHECK(strstr(response, "\"microphone_beam_mics\":7") != NULL);
+        le_adapter_close(adapter);
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "status", "{}", response,
+                              sizeof(response)) == LE_ADAPTER_OK);
+        CHECK(strstr(response, "\"selected_logical_mics\":[0,1,2,3,4,5,6]") != NULL);
+        le_adapter_close(adapter);
+        adapter = le_adapter_connect(socket_path, 250);
+        CHECK(adapter != NULL);
+        CHECK(le_adapter_call(adapter, "set_beam_mics", "{\"mics\":4}",
+                              response, sizeof(response)) == LE_ADAPTER_OK);
         le_adapter_close(adapter);
         adapter = le_adapter_connect(socket_path, 250);
         CHECK(adapter != NULL);
