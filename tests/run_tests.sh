@@ -123,7 +123,7 @@ make build/test-esphome-ble-proxy
 cc -D_POSIX_C_SOURCE=200809L -std=c99 -Wall -Wextra -Wpedantic -Werror \
     -Isrc -Isrc/adapter tests/test_bluetooth_discoverable_order.c \
     src/adapter/bt_mgmt_events.c src/adapter/bt_pairing_events.c \
-    src/adapter/bt_adv_proxy.c src/adapter/bt_gadget.c src/adapter/bt_agt.c \
+    src/adapter/bt_adv_proxy.c \
     src/adapter/adapter_client.c src/adapter/adapter_server.c src/log.c \
     -o build/test-bluetooth-discoverable-order
 ./build/test-bluetooth-discoverable-order
