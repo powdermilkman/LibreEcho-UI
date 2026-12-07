@@ -546,6 +546,7 @@ int main(void)
         char scaled_file[] = "/tmp/libreecho-ledd-scaled2-XXXXXX";
         unsigned int k, i, distinct = 0U, previous = 0U, max_step = 0U;
         unsigned int seen[255U * 12U * 12U + 1U];
+        unsigned int split_frames = 0U;
         int monotonic = 1, fd;
 
         memset(seen, 0, sizeof(seen));
@@ -578,6 +579,27 @@ int main(void)
                                   "smoothing must never turn a lit channel off");
                 sum += fine;
             }
+            /* One dither for the whole colour: where both red and green
+               sit between two levels, a pixel raised in one is raised in
+               the other, so the amber never sparkles red. */
+            {
+                unsigned int rlo = ~0U, glo = ~0U, rhi = 0U, ghi = 0U;
+
+                for (i = 0U; i < RING_PIXELS; i++) {
+                    const struct pixel *px = &ctx.rendered_fine[i];
+                    if (px->r < rlo) rlo = px->r;
+                    if (px->r > rhi) rhi = px->r;
+                    if (px->g < glo) glo = px->g;
+                    if (px->g > ghi) ghi = px->g;
+                }
+                if (rlo != rhi && glo != ghi) {
+                    split_frames++;
+                    for (i = 0U; i < RING_PIXELS; i++)
+                        require_condition((ctx.rendered_fine[i].r > rlo) ==
+                                              (ctx.rendered_fine[i].g > glo),
+                                          "red and green must share one dither");
+                }
+            }
             if (k > 0U && sum + FINE_UNITS < previous)
                 monotonic = 0;
             if (k > 0U && sum > previous && sum - previous > max_step)
@@ -587,6 +609,8 @@ int main(void)
                 distinct++;
         }
         require_condition(monotonic, "the smoothed pulse must not dip while rising");
+        require_condition(split_frames > 0U,
+                          "the amber pulse must dither both channels somewhere");
         require_condition(distinct >= 60U,
                           "the smoothed pulse must pass through many fine levels");
         require_condition(max_step <= 3U * FINE_UNITS * RING_PIXELS / 4U,
