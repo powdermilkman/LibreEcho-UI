@@ -1,4 +1,4 @@
-"""Household settings as Home Assistant entities (keys 200-237, esphomed_household.inc).
+"""Household settings as Home Assistant entities (keys 200-237 and 241, esphomed_household.inc).
 ha-libreecho syncs these across every Echo, so each one must be listed in the config
 category, read back from where the device keeps it (web config, audiod, ledd, waked,
 timerd, dnd.json), written through the same command or file the web API uses, and
@@ -7,12 +7,12 @@ import json,os,struct,tempfile,time,unittest
 from test_esphomed import Daemon,frame,num,receive,text
 from test_esphomed_led_light import all_fields,float_of,flt,fixed
 
-KEYS=[200]+list(range(202,235))+[237]
+KEYS=[200]+list(range(202,235))+[237,241]
 STOP,NOISE,WHISPER_VOL,FOLLOWUP,LISTEN_TONE,END_TONE=200,202,203,204,205,207
 DUCK,LEVELING,EQ,EQ_BASS,BOOST=210,211,212,213,217
 IDLE,IDLE_OFF,VISUALIZER,STYLE,RING_AIM=218,219,220,222,223
 DND_INDICATOR,DND_ANNOUNCE,ACTION,ACTION_LONG,KNOCK=224,225,226,227,228
-SOUND_EVENTS,SUNRISE=229,237
+SOUND_EVENTS,SUNRISE,MUSIC_STYLE=229,237,241
 BASE={'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':''}
 
 def switch_command(key,on):return frame(33,fixed(1,key)+num(2,int(on)))
@@ -27,7 +27,7 @@ class Household(Daemon):
   self.dnd=os.path.join(self.dnd_dir.name,'dnd.json');os.environ['LIBREECHO_DND_PATH']=self.dnd
   try:super().setUp()
   finally:del os.environ['LIBREECHO_DND_PATH']
-  self.adapters['led'].status={'brightness':50,'visualizer_enabled':False,'speech_reactive':True,'speech_style':'bloom','ring_aim':True,'idle_mode':'always','idle_auto_off':{'minutes':30,'asleep':False}}
+  self.adapters['led'].status={'brightness':50,'visualizer_enabled':False,'speech_reactive':True,'speech_style':'bloom','music_style':'tide','ring_aim':True,'idle_mode':'always','idle_auto_off':{'minutes':30,'asleep':False}}
   self.adapters['wake'].status={'sensitivity':50,'stop_sensitivity':70}
   self.adapters['timer'].sunrise={'lead_minutes':10}
  def tearDown(self):
@@ -73,6 +73,7 @@ class Listing(Household):
   self.assertEqual(found[ACTION][1][1],b'action_button_press')
   t,f,_=found[EQ_BASS];self.assertEqual((float_of(f[6]),float_of(f[7]),float_of(f[8])),(-6.0,6.0,.5))
   self.assertEqual(found[STYLE][2],[b'Glow',b'Bloom',b'Drift'])
+  self.assertEqual(found[MUSIC_STYLE][2],[b'Lively',b'Tide',b'Breathe',b'Drift'])
   # The new entities come after the existing ones and before the services and ListEntitiesDone.
   types=[t for t,_ in msgs];self.assertEqual(types[-1],19);self.assertLess(max(i for i,(t,f) in enumerate(msgs) if t in (17,49,52)),types.index(41))
 
@@ -81,11 +82,11 @@ class ReadBack(Household):
  def test_values_come_from_where_the_device_keeps_them(self):
   self.subscribe()
   latest=self.states(want={LISTEN_TONE:0,WHISPER_VOL:40.0,FOLLOWUP:9.0,ACTION:'Play or pause',ACTION_LONG:'Same as a press',SOUND_EVENTS:1,
-                           STOP:70.0,VISUALIZER:0,STYLE:'Bloom',IDLE:'Always on',IDLE_OFF:'30 minutes',DUCK:25.0,EQ:'Flat',BOOST:'Off',DND_INDICATOR:1,DND_ANNOUNCE:0,SUNRISE:10.0},seconds=6)
+                           STOP:70.0,VISUALIZER:0,STYLE:'Bloom',IDLE:'Always on',IDLE_OFF:'30 minutes',DUCK:25.0,EQ:'Flat',BOOST:'Off',DND_INDICATOR:1,DND_ANNOUNCE:0,SUNRISE:10.0,MUSIC_STYLE:'Tide'},seconds=6)
   self.assertEqual(latest[LISTEN_TONE],0);self.assertEqual(latest[END_TONE],0,'end tone defaults off');self.assertEqual(latest[NOISE],0)
   self.assertEqual(latest[WHISPER_VOL],40.0);self.assertEqual(latest[FOLLOWUP],9.0)
   self.assertEqual(latest[ACTION],'Play or pause');self.assertEqual(latest[ACTION_LONG],'Same as a press');self.assertEqual(latest[SOUND_EVENTS],1)
-  self.assertEqual(latest[STOP],70.0);self.assertEqual(latest[VISUALIZER],0);self.assertEqual(latest[STYLE],'Bloom');self.assertEqual(latest[RING_AIM],1)
+  self.assertEqual(latest[STOP],70.0);self.assertEqual(latest[VISUALIZER],0);self.assertEqual(latest[STYLE],'Bloom');self.assertEqual(latest[RING_AIM],1);self.assertEqual(latest[MUSIC_STYLE],'Tide')
   self.assertEqual(latest[IDLE],'Always on');self.assertEqual(latest[IDLE_OFF],'30 minutes')
   self.assertEqual(latest[DUCK],25.0);self.assertEqual(latest[LEVELING],0);self.assertEqual(latest[EQ],'Flat');self.assertEqual(latest[EQ_BASS],0.0);self.assertEqual(latest[BOOST],'Off')
   self.assertEqual(latest[DND_INDICATOR],1);self.assertEqual(latest[DND_ANNOUNCE],0);self.assertEqual(latest[SUNRISE],10.0)
@@ -114,6 +115,7 @@ class Writes(Household):
   self.s.sendall(switch_command(LEVELING,True));self.assertEqual(self.wait_call('audio','set_volume_leveling'),{'enabled':True})
   self.s.sendall(select_command(BOOST,'+6 dB'));self.assertEqual(self.wait_call('audio','set_boost'),{'boost_db':6})
   self.s.sendall(select_command(STYLE,'Drift'));self.assertEqual(self.wait_call('led','set_speech_style'),{'style':'drift'})
+  self.s.sendall(select_command(MUSIC_STYLE,'Breathe'));self.assertEqual(self.wait_call('led','set_music_style'),{'style':'breathe'})
   self.s.sendall(switch_command(VISUALIZER,True));self.assertEqual(self.wait_call('led','set_visualizer_enabled'),{'enabled':True})
   self.s.sendall(select_command(IDLE_OFF,'Never'));self.assertEqual(self.wait_call('led','set_idle_mode'),{'mode':'always','auto_off_minutes':0})
   self.s.sendall(number_command(STOP,35));self.assertEqual(self.wait_call('wake','set_stop_sensitivity'),{'sensitivity':35})
