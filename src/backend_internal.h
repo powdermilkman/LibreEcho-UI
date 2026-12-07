@@ -94,6 +94,9 @@ struct le_backend_ops {
  /* Learned null toward steady noise on or off. Appended last for the
     positional-init reason above; null reports unsupported. */
  int (*microphone_null)(struct le_backend*,int);
+ /* Ring brightness follows the room light. Appended last for the
+    positional-init reason above; null reports unsupported. */
+ int (*led_auto_brightness)(struct le_backend*,int);
 };
 struct le_backend { const struct le_backend_ops *ops; void *data; char mode[16]; };
 int le_mock_create(struct le_backend*,const char*,const char*,unsigned); int le_linux_create(struct le_backend*,const char*);

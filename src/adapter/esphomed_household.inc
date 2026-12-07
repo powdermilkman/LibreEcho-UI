@@ -1,4 +1,4 @@
-/* Household settings as Home Assistant entities (keys 200-237).
+/* Household settings as Home Assistant entities (keys 200-237, and 140 for auto ring brightness).
  *
  * ha-libreecho keeps one household value per setting and pushes it to every
  * Echo that follows it (its Settings tab). These are the settings that only the
@@ -55,6 +55,8 @@ static const struct hs_def hs_defs[]={
  {221,"speech-reactive_ring","Speech-reactive ring","mdi:account-voice",HS_SWITCH,HS_LED,"speech_reactive",0,1,1,1,"",NULL,NULL,0,0},
  {222,"speech_style","Speech style","mdi:palette",HS_SELECT,HS_LED,"speech_style",0,0,0,1,"",HS_OPTS(hs_style_opts,hs_style_labels),0},
  {223,"ring_points_at_talker","Ring points at talker","mdi:compass-outline",HS_SWITCH,HS_LED,"ring_aim",0,1,1,1,"",NULL,NULL,0,0},
+ /* Key 140 (the Do not disturb / ring brightness range): the ring follows the room light. Off by default. */
+ {140,"auto_ring_brightness","Auto ring brightness","mdi:brightness-auto",HS_SWITCH,HS_LED,"auto_brightness",0,1,0,1,"",NULL,NULL,0,0},
  {224,"do_not_disturb_indicator","Do not disturb indicator","mdi:circle-small",HS_SWITCH,HS_DND,"indicator",0,1,1,1,"",NULL,NULL,0,0},
  {225,"announcements_during_do_not_disturb","Announcements during Do not disturb","mdi:bullhorn-outline",HS_SWITCH,HS_DND,"announcements",0,1,0,1,"",NULL,NULL,0,0},
  {226,"action_button_press","Action button press","mdi:gesture-tap",HS_SELECT,HS_CFG_STR,"button_action",0,0,0,1,"",hs_action_opts,hs_action_labels,6,0},
@@ -112,7 +114,7 @@ static void hs_audio_status(const char *rx){int x;
   for(unsigned i=0;i<HS_COUNT;i++){const struct hs_def *d=&hs_defs[i];if(d->src==HS_EQ_PRESET){x=hs_option(i,canonical);hs_set(i,x<0?7:x);}
    else if(d->src==HS_EQ_BAND)for(int b=0;b<LE_EQ_BANDS;b++)if(!strcmp(d->field,le_eq_band_name(b)))hs_set(i,halves[b]);}}}
  hs_sync();}
-/* ledd status: visualizer_enabled, speech_reactive, speech_style, ring_aim, idle_mode, idle_auto_off.minutes. */
+/* ledd status: visualizer_enabled, speech_reactive, speech_style, ring_aim, auto_brightness, idle_mode, idle_auto_off.minutes. */
 static void hs_led_status(const char *rx){int x;char s[16];
  for(unsigned i=0;i<HS_COUNT;i++){const struct hs_def *d=&hs_defs[i];if(d->src!=HS_LED)continue;
   if(d->type==HS_SWITCH)hs_set(i,json_get_bool(rx,d->field,&x)>0?!!x:d->def);
@@ -160,7 +162,7 @@ static int hs_apply(unsigned i,int v){const struct hs_def *d=&hs_defs[i];char ar
    return hs_send(S.led_path,"set_idle_mode",args,i,v);}
   if(!strcmp(d->field,"speech_style")){snprintf(args,sizeof args,"{\"style\":\"%s\"}",d->opts[v]);return hs_send(S.led_path,"set_speech_style",args,i,v);}
   snprintf(args,sizeof args,"{\"enabled\":%s}",v?"true":"false");
-  return hs_send(S.led_path,!strcmp(d->field,"visualizer_enabled")?"set_visualizer_enabled":!strcmp(d->field,"speech_reactive")?"set_speech_reactive":"set_ring_aim",args,i,v);}
+  return hs_send(S.led_path,!strcmp(d->field,"visualizer_enabled")?"set_visualizer_enabled":!strcmp(d->field,"speech_reactive")?"set_speech_reactive":!strcmp(d->field,"auto_brightness")?"set_auto_brightness":"set_ring_aim",args,i,v);}
  return -1;}
 /* SwitchCommandRequest (33), NumberCommandRequest (51) or SelectCommandRequest (54) for a household setting.
  * Returns 1 when the key is not one of these, so the caller tries its other entities. A malformed message is

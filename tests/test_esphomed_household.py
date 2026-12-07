@@ -7,12 +7,13 @@ import json,os,struct,tempfile,time,unittest
 from test_esphomed import Daemon,frame,num,receive,text
 from test_esphomed_led_light import all_fields,float_of,flt,fixed
 
-KEYS=[200]+list(range(202,235))+[237]
+KEYS=[140,200]+list(range(202,235))+[237]
 STOP,NOISE,WHISPER_VOL,FOLLOWUP,LISTEN_TONE,END_TONE=200,202,203,204,205,207
 DUCK,LEVELING,EQ,EQ_BASS,BOOST=210,211,212,213,217
 IDLE,IDLE_OFF,VISUALIZER,STYLE,RING_AIM=218,219,220,222,223
 DND_INDICATOR,DND_ANNOUNCE,ACTION,ACTION_LONG,KNOCK=224,225,226,227,228
 SOUND_EVENTS,SUNRISE=229,237
+AUTO_BRIGHTNESS=140
 BASE={'hostname':'fixture-satellite','wifi_mac':'02:00:00:00:00:01','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':''}
 
 def switch_command(key,on):return frame(33,fixed(1,key)+num(2,int(on)))
@@ -89,6 +90,7 @@ class ReadBack(Household):
   self.assertEqual(latest[IDLE],'Always on');self.assertEqual(latest[IDLE_OFF],'30 minutes')
   self.assertEqual(latest[DUCK],25.0);self.assertEqual(latest[LEVELING],0);self.assertEqual(latest[EQ],'Flat');self.assertEqual(latest[EQ_BASS],0.0);self.assertEqual(latest[BOOST],'Off')
   self.assertEqual(latest[DND_INDICATOR],1);self.assertEqual(latest[DND_ANNOUNCE],0);self.assertEqual(latest[SUNRISE],10.0)
+  self.assertEqual(latest[AUTO_BRIGHTNESS],0,'auto ring brightness defaults off (absent from ledd status)')
  def test_a_change_on_the_device_reaches_home_assistant(self):
   self.subscribe();self.states(want={STYLE:'Bloom'})
   self.adapters['led'].status['speech_style']='drift'
@@ -115,6 +117,7 @@ class Writes(Household):
   self.s.sendall(select_command(BOOST,'+6 dB'));self.assertEqual(self.wait_call('audio','set_boost'),{'boost_db':6})
   self.s.sendall(select_command(STYLE,'Drift'));self.assertEqual(self.wait_call('led','set_speech_style'),{'style':'drift'})
   self.s.sendall(switch_command(VISUALIZER,True));self.assertEqual(self.wait_call('led','set_visualizer_enabled'),{'enabled':True})
+  self.s.sendall(switch_command(AUTO_BRIGHTNESS,True));self.assertEqual(self.wait_call('led','set_auto_brightness'),{'enabled':True})
   self.s.sendall(select_command(IDLE_OFF,'Never'));self.assertEqual(self.wait_call('led','set_idle_mode'),{'mode':'always','auto_off_minutes':0})
   self.s.sendall(number_command(STOP,35));self.assertEqual(self.wait_call('wake','set_stop_sensitivity'),{'sensitivity':35})
   self.s.sendall(number_command(SUNRISE,15));self.assertEqual(self.wait_call('timer','sunrise_set'),{'lead_minutes':15})

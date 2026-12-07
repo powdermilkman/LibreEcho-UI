@@ -1246,6 +1246,8 @@ requests retain their normal unavailable-adapter error behavior.
     "speech_reactive": true,
     "speech_style": "glow",
     "ring_aim": true,
+    "auto_brightness": false,
+    "room_light": { "lux": 120, "scale_percent": 100 },
     "visualizer_levels": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
     "pixels": [
       { "r": 50, "g": 151, "b": 83 }
@@ -1284,6 +1286,18 @@ drift highlight sways about it. Only clearly directional sound moves it, and
 a diffuse room leaves the ring evenly lit. When false the ring looks as it
 did before. `ledd` stores all three in its own state file.
 
+`auto_brightness` (off by default) makes the ring follow the room light from
+the TSL2540 sensor: everything the ring draws is scaled from a quarter of its
+brightness at 3 lux or less up to its full brightness at 250 lux or more,
+roughly logarithmically between. The sensor is read every 2 s; the ring eases
+up quickly and down slowly, so a passing shadow does little. The sensor sits
+under the ring, so while the ring itself is bright the reading is skipped and
+the level holds. Do not disturb has its own quiet brightness, so the room light
+does not dim the ring further while it is on. `room_light` reports the last
+reading (`lux`, `-1` when off or there is no sensor) and the share of the
+brightness drawn now (`scale_percent`). The curve and timings are first
+guesses until they are tuned on a real Echo.
+
 #### PUT /api/v1/led
 
 Update LED settings.
@@ -1298,12 +1312,13 @@ Update LED settings.
   "visualizer_enabled": true,
   "speech_reactive": true,
   "speech_style": "glow",
-  "ring_aim": true
+  "ring_aim": true,
+  "auto_brightness": false
 }
 ```
 
-Every field is optional. `visualizer_enabled`, `speech_reactive` and
-`ring_aim` must be booleans and `speech_style` one of `glow`, `bloom` or `drift`; anything else
+Every field is optional. `visualizer_enabled`, `speech_reactive`,
+`ring_aim` and `auto_brightness` must be booleans and `speech_style` one of `glow`, `bloom` or `drift`; anything else
 is `400` and nothing is applied.
 
 #### PUT /api/v1/led/profile

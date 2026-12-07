@@ -1675,6 +1675,21 @@ static int led(struct le_backend *b, struct le_led_state *o)
         snprintf(o->speech_style, sizeof(o->speech_style), "glow");
     if (json_get_bool(response, "ring_aim", &o->ring_aim) <= 0)
         o->ring_aim = 1;
+    /* Off by default: an ledd that omits it has none. */
+    if (json_get_bool(response, "auto_brightness", &o->auto_brightness) <= 0)
+        o->auto_brightness = 0;
+    {
+        char room[64];
+        o->room_lux = -1;
+        o->room_scale_percent = 100;
+        if (json_object(response, "room_light", room, sizeof(room))) {
+            int v;
+            if (json_get_int(room, "lux", &v) > 0)
+                o->room_lux = v;
+            if (json_get_int(room, "scale_percent", &v) > 0 && v >= 0 && v <= 100)
+                o->room_scale_percent = v;
+        }
+    }
     (void)json_get_string(response, "pattern", o->pattern, sizeof(o->pattern));
     (void)json_get_string(response, "visualizer_owner",
                           o->visualizer_owner, sizeof(o->visualizer_owner));
@@ -3412,6 +3427,16 @@ static int led_speech_style(struct le_backend *b, const char *style)
     return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_speech_style", args);
 }
 
+static int led_auto_brightness(struct le_backend *b, int enabled)
+{
+    (void)b;
+    if (enabled != 0 && enabled != 1)
+        return LE_INVALID;
+    return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_auto_brightness",
+                                enabled ? "{\"enabled\":true}"
+                                        : "{\"enabled\":false}");
+}
+
 static int led_ring_aim(struct le_backend *b, int enabled)
 {
     (void)b;
@@ -3622,7 +3647,8 @@ static const struct le_backend_ops ops = {
     tuner_command,
     room_eq, room_sweep, room_ident,
     dnd_get, dnd_put,
-    microphone_null
+    microphone_null,
+    led_auto_brightness
 };
 
 int le_linux_create(struct le_backend *b, const char *cfg)
