@@ -53,6 +53,14 @@ they are off by default and nothing else is published about speech. The
 sensors clear to empty when the voice history is cleared. Values are kept in
 memory only, and a change reaches HA only while HA is subscribed.
 
+**Room** is a text entity (configuration category, up to 48 bytes) holding the
+room set in the web UI's Device settings. Home Assistant can change it too: a
+value the web API would refuse (quotes, backslashes, control characters or more
+than 48 bytes) is not saved and the current room is sent back. A room set in the
+web UI reaches HA within about two seconds. The
+[ha-libreecho](https://github.com/powdermilkman/ha-libreecho) companion
+integration keeps this entity and the device's HA area in step.
+
 **Room level** is a dBFS sensor (one decimal, not calibrated to dB SPL) of the
 room's sound level, averaged over one-second windows. It is off by default and
 listed only when the owner sets `"esphome_room_level_sensor": true` in the web
@@ -110,7 +118,7 @@ overlay; the ring returns to the saved ring settings. The light's state is kept
 in the daemon, so a restart of the satellite turns the light off and returns
 the ring to its saved settings.
 
-The satellite also offers three **device actions** for Home Assistant automations
+The satellite also offers six **device actions** for Home Assistant automations
 (ESPHome user services, under the device's ESPHome services in HA, for example
 `esphome.<device>_announce`). Each validates its arguments first; a malformed
 call disconnects that Home Assistant client and changes nothing. A call that
@@ -127,6 +135,25 @@ than queued, so the device's own activity keeps priority.
   `Flash`) and `duration` (integer, 1-300 seconds). Shows the colour on the ring
   for the duration, then releases only that overlay; the ring returns to what it
   was showing before.
+- **set_room_eq**: `filters` (string, the room EQ compact list from
+  `src/room_eq.h`, such as `63.0,4.50,-6.5;118.5,2.00,-3.0`, up to 8 filters;
+  `""` clears them) and `enabled` (integer 0 or 1). Saved and applied by audiod
+  exactly as `PUT /api/v1/audio/room` does.
+- **room_eq_sweep**: `repeats` (integer 1-16 plays the room calibration sweep,
+  0 stops it). Ignored while a voice turn or playback is running.
+- **room_ident**: `slot` and `slots` (integers, slots 1-8, slot 0 to slots-1).
+  Plays this Echo's identifying chord so the Room EQ page can tell which Echo
+  the phone is nearest; each Echo asked at once gets its own slot. Ignored
+  while a voice turn or playback is running; audiod refuses it during a sweep.
+
+The ha-libreecho companion integration's **Room EQ** page uses the last two to
+measure the room with a phone over Home Assistant's own HTTPS address, and
+`room_ident` to find which Echo the phone is next to. The
+**Room EQ** switch (configuration category) turns the measured filters on and
+off without losing them, and the diagnostic **Room EQ filters** text sensor
+shows the list audiod is running. Both follow audiod's status, so a change made
+in the web UI shows in HA within a second; an audiod without room EQ reports no
+state for them.
 
 Disabling HA restores the previously selected **Local** or **Custom** mode and
 its settings. Custom Whisper/Piper addresses, model/voice choices and assistant

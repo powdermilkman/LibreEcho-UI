@@ -16,6 +16,7 @@
 #include "../timezone.h"
 #include "adapter.h"
 #include "esphome_ble_proxy.h"
+#include "../room_eq.h"
 #include <arpa/inet.h>
 #include <ctype.h>
 #include <errno.h>
@@ -101,16 +102,31 @@
 #define TEXT_STATE_TYPE 27U
 #define TEXT_VALUE_MAX 1024U
 #define HISTORY_GENERATION_KIND 13
+/* Room (#64) as a writable ESPHome text entity, so Home Assistant (and the ha-libreecho companion
+ * integration, which keeps it in step with the device's HA area) can read and change it. The web UI
+ * stays the other writer: the value is re-read from web-config.json every SETTINGS_POLL_MS. */
+#define ROOM_TEXT_KEY 83U
+#define ROOM_TEXT_MAX 48U
+#define TEXT_ENTITY_LIST_TYPE 97U
+#define TEXT_ENTITY_STATE_TYPE 98U
+#define TEXT_ENTITY_COMMAND_TYPE 99U
+/* Room EQ (room_eq.h) for Home Assistant: a "Room EQ" switch (on keeps the measured filters running), a
+ * diagnostic "Room EQ filters" text sensor holding audiod's compact list, and the set_room_eq and
+ * room_eq_sweep actions the ha-libreecho calibration page calls. State comes from audiod's status. */
+#define ROOM_EQ_SWITCH_KEY 84U
+#define ROOM_EQ_TEXT_KEY 85U
 #define NELEM(a) (sizeof(a)/sizeof((a)[0]))
 struct client { int fd,mode,phase,hello,states,closing,light,led_light,text_speech,level;unsigned char rx[RX_CAP],tx[TX_CAP];size_t rx_n,tx_n,tx_sent;uint64_t deadline,last_seen,ping_at,time_at;struct en_session noise; };
 struct io {int fd,stage,kind;char tx[2048],rx[4096];size_t tx_n,tx_sent,rx_n;uint64_t deadline;int target;};
 struct state {
+ /* Room EQ as audiod last reported it (room_eq.h compact list). */
+ int room_eq_known,room_eq_enabled;char room_eq_list[LE_ROOM_LIST_MAX];
  struct client clients[CLIENTS];struct io jobs[JOBS],wake,mic,timer_cleanup;
  const char *config_path,*status_path,*control_path,*audio_path,*wake_path,*radio_path,*timer_path,*led_path,*mdns_path,*bus_path,*privacy_path,*ca_path,*idme_path;
  /* Optional room from web-config (#64), offered to Home Assistant as the suggested area when it adds this device. */
  char room[49];
  /* Light sensor file (--light-sensor, else the first readable TSL2540 als_lux); empty until found. */
- char light_path[160];int lux,lux_sent;uint64_t light_poll,light_sent_at;
+ char ha_seen_path[160];long long ha_seen;char light_path[160];int lux,lux_sent;uint64_t light_poll,light_sent_at;
  int button_fd;char button_path[160];
  /* HA light state for the LED ring (#395); the device's own indicators are never stored here. */
  int led_on,led_r,led_g,led_b,led_brightness,led_effect,led_dirty;
@@ -172,6 +188,12 @@ static int send_msg(struct client *c,unsigned type,const void *p,size_t n){unsig
  z=ef_plain_encode(buf,sizeof buf,type,p,n);int rc=z?queued(c,buf,z):-1;if(rc)c->closing=1;return rc;
 }
 static int send_writer(struct client *c,unsigned t,struct ep_writer *w){return w->error?-1:send_msg(c,t,w->data,w->length);}
+/* Last time Home Assistant completed a hello, kept on /data so the control centre can tell "connected before, not
+ * since" across reboots and updates. Written at most hourly to spare the flash; 0 when unknown. */
+static void ha_seen_note(void){char b[32],tmp[200];long long now=(long long)time(NULL);int fd,n;if(!S.ha_seen_path[0]||now<1577836800LL||(S.ha_seen&&now-S.ha_seen<3600&&now>=S.ha_seen))return;
+ n=snprintf(b,sizeof b,"%lld\n",now);if(snprintf(tmp,sizeof tmp,"%s.tmp",S.ha_seen_path)>=(int)sizeof tmp)return;fd=open(tmp,O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC|O_NOFOLLOW,0644);if(fd<0)return;
+ if(write(fd,b,(size_t)n)==n&&!fsync(fd)){close(fd);if(!rename(tmp,S.ha_seen_path))S.ha_seen=now;else unlink(tmp);}else{close(fd);unlink(tmp);}}
+static void ha_seen_load(void){char b[32];FILE *f=S.ha_seen_path[0]?fopen(S.ha_seen_path,"r"):NULL;S.ha_seen=0;if(!f)return;if(fgets(b,sizeof b,f))S.ha_seen=atoll(b);fclose(f);if(S.ha_seen<0)S.ha_seen=0;}
 static void status_write(void){char b[512],tmp[512];int connected=0,fd,n;for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].hello)connected=1;
  n=snprintf(b,sizeof b,"{\"pid\":%ld,\"start_time\":\"%s\",\"boot_id\":\"%s\",\"listener_inode\":\"%s\",\"port\":%u,\"ready\":%s,\"connected\":%s,\"in_progress\":%s,\"server_wake\":%s,\"server_wake_streaming\":%s,\"last_result\":\"%s\",\"last_result_time\":%lld}\n",(long)getpid(),S.process_start,S.boot_id,S.listener_inode,S.listener_port,S.ready?"true":"false",connected?"true":"false",S.turn?"true":"false",S.server_wake?"true":"false",S.server_turn&&S.turn==2?"true":"false",S.result,(long long)S.result_time);
  if(n<0||(size_t)n>=sizeof b||snprintf(tmp,sizeof tmp,"%s.tmp",S.status_path)>=(int)sizeof tmp)return;
@@ -285,6 +307,18 @@ static void text_state(struct client *c,unsigned key){unsigned char b[TEXT_VALUE
 static void text_states(struct client *c){text_state(c,TEXT_WAKE_KEY);if(c->text_speech){text_state(c,TEXT_TRANSCRIPT_KEY);text_state(c,TEXT_REPLY_KEY);}}
 static void text_set(unsigned key,const char *value){char *slot=text_slot(key);if(!strcmp(slot,value))return;snprintf(slot,TEXT_VALUE_MAX,"%s",value);
  for(unsigned i=0;i<CLIENTS;i++){struct client *c=&S.clients[i];if(c->fd>=0&&c->states&&(key==TEXT_WAKE_KEY||c->text_speech))text_state(c,key);}}
+static int room_text_ok(const char *room){size_t i;if(strlen(room)>ROOM_TEXT_MAX)return 0;for(i=0;room[i];i++){unsigned char ch=(unsigned char)room[i];if(ch<0x20||ch==0x7f||ch=='"'||ch=='\\')return 0;}return 1;}
+static void room_state(struct client *c){unsigned char b[ROOM_TEXT_MAX+32];struct ep_writer w={b,sizeof b,0,0};ep_fixed32(&w,1,ROOM_TEXT_KEY);ep_string(&w,2,S.room);(void)send_writer(c,TEXT_ENTITY_STATE_TYPE,&w);}
+static void room_publish(void){for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].states)room_state(&S.clients[i]);}
+static void room_eq_states(struct client *c){unsigned char b[LE_ROOM_LIST_MAX+32];struct ep_writer w={b,sizeof b,0,0};if(!S.room_eq_known)return;
+ ep_fixed32(&w,1,ROOM_EQ_SWITCH_KEY);ep_uint(&w,2,(uint64_t)S.room_eq_enabled);(void)send_writer(c,26,&w);
+ w.length=0;ep_fixed32(&w,1,ROOM_EQ_TEXT_KEY);ep_string(&w,2,S.room_eq_list);(void)send_writer(c,TEXT_STATE_TYPE,&w);}
+/* audiod's status carries room_eq_enabled and room_eq; an older audiod reports neither and no state is sent. */
+static void room_eq_status(const char *status){int enabled=0;char list[LE_ROOM_LIST_MAX];struct le_room_eq r;memset(&r,0,sizeof r);
+ if(json_get_bool(status,"room_eq_enabled",&enabled)<1||json_get_string(status,"room_eq",list,sizeof list)<0||le_room_parse_list(list,strlen(list),&r)<0)return;
+ enabled=!!enabled;if(S.room_eq_known&&S.room_eq_enabled==enabled&&!strcmp(S.room_eq_list,list))return;
+ S.room_eq_known=1;S.room_eq_enabled=enabled;snprintf(S.room_eq_list,sizeof S.room_eq_list,"%s",list);
+ for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].states)room_eq_states(&S.clients[i]);}
 static void text_clear_all(void){text_set(TEXT_WAKE_KEY,"");text_set(TEXT_TRANSCRIPT_KEY,"");text_set(TEXT_REPLY_KEY,"");}
 /* agentd's voice_history_generation: every clear of the voice history bumps it (web clear or history_clear). */
 static void history_generation_seen(long long generation){if(S.history_known&&generation!=S.history_generation)text_clear_all();S.history_known=1;S.history_generation=generation;}
@@ -378,6 +412,13 @@ static void device_info(struct client *c){unsigned char b[512];struct ep_writer 
 #define SERVICE_ANNOUNCE_KEY 60U
 #define SERVICE_PLAY_SOUND_KEY 61U
 #define SERVICE_SET_RING_KEY 62U
+#define SERVICE_SET_ROOM_EQ_KEY 63U
+#define SERVICE_ROOM_EQ_SWEEP_KEY 64U
+#define SERVICE_ROOM_IDENT_KEY 65U
+/* room_eq.h defines it with the identifying chord; the same limit before that lands. */
+#ifndef LE_ROOM_IDENT_SLOTS_MAX
+#define LE_ROOM_IDENT_SLOTS_MAX 8
+#endif
 #define LIST_SERVICES_TYPE 41U
 #define EXECUTE_SERVICE_TYPE 42U
 #define SERVICE_TEXT_MAX 200U
@@ -390,11 +431,17 @@ struct service_arg { const char *name; unsigned type; };
 struct user_service { const char *name; unsigned key; const struct service_arg *args; unsigned count; };
 static const struct service_arg announce_args[]={{"text",SERVICE_ARG_STRING}};
 static const struct service_arg play_sound_args[]={{"name",SERVICE_ARG_STRING}};
+static const struct service_arg set_room_eq_args[]={{"filters",SERVICE_ARG_STRING},{"enabled",SERVICE_ARG_INT}};
+static const struct service_arg room_eq_sweep_args[]={{"repeats",SERVICE_ARG_INT}};
+static const struct service_arg room_ident_args[]={{"slot",SERVICE_ARG_INT},{"slots",SERVICE_ARG_INT}};
 static const struct service_arg set_ring_args[]={{"colour",SERVICE_ARG_STRING},{"effect",SERVICE_ARG_STRING},{"duration",SERVICE_ARG_INT}};
 static const struct user_service user_services[]={
  {"announce",SERVICE_ANNOUNCE_KEY,announce_args,NELEM(announce_args)},
  {"play_sound",SERVICE_PLAY_SOUND_KEY,play_sound_args,NELEM(play_sound_args)},
- {"set_ring",SERVICE_SET_RING_KEY,set_ring_args,NELEM(set_ring_args)}};
+ {"set_ring",SERVICE_SET_RING_KEY,set_ring_args,NELEM(set_ring_args)},
+ {"set_room_eq",SERVICE_SET_ROOM_EQ_KEY,set_room_eq_args,NELEM(set_room_eq_args)},
+ {"room_eq_sweep",SERVICE_ROOM_EQ_SWEEP_KEY,room_eq_sweep_args,NELEM(room_eq_sweep_args)},
+ {"room_ident",SERVICE_ROOM_IDENT_KEY,room_ident_args,NELEM(room_ident_args)}};
 /* ListEntitiesServicesResponse: name, key, then one ListEntitiesServicesArgument (name, type) per argument. */
 static void services_list(struct client *c){for(unsigned i=0;i<NELEM(user_services);i++){unsigned char b[256];struct ep_writer w={b,sizeof b,0,0};ep_string(&w,1,user_services[i].name);ep_fixed32(&w,2,user_services[i].key);
  for(unsigned a=0;a<user_services[i].count;a++){unsigned char x[64];struct ep_writer n={x,sizeof x,0,0};ep_string(&n,1,user_services[i].args[a].name);ep_uint(&n,2,user_services[i].args[a].type);ep_bytes(&w,3,n.data,n.length);}
@@ -415,6 +462,10 @@ static int svc_colour(const char *s,unsigned *r,unsigned *g,unsigned *b){unsigne
  *r=v[0];*g=v[1];*b=v[2];return 0;}
 /* Index into led_effects (Solid, Pulse, Flash), exact match as listed to Home Assistant. */
 static int svc_effect(const char *s){for(unsigned i=0;i<NELEM(led_effects);i++)if(!strcmp(s,led_effects[i]))return (int)i;return -1;}
+/* Room EQ to audiod: enabled plus a compact list, or the current list when list is NULL (the switch). The
+ * held state updates from audiod's next status, so Home Assistant shows what audiod actually runs. */
+static int room_eq_set(int enabled,const char *list){char args[LE_ROOM_LIST_MAX+64];if(!list){if(!S.room_eq_known){all_states();return 0;}list=S.room_eq_list;}
+ snprintf(args,sizeof args,"{\"enabled\":%s,\"filters\":\"%s\"}",enabled?"true":"false",list);return job(S.audio_path,"set_room_eq",args,0,0)?-1:0;}
 static int service_execute(const void *p,size_t n){struct svc_value v[3];unsigned count=0;unsigned key=(unsigned)ep_get_uint(p,n,1,0);
  char text[SERVICE_TEXT_MAX+1],escaped[2*SERVICE_TEXT_MAX+16],args[512];
  if(service_call(p,n,v,NELEM(v),&count))return -1;
@@ -422,6 +473,18 @@ static int service_execute(const void *p,size_t n){struct svc_value v[3];unsigne
   if(S.turn||S.playing)return 0;json_escape(escaped,sizeof escaped,text);snprintf(args,sizeof args,"{\"text\":\"%s\"}",escaped);return job(S.audio_path,"speak",args,0,0)?-1:0;}
  if(key==SERVICE_PLAY_SOUND_KEY){char name[SERVICE_NAME_MAX+2];if(count!=1||svc_text(&v[0],name,sizeof name)||!svc_sound_name(name))return -1;
   if(S.turn||S.playing)return 0;snprintf(args,sizeof args,"{\"name\":\"%s\"}",name);return job(S.audio_path,"sample",args,0,0)?-1:0;}
+ /* set_room_eq: filters is room_eq.h's compact list ("" clears), enabled 0 or 1. */
+ if(key==SERVICE_SET_ROOM_EQ_KEY){char list[LE_ROOM_LIST_MAX];struct le_room_eq r;int enabled;memset(&r,0,sizeof r);
+  if(count!=2||ep_get_text(v[0].data,v[0].length,4,list,sizeof list)||le_room_parse_list(list,strlen(list),&r)<0||svc_int(&v[1],&enabled)||(enabled!=0&&enabled!=1))return -1;
+  return room_eq_set(enabled,list);}
+ /* room_eq_sweep: repeats 1-16 plays the calibration sweep, 0 stops it. */
+ if(key==SERVICE_ROOM_EQ_SWEEP_KEY){int repeats;if(count!=1||svc_int(&v[0],&repeats)||repeats<0||repeats>LE_ROOM_SWEEP_REPEATS_MAX)return -1;
+  if(!repeats)return job(S.audio_path,"room_sweep_stop","{}",0,0)?-1:0;if(S.turn||S.playing)return 0;
+  snprintf(args,sizeof args,"{\"repeats\":%d}",repeats);return job(S.audio_path,"room_sweep",args,0,0)?-1:0;}
+ /* room_ident: play this Echo's identifying chord, slot 0..slots-1 of slots 1-8, so the room EQ page can
+  * tell which Echo the phone is nearest. audiod refuses it while a sweep plays. */
+ if(key==SERVICE_ROOM_IDENT_KEY){int slot,slots;if(count!=2||svc_int(&v[0],&slot)||svc_int(&v[1],&slots)||slots<1||slots>LE_ROOM_IDENT_SLOTS_MAX||slot<0||slot>=slots)return -1;
+  if(S.turn||S.playing)return 0;snprintf(args,sizeof args,"{\"slot\":%d,\"slots\":%d}",slot,slots);return job(S.audio_path,"room_ident",args,0,0)?-1:0;}
  if(key==SERVICE_SET_RING_KEY){char colour[8],effect[16];unsigned r,g,b;int index,seconds;
   if(count!=3||svc_text(&v[0],colour,sizeof colour)||svc_colour(colour,&r,&g,&b))return -1;
   if(svc_text(&v[1],effect,sizeof effect))return -1;index=svc_effect(effect);if(index<0)return -1;
@@ -461,6 +524,11 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  c->text_speech=S.speech_text;w.length=0;ep_string(&w,1,"last_wake_word");ep_fixed32(&w,2,TEXT_WAKE_KEY);ep_string(&w,3,"Last wake word");ep_string(&w,5,"mdi:account-voice");(void)send_writer(c,TEXT_LIST_TYPE,&w);
  if(S.speech_text){w.length=0;ep_string(&w,1,"last_transcript");ep_fixed32(&w,2,TEXT_TRANSCRIPT_KEY);ep_string(&w,3,"Last transcript");ep_string(&w,5,"mdi:microphone-message");(void)send_writer(c,TEXT_LIST_TYPE,&w);
   w.length=0;ep_string(&w,1,"last_reply");ep_fixed32(&w,2,TEXT_REPLY_KEY);ep_string(&w,3,"Last reply");ep_string(&w,5,"mdi:message-reply-text");(void)send_writer(c,TEXT_LIST_TYPE,&w);}
+ /* Room EQ: switch (config category) and the filter list as a diagnostic text sensor. */
+ w.length=0;ep_string(&w,1,"room_eq");ep_fixed32(&w,2,ROOM_EQ_SWITCH_KEY);ep_string(&w,3,"Room EQ");ep_string(&w,5,"mdi:tune-vertical");ep_uint(&w,8,1);(void)send_writer(c,17,&w);
+ w.length=0;ep_string(&w,1,"room_eq_filters");ep_fixed32(&w,2,ROOM_EQ_TEXT_KEY);ep_string(&w,3,"Room EQ filters");ep_string(&w,5,"mdi:sine-wave");ep_uint(&w,7,2);(void)send_writer(c,TEXT_LIST_TYPE,&w);
+ /* ListEntitiesTextResponse: the room, config category, 0-48 bytes, plain text mode. */
+ w.length=0;ep_string(&w,1,"room");ep_fixed32(&w,2,ROOM_TEXT_KEY);ep_string(&w,3,"Room");ep_string(&w,5,"mdi:floor-plan");ep_uint(&w,7,1);ep_uint(&w,8,0);ep_uint(&w,9,ROOM_TEXT_MAX);(void)send_writer(c,TEXT_ENTITY_LIST_TYPE,&w);
  /* ListEntitiesServicesResponse (#397): the user-defined actions, before ListEntitiesDone. */
  services_list(c);
  (void)send_msg(c,19,NULL,0);
@@ -525,6 +593,14 @@ static void time_response(const void *p,size_t n){char raw[96],tz[64],current[64
  if(json_get_string_top_level(b,"timezone",current,sizeof current)==1&&!strcmp(current,tz))return;
  if(config_set_string("timezone",tz)||config_set_string("timezone_name",""))fprintf(stderr,"esphomed: Home Assistant time zone could not be saved\n");
  else fprintf(stderr,"esphomed: time zone set from Home Assistant: %s\n",tz);}
+/* Room text entity: the web UI writes web-config.json, so pick its change up on the settings poll. */
+static void room_poll(void){char b[16384],room[64];int n=config_read(S.config_path,b,sizeof b);if(n<0||!json_valid_object(b,(size_t)n))return;
+ if(json_get_string_top_level(b,"room",room,sizeof room)!=1)room[0]=0;if(!room_text_ok(room)||!strcmp(room,S.room))return;snprintf(S.room,sizeof S.room,"%s",room);room_publish();}
+/* TextCommandRequest for the room. A value the web API would refuse is not saved, and every client is sent
+ * the room actually held so Home Assistant shows it again; a bad value is never a reason to drop the client. */
+static int room_command(const void *p,size_t n){char room[ROOM_TEXT_MAX+16];if(ep_get_uint(p,n,1,0)!=ROOM_TEXT_KEY)return -1;
+ if(!ep_get_text(p,n,2,room,sizeof room)&&room_text_ok(room)&&strcmp(room,S.room)){if(config_set_string("room",room))fprintf(stderr,"esphomed: room could not be saved\n");else{snprintf(S.room,sizeof S.room,"%s",room);fprintf(stderr,"esphomed: room set from Home Assistant\n");}}
+ room_publish();return 0;}
 /* Wake word on/off: the same persisted selection and waked set_word that VoiceAssistantSetConfiguration uses. */
 static int wake_set_active(int active){
  if(config_set_string("esphome_active_wake_word",active?"alexa_v0.1":"")<0)return -1;
@@ -544,13 +620,13 @@ static int number_command(const void *p,size_t n){unsigned key=(unsigned)ep_get_
  default:return -1;}
 }
 static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){struct client *c=&S.clients[idx];unsigned char b[128];struct ep_writer w={b,sizeof b,0,0};char args[2048],url[1024],escaped[2048];if(valid_proto(p,n))return -1;
- if(type==1){if(c->hello)return -1;ep_uint(&w,1,1);ep_uint(&w,2,14);ep_string(&w,3,"LibreEcho 0.14.0");ep_string(&w,4,S.name);c->hello=1;c->deadline=S.now+120000;status_write();return send_writer(c,2,&w);}
+ if(type==1){if(c->hello)return -1;ep_uint(&w,1,1);ep_uint(&w,2,14);ep_string(&w,3,"LibreEcho 0.14.0");ep_string(&w,4,S.name);c->hello=1;c->deadline=S.now+120000;status_write();ha_seen_note();return send_writer(c,2,&w);}
  if(type==3)return 0;/* Legacy Auth is obsolete; pinned client does not await it. */
  if(!c->hello)return -1;
  switch(type){case 7:return send_msg(c,8,NULL,0);case 8:return 0;case 5:if(send_msg(c,6,NULL,0))return -1;c->closing=1;return 0;case 9:device_info(c);return 0;case 11:entities(c);return 0;
  /* The lux state goes once on subscribe, then only from light_poll: all_states() runs on every adapter status change.
   * Only clients whose entity list carried the sensor get it (a late-found sensor waits for the next list). */
- case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<4;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->led_light)led_state(c);text_states(c);time_request(c);return 0;
+ case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<4;i++)setting_send(c,i);if(c->light)light_state(c);if(c->level)level_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);room_eq_states(c);time_request(c);return 0;
  case 37:time_response(p,n);return 0;
  /* LightCommandRequest (#395): HA sets the LED ring light; device indicators keep priority. */
  case 32:return led_command(p,n);
@@ -574,7 +650,8 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  if(wake_set_active(active))return -1;configuration(c);return 0;}
  case LE_BLE_PROXY_MSG_SUBSCRIBE:if(!S.ble_proxy)return 0;return le_ble_proxy_subscribe(&B,(int)idx,p,n);
  case 124:return provision(c,p,n);
- case 33:if(ep_get_uint(p,n,1,0)==WAKE_SWITCH_KEY){if(wake_set_active(!!ep_get_uint(p,n,2,0)))return -1;all_states();settings_sync();return 0;}if(ep_get_uint(p,n,1,0)!=MUTE_KEY)return -1;{int mute=!!ep_get_uint(p,n,2,0);if(!mute&&S.privacy!=0){all_states();return 0;}if(mute){S.local_mute_gate=1;S.muted=1;if(S.turn==1)cancel_turn("muted");else if(S.turn==2)stop_capture("muted");all_states();}snprintf(args,sizeof args,"{\"muted\":%s}",mute?"true":"false");return job(S.audio_path,"set_mute",args,3,mute);}
+ case TEXT_ENTITY_COMMAND_TYPE:return room_command(p,n);
+ case 33:if(ep_get_uint(p,n,1,0)==ROOM_EQ_SWITCH_KEY)return room_eq_set(!!ep_get_uint(p,n,2,0),NULL);if(ep_get_uint(p,n,1,0)==WAKE_SWITCH_KEY){if(wake_set_active(!!ep_get_uint(p,n,2,0)))return -1;all_states();settings_sync();return 0;}if(ep_get_uint(p,n,1,0)!=MUTE_KEY)return -1;{int mute=!!ep_get_uint(p,n,2,0);if(!mute&&S.privacy!=0){all_states();return 0;}if(mute){S.local_mute_gate=1;S.muted=1;if(S.turn==1)cancel_turn("muted");else if(S.turn==2)stop_capture("muted");all_states();}snprintf(args,sizeof args,"{\"muted\":%s}",mute?"true":"false");return job(S.audio_path,"set_mute",args,3,mute);}
  case 62:if(ep_get_uint(p,n,1,0)!=CANCEL_KEY)return -1;user_cancel("Home Assistant");return 0;
  case 65:if(ep_get_uint(p,n,1,0)!=MEDIA_KEY)return -1;
  if(ep_get_uint(p,n,4,0)){uint32_t bits=(uint32_t)ep_get_uint(p,n,5,0);float volume;memcpy(&volume,&bits,4);if(!isfinite(volume)||volume<0||volume>1)return -1;snprintf(args,sizeof args,"{\"volume\":%d}",(int)lroundf(volume*100));if(job(S.audio_path,"set_volume",args,4,(int)lroundf(volume*100)))return -1;}
@@ -646,7 +723,7 @@ static void capture_tick(void){if(S.turn!=2||S.owner<0)return;if(mic_muted()){st
 static void ble_job_done(struct io *j,int rc){int ok=0;if(rc>0&&j->kind==LE_BLE_JOB_POLL){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);if(ok){unsigned char out[2048];size_t m=le_ble_proxy_poll_result(&B,j->rx,j->rx_n,out,sizeof out);if(m&&B.owner>=0)(void)send_msg(&S.clients[B.owner],LE_BLE_PROXY_MSG_RAW_ADVS,out,m);}}io_close(j);}
 static void ble_tick(void){char args[160];for(unsigned n=0;n<3;n++){int k=le_ble_proxy_due(&B,S.now,args,sizeof args);if(!k)break;(void)job(LE_ADAPTER_BLUETOOTH_SOCK,k==LE_BLE_JOB_LEASE?"proxy_scan":"adverts",args,k,0);}}
 static void jobs_tick(void){for(unsigned i=0;i<JOBS;i++){struct io *j=&S.jobs[i];if(j->stage==3&&j->kind==JOB_TIMER){if(S.timer_pending)continue;if(io_connect(j,S.timer_path)<0){io_close(j);continue;}j->stage=1;j->deadline=S.now+500;}if(j->fd<0)continue;int rc=io_tick(j);if(!rc)continue;if(j->kind==LE_BLE_JOB_POLL||j->kind==LE_BLE_JOB_LEASE){ble_job_done(j,rc);continue;}int ok=0;if(rc>0){char *end=memchr(j->rx,'\n',j->rx_n);*end=0;(void)json_get_bool(j->rx,"ok",&ok);}if(ok){
- if(j->kind==1){int muted,volume;if(json_get_bool(j->rx,"muted",&muted)>0&&json_get_int(j->rx,"volume",&volume)>0&&volume>=0&&volume<=100){S.muted=muted;S.volume=volume;S.last_audio_status=S.now;int reply;S.reply_volume=json_get_int(j->rx,"reply_volume",&reply)>0&&reply>=0&&reply<=100?reply:volume;}}
+ if(j->kind==1){room_eq_status(j->rx);}if(j->kind==1){int muted,volume;if(json_get_bool(j->rx,"muted",&muted)>0&&json_get_int(j->rx,"volume",&volume)>0&&volume>=0&&volume<=100){S.muted=muted;S.volume=volume;S.last_audio_status=S.now;int reply;S.reply_volume=json_get_int(j->rx,"reply_volume",&reply)>0&&reply>=0&&reply<=100?reply:volume;}}
  if(j->kind==2){int playing=0,paused=0;(void)json_get_bool(j->rx,"playing",&playing);(void)json_get_bool(j->rx,"paused",&paused);S.radio_state=paused?3:playing?2:1;}
  if(j->kind==9){S.led_master=j->target;S.led_master_known=1;}
  if(j->kind==HISTORY_GENERATION_KIND){long long generation=-1;if(json_get_int64(j->rx,"history_generation",&generation)>0&&generation>=0)history_generation_seen(generation);}
@@ -712,17 +789,17 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
   return le_esphome_health(argv[2],argv[3],argv[5],(unsigned)p,argv[6],!strcmp(argv[1],"--process-check"))?0:1;
  }
  memset(&S,0,sizeof S);le_ble_proxy_init(&B);S.owner=-1;S.mdns_fd=-1;S.muted=1;S.privacy=-1;S.radio_state=1;S.active_wake=1;S.restore_volume=66;S.turn_limit=120000;S.lux=S.lux_sent=-1;S.led_r=S.led_g=S.led_b=255;S.led_brightness=100;
- S.config_path=getenv("LE_CONFIG_PATH");if(!S.config_path||!S.config_path[0])S.config_path="/etc/libreecho/web-config.json";S.status_path="/run/libreecho/esphome-status.json";S.control_path="/run/libreecho/esphome-control.sock";S.agent_path=LE_ADAPTER_AGENT_SOCK;S.control_fd=-1;S.audio_path="/run/libreecho/audio.sock";S.wake_path="/run/libreecho/wakeword.sock";S.radio_path="/run/libreecho/radio.sock";S.timer_path="/run/libreecho/timer.sock";S.led_path="/run/libreecho/led.sock";S.mdns_path=LE_MDNS_SOCKET;S.bus_path="/run/libreecho-audio/system.pcm";S.privacy_path="/sys/devices/platform/amz_privacy/privacy_state";S.idme_path="/sys/firmware/devicetree/base/idme";
+ S.config_path=getenv("LE_CONFIG_PATH");if(!S.config_path||!S.config_path[0])S.config_path="/etc/libreecho/web-config.json";S.status_path="/run/libreecho/esphome-status.json";snprintf(S.ha_seen_path,sizeof S.ha_seen_path,"/data/libreecho/config/esphome-ha-last-seen");S.control_path="/run/libreecho/esphome-control.sock";S.agent_path=LE_ADAPTER_AGENT_SOCK;S.control_fd=-1;S.audio_path="/run/libreecho/audio.sock";S.wake_path="/run/libreecho/wakeword.sock";S.radio_path="/run/libreecho/radio.sock";S.timer_path="/run/libreecho/timer.sock";S.led_path="/run/libreecho/led.sock";S.mdns_path=LE_MDNS_SOCKET;S.bus_path="/run/libreecho-audio/system.pcm";S.privacy_path="/sys/devices/platform/amz_privacy/privacy_state";S.idme_path="/sys/firmware/devicetree/base/idme";
  for(unsigned i=0;i<CLIENTS;i++)S.clients[i].fd=-1;for(unsigned i=0;i<JOBS;i++)S.jobs[i].fd=-1;S.wake.fd=S.mic.fd=S.timer_cleanup.fd=-1;S.button_fd=-1;esp_playback_init(&S.playback);
  snprintf(S.button_path,sizeof S.button_path,"%s",LE_ADAPTER_BUTTON_EVENT_SOCK);
  for(int i=1;i<argc;i++){const char *v=i+1<argc?argv[i+1]:NULL;if(!strcmp(argv[i],"--plaintext")){S.plaintext=1;continue;}if(!v)return 2;
  if(!strcmp(argv[i],"--port")){char *end;unsigned long p=strtoul(v,&end,10);if(*end||p<1||p>65535)return 2;port=(unsigned)p;}
- else if(!strcmp(argv[i],"--bind")||!strcmp(argv[i],"--listen"))bind_addr=v;else if(!strcmp(argv[i],"--config"))S.config_path=v;else if(!strcmp(argv[i],"--status-file"))S.status_path=v;else if(!strcmp(argv[i],"--control-socket"))S.control_path=v;
+ else if(!strcmp(argv[i],"--bind")||!strcmp(argv[i],"--listen"))bind_addr=v;else if(!strcmp(argv[i],"--config"))S.config_path=v;else if(!strcmp(argv[i],"--status-file"))S.status_path=v;else if(!strcmp(argv[i],"--ha-seen-file")){if(strlen(v)>=sizeof S.ha_seen_path)return 2;snprintf(S.ha_seen_path,sizeof S.ha_seen_path,"%s",v);}else if(!strcmp(argv[i],"--control-socket"))S.control_path=v;
  else if(!strcmp(argv[i],"--audio-socket"))S.audio_path=v;else if(!strcmp(argv[i],"--agent-socket"))S.agent_path=v;else if(!strcmp(argv[i],"--wake-socket"))S.wake_path=v;else if(!strcmp(argv[i],"--radio-socket"))S.radio_path=v;else if(!strcmp(argv[i],"--timer-socket"))S.timer_path=v;else if(!strcmp(argv[i],"--led-socket"))S.led_path=v;else if(!strcmp(argv[i],"--mdns-socket"))S.mdns_path=v;else if(!strcmp(argv[i],"--button-socket")){if(strlen(v)>=sizeof S.button_path)return 2;snprintf(S.button_path,sizeof S.button_path,"%s",v);}else if(!strcmp(argv[i],"--audio-bus"))S.bus_path=v;else if(!strcmp(argv[i],"--privacy-state"))S.privacy_path=v;else if(!strcmp(argv[i],"--tls-ca"))S.ca_path=v;else if(!strcmp(argv[i],"--idme-root"))S.idme_path=v;
  else if(!strcmp(argv[i],"--light-sensor")){if(!v[0]||strlen(v)>=sizeof S.light_path)return 2;snprintf(S.light_path,sizeof S.light_path,"%s",v);}
  else if(!strcmp(argv[i],"--name")){if(strlen(v)>=sizeof S.name)return 2;snprintf(S.name,sizeof S.name,"%s",v);}else if(!strcmp(argv[i],"--mac")){if(normalize_mac(v,S.mac))return 2;}
  else if(!strcmp(argv[i],"--turn-timeout-ms")){char *end;unsigned long p=strtoul(v,&end,10);if(*end||p<100||p>120000)return 2;S.turn_limit=p;}else return 2;i++;}
- if(le_voice_ns_init(&S.ns,LE_VOICE_NS_DEFAULT_ATTENUATION_DB))return 1;
+ ha_seen_load();if(le_voice_ns_init(&S.ns,LE_VOICE_NS_DEFAULT_ATTENUATION_DB))return 1;
  if(load_configuration()){fprintf(stderr,"esphomed: invalid config or missing stable MAC\n");return 1;}
  /* Explicit diagnostics never overrides a provisioned key. */
  memset(&a,0,sizeof a);a.sin_family=AF_INET;a.sin_port=htons((uint16_t)port);if(inet_pton(AF_INET,bind_addr,&a.sin_addr)!=1)return 2;
@@ -743,7 +820,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  if(fds[0].revents&POLLIN){for(unsigned n=0;n<4;n++){int fd=accept(listener,NULL,NULL);if(fd<0)break;int flags=fcntl(fd,F_GETFL,0);if(flags<0||fcntl(fd,F_SETFL,flags|O_NONBLOCK)<0){close(fd);continue;}unsigned idx;for(idx=0;idx<CLIENTS;idx++)if(S.clients[idx].fd<0)break;if(idx==CLIENTS){close(fd);continue;}struct client *c=&S.clients[idx];memset(c,0,sizeof *c);c->fd=fd;c->mode=-1;c->deadline=S.now+15000;c->last_seen=S.now;en_init(&c->noise);}}
  for(unsigned i=0;i<CLIENTS;i++)client_tick(i,fds[i+1].revents);
  if(S.button_fd>=0&&(fds[1+CLIENTS].revents&POLLIN))button_tick();
- if(S.now>=S.settings_poll+SETTINGS_POLL_MS){S.settings_poll=S.now;(void)job(S.led_path,"status","{}",10,0);(void)job(S.wake_path,"status","{}",11,0);(void)job(S.agent_path,"voice_history_generation","{}",HISTORY_GENERATION_KIND,0);}
+ if(S.now>=S.settings_poll+SETTINGS_POLL_MS){S.settings_poll=S.now;(void)job(S.led_path,"status","{}",10,0);(void)job(S.wake_path,"status","{}",11,0);(void)job(S.agent_path,"voice_history_generation","{}",HISTORY_GENERATION_KIND,0);room_poll();}
  if(S.now>=S.last_status_poll+250){S.last_status_poll=S.now;privacy_poll();light_poll();(void)job(S.audio_path,"status","{}",1,0);(void)job(S.radio_path,"status","{}",2,0);}
  jobs_tick();ble_tick();led_tick();action_ring_tick();level_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
  stream_tick(&S.mic,1);stream_tick(&S.wake,0);control_tick();capture_tick();
