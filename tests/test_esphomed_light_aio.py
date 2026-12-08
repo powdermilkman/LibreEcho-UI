@@ -10,7 +10,7 @@ class PinnedLight(LightSensor):
    client=APIClient('127.0.0.1',self.port,provide_time=False)
    try:
     await client.connect(login=True);entities,_=await client.list_entities_services()
-    self.assertEqual({e.key for e in entities},{1,2,3,50,404,405,10,11,12,13,20,21,22,30,40,41,42,43,44,46,47,48,49,70,180,184,83,84,85,81,82,187,188,190,194,140,200,*range(202,235),237,238,239,240,241})
+    self.assertEqual({e.key for e in entities},{1,2,3,50,404,405,10,11,12,13,20,21,22,30,40,41,42,43,44,46,47,48,49,70,180,184,83,84,85,81,82,187,188,190,194,140,200,*range(202,235),237,238,239,240,241,250,251,252,255,256,257,258})
     sensor=next(e for e in entities if isinstance(e,SensorInfo))
     self.assertEqual((sensor.object_id,sensor.name,sensor.unit_of_measurement,sensor.device_class,sensor.state_class,sensor.accuracy_decimals),('illuminance','Illuminance','lx','illuminance',SensorStateClass.MEASUREMENT,0))
     states=[];client.subscribe_states(lambda s:states.append(s) if isinstance(s,SensorState) else None)
