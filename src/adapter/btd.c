@@ -151,6 +151,8 @@
  * the ESPHome bluetooth_proxy default, leaving air time for A2DP. */
 #define BT_PROXY_SCAN_WINDOW 0x0030
 #define BT_PROXY_SCAN_PERIOD 0x0200
+/* A leased mesh receiver silent this long is re-armed. */
+#define BT_PROXY_REARM_MS 20000U
 
 #define MGMT_SETTING_POWERED 0x00000001U
 #define MGMT_SETTING_CONNECTABLE 0x00000002U
@@ -310,6 +312,10 @@ struct bt_context {
      * without duplicate filtering, reported as MESH_DEVICE_FOUND. */
     int proxy_passive;
     int proxy_active;        /* the mesh receiver scan sends SCAN_REQ */
+    /* Monotonic ms of the last MESH_DEVICE_FOUND, or of the last time the
+     * receiver was (re)armed: proxy_scan_expire() re-arms a receiver that
+     * has gone quiet (see BT_PROXY_REARM_MS). */
+    uint64_t proxy_heard_ms;
     /* LE host support enabled by btd for a scan; cleared when it ends. */
     int le_host_temporary;
 };
@@ -1237,6 +1243,8 @@ static void process_event(struct bt_context *context, uint16_t event,
             bt_adv_leased(&context->adv, bt_monotonic_ms())) {
             size_t eir_size = read_le16(payload + 20);
 
+            context->proxy_heard_ms = bt_monotonic_ms();
+
             if (eir_size > size - 22)
                 eir_size = size - 22;
             (void)bt_adv_push(&context->adv, payload, payload[6],
@@ -2059,6 +2067,7 @@ static int start_proxy_passive(struct bt_context *context, int active)
         return -1;
     }
     context->proxy_passive = 1;
+    context->proxy_heard_ms = bt_monotonic_ms();
     return 0;
 }
 
@@ -2088,14 +2097,45 @@ static void stop_proxy_scan(struct bt_context *context)
     context->proxy_started = 0;
 }
 
+/*
+ * The kernel can drop the mesh receiver on its own (seen on Echos after some
+ * hours: HCI kept scanning and reporting, but no MESH_DEVICE_FOUND reached
+ * btd), and nothing in btd's own state says so.  A receiver that has been
+ * silent for BT_PROXY_REARM_MS while leased is switched off and on again; in
+ * a room with no advertisers that costs one harmless re-arm per period.
+ */
+static void proxy_rearm_if_quiet(struct bt_context *context, uint64_t now)
+{
+    if (!context->proxy_passive || !context->enabled ||
+        now - context->proxy_heard_ms < BT_PROXY_REARM_MS)
+        return;
+    context->proxy_heard_ms = now;
+    le_log_warn("btd: no advertisements from the mesh receiver for %u s; re-arming it",
+                (unsigned)(BT_PROXY_REARM_MS / 1000));
+    (void)set_mesh_receiver(context, 0);
+    if (context->proxy_active && set_mesh_receiver(context, 2) == 0)
+        return;
+    context->proxy_active = 0;
+    if (set_mesh_receiver(context, 1) == 0)
+        return;
+    /* Could not re-arm: mark the relay stopped so the next lease starts it
+     * from scratch. */
+    context->proxy_passive = 0;
+    context->proxy_started = 0;
+}
+
 /* Ends a proxy-owned scan once its lease lapses.  A UI scan clears
  * proxy_started, so it is never stopped from here. */
 static void proxy_scan_expire(struct bt_context *context)
 {
     uint8_t le = 0;
 
-    if (bt_adv_leased(&context->adv, bt_monotonic_ms()))
+    uint64_t now = bt_monotonic_ms();
+
+    if (bt_adv_leased(&context->adv, now)) {
+        proxy_rearm_if_quiet(context, now);
         return;
+    }
     if (context->proxy_started)
         stop_proxy_scan(context);
     if (context->le_host_temporary && !context->scanning) {
@@ -2478,12 +2518,23 @@ static int handle_request(struct bt_context *context, char *message,
             return le_adapter_respond_err(response, response_size, id,
                                            "Bluetooth pairing mode is active");
         bt_adv_lease(&context->adv, bt_monotonic_ms(), (unsigned)ttl_ms);
-        if (!context->proxy_passive && !context->scanning) {
-            if (start_proxy_passive(context, active) != 0 &&
-                start_proxy_discovery(context) != 0)
+        /*
+         * Start the relay whenever it is not running.  "scanning" alone is
+         * no reason to skip: it mirrors the kernel's Discovering events,
+         * which can stay set after the relay stopped, and then no later
+         * lease would ever restart it.  A UI discovery scan that is really
+         * running coexists with the mesh receiver; only the discovery
+         * fallback needs the radio to itself.
+         */
+        if (!context->proxy_passive && !context->proxy_started) {
+            if (start_proxy_passive(context, active) == 0)
+                context->proxy_started = 1;
+            else if (!context->scanning && start_proxy_discovery(context) == 0)
+                context->proxy_started = 1;
+            else if (!context->scanning)
                 return le_adapter_respond_err(response, response_size, id,
                                                "Bluetooth proxy scan could not start");
-            context->proxy_started = 1;
+            /* else: a UI scan is running and its reports feed the ring. */
         } else {
             proxy_set_active(context, active);
         }

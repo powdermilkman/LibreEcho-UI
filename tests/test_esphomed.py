@@ -1,5 +1,5 @@
 """Isolated real-daemon sockets/FIFO fixtures; no host device access."""
-import contextlib,json,math,os,pathlib,random,socket,struct,subprocess,tempfile,threading,time,unittest,wave,io
+import contextlib,signal,json,math,os,pathlib,random,socket,struct,subprocess,tempfile,threading,time,unittest,wave,io
 from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
 BIN=os.environ.get('ESPHOMED_BIN',str(pathlib.Path(__file__).parents[1]/'build/libreecho-esphomed'))
 def var(v):
@@ -161,7 +161,7 @@ class Fixture(Daemon):
  def test_hello_auth_device_list_ping_disconnect(self):
   self.hello();self.s.sendall(frame(3)+frame(9));t,b=receive(self.s);self.assertEqual(t,10);self.assertIn(b'fixture-satellite',b);self.assertIn(num(17,61),b)
   self.assertNotIn(var((16<<3)|2),b,'no room configured: DeviceInfo has no suggested_area')
-  self.s.sendall(frame(11));listed=[receive(self.s) for _ in range(101)];self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,17,18,97,17,17,103,103,52,49,18,16,107,107,107,49,17,49,49,17,17,17,17,17,49,17,52,49,49,49,49,52,52,52,17,17,52,17,17,17,17,52,52,17,17,17,17,17,17,17,49,49,49,49,17,52,49,52,18,107,61,18,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,19])
+  self.s.sendall(frame(11));listed=[receive(self.s) for _ in range(102)];self.assertEqual([t for t,_ in listed],[63,17,61,49,17,17,17,49,49,49,107,107,107,107,107,107,107,15,18,61,17,18,97,17,17,103,103,52,49,18,16,107,107,107,49,17,49,49,17,17,17,17,17,49,17,52,49,49,49,49,52,52,52,17,17,52,17,17,17,17,52,52,17,17,17,17,17,17,17,49,49,49,49,17,52,49,52,97,18,107,61,18,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,41,19])
   button=listed[2][1];self.assertIn(b'\x15'+struct.pack('<I',404),button);self.assertIn(text(3,'Cancel request'),button)
   self.s.sendall(frame(7));self.assertEqual(receive(self.s),(8,b''));self.s.sendall(frame(5));self.assertEqual(receive(self.s),(6,b''))
  def test_oversize_malformed_and_client_limit(self):
@@ -715,4 +715,26 @@ class DuckServerWakeStartsOnHaWake(DuckCase):
   self.assertFalse(self.hold().exists(),'the continuous server-wake stream must not duck')
   self.s.sendall(frame(92,num(1,10)))
   self.assertTrue(self.feed_started(),'HA reporting the wake word must start the duck')
+# Several Echos must not reach Home Assistant under one ESPHome name: an Echo
+# never named, or saved as the old shared default "libreecho", is
+# libreecho-<last 4 MAC hex digits>, and a rename reaches HA on reload.
+class DefaultName(Daemon):
+ config_fields={'wifi_mac':'38:F7:3D:AF:52:9B','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':''}
+ def device_info(self):
+  self.s.sendall(frame(9));t,b=receive(self.s);self.assertEqual(t,10);return b
+ def test_unnamed_echo_uses_mac_suffix(self):
+  self.hello();b=self.device_info();self.assertIn(text(2,'libreecho-529b'),b)
+ def test_rename_reaches_ha_on_reload(self):
+  self.hello();self.assertIn(text(2,'libreecho-529b'),self.device_info())
+  cfg=json.loads(self.config.read_text());cfg['hostname']='kitchen-echo';self.config.write_text(json.dumps(cfg))
+  self.proc.send_signal(signal.SIGHUP);end=time.monotonic()+3
+  while True:
+   try:
+    time.sleep(.05);self.s=self.connect();self.hello();b=self.device_info();break
+   except (ConnectionError,TimeoutError,AssertionError):
+    if time.monotonic()>end:raise
+  self.assertIn(text(2,'kitchen-echo'),b);self.assertNotIn(b'libreecho-529b',b)
+class GenericSavedName(DefaultName):
+ config_fields={'hostname':'libreecho','wifi_mac':'38:f7:3d:af:52:9b','ha_protocol':'esphome','voice_assistant_mode':1,'esphome_noise_key':''}
+ def test_rename_reaches_ha_on_reload(self):pass
 if __name__=='__main__':unittest.main()
