@@ -34,11 +34,13 @@ class Household(Daemon):
  def tearDown(self):
   super().tearDown();self.dnd_dir.cleanup()
  def calls(self,kind,cmd):return [r['args'] for r in self.adapters[kind].calls if r['cmd']==cmd]
- def wait_call(self,kind,cmd,seconds=3):
+ def wait_call(self,kind,cmd,seconds=3,after=None):
   end=time.monotonic()+seconds
   while time.monotonic()<end:
    got=self.calls(kind,cmd)
-   if got:return got[-1]
+   if after is not None:
+    if len(got)>after:return got[after]
+   elif got:return got[-1]
    time.sleep(.02)
   self.fail('%s %s not sent'%(kind,cmd))
  def subscribe(self):
@@ -74,7 +76,7 @@ class Listing(Household):
   self.assertEqual(found[ACTION][1][1],b'action_button_press')
   t,f,_=found[EQ_BASS];self.assertEqual((float_of(f[6]),float_of(f[7]),float_of(f[8])),(-6.0,6.0,.5))
   self.assertEqual(found[STYLE][2],[b'Glow',b'Bloom',b'Drift'])
-  self.assertEqual(found[MUSIC_STYLE][2],[b'Lively',b'Tide',b'Breathe',b'Drift'])
+  self.assertEqual(found[MUSIC_STYLE][2],[b'Lively',b'Tide',b'Breathe',b'Drift',b'Bands'])
   # The new entities come after the existing ones and before the services and ListEntitiesDone.
   types=[t for t,_ in msgs];self.assertEqual(types[-1],19);self.assertLess(max(i for i,(t,f) in enumerate(msgs) if t in (17,49,52)),types.index(41))
 
@@ -118,7 +120,7 @@ class Writes(Household):
   self.s.sendall(select_command(BOOST,'+6 dB'));self.assertEqual(self.wait_call('audio','set_boost'),{'boost_db':6})
   self.s.sendall(select_command(STYLE,'Drift'));self.assertEqual(self.wait_call('led','set_speech_style'),{'style':'drift'})
   self.s.sendall(select_command(MUSIC_STYLE,'Breathe'));self.assertEqual(self.wait_call('led','set_music_style'),{'style':'breathe'})
-  self.s.sendall(select_command(MUSIC_STYLE,'Bands'));self.assertEqual(self.wait_call('led','set_music_style'),{'style':'bands'})
+  self.s.sendall(select_command(MUSIC_STYLE,'Bands'));self.assertEqual(self.wait_call('led','set_music_style',after=1),{'style':'bands'})
   self.s.sendall(switch_command(VISUALIZER,True));self.assertEqual(self.wait_call('led','set_visualizer_enabled'),{'enabled':True})
   self.s.sendall(switch_command(AUTO_BRIGHTNESS,True));self.assertEqual(self.wait_call('led','set_auto_brightness'),{'enabled':True})
   self.s.sendall(select_command(IDLE_OFF,'Never'));self.assertEqual(self.wait_call('led','set_idle_mode'),{'mode':'always','auto_off_minutes':0})
