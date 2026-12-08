@@ -1596,7 +1596,7 @@ static int load_configuration(void){char b[16384],key[45],mac[64],name[64],wake[
  if(!S.name_pinned){char was[sizeof S.name];size_t len;snprintf(was,sizeof was,"%s",S.name);
   if(json_get_string(b,"hostname",name,sizeof name)<=0||le_hostname_is_generic(name)||!le_name_valid(name)){if(le_default_hostname(S.mac,name,sizeof name))snprintf(name,sizeof name,"libreecho");}
   len=strlen(name);if(len>31)len=31;while(len&&name[len-1]=='-')len--;name[len]=0;if(!name[0])snprintf(name,sizeof name,"libreecho");
-  snprintf(S.name,sizeof S.name,"%s",name);snprintf(S.friendly,sizeof S.friendly,"%s",S.name);
+  snprintf(S.name,sizeof S.name,"%.31s",name);snprintf(S.friendly,sizeof S.friendly,"%s",S.name);
   /* A new name needs a new mDNS record, or HA keeps the old one. */
   if(was[0]&&strcmp(was,S.name)){fprintf(stderr,"esphomed: name %s -> %s\n",was,S.name);if(S.mdns_fd>=0){close(S.mdns_fd);S.mdns_fd=-1;}S.mdns_retry=0;}}
  else if(!S.friendly[0])snprintf(S.friendly,sizeof S.friendly,"%s",S.name);
