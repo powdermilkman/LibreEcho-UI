@@ -74,7 +74,7 @@ class Listing(Household):
   self.assertEqual(found[ACTION][1][1],b'action_button_press')
   t,f,_=found[EQ_BASS];self.assertEqual((float_of(f[6]),float_of(f[7]),float_of(f[8])),(-6.0,6.0,.5))
   self.assertEqual(found[STYLE][2],[b'Glow',b'Bloom',b'Drift'])
-  self.assertEqual(found[MUSIC_STYLE][2],[b'Lively',b'Tide',b'Breathe',b'Drift'])
+  self.assertEqual(found[MUSIC_STYLE][2],[b'Lively',b'Tide',b'Breathe',b'Drift',b'Bands'])
   # The new entities come after the existing ones and before the services and ListEntitiesDone.
   types=[t for t,_ in msgs];self.assertEqual(types[-1],19);self.assertLess(max(i for i,(t,f) in enumerate(msgs) if t in (17,49,52)),types.index(41))
 
