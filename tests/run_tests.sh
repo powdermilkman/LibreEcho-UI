@@ -457,6 +457,7 @@ sh tests/test_timerd.sh
 sh tests/test_timerd_event_sound.sh
 sh tests/test_timerd_ring_display.sh
 sh tests/test_timerd_stop_word.sh
+python3 tests/test_timerd_alarm.py
 # Wake clips are kept under a suite-private directory, never /data.
 LIBREECHO_VOICE_CLIP_DIR="$SUITE_TMP/voice-clips"
 export LIBREECHO_VOICE_CLIP_DIR

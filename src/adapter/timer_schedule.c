@@ -1,6 +1,7 @@
 #include "timer_schedule.h"
 
 #include <limits.h>
+#include <stdio.h>
 #include <string.h>
 #include <time.h>
 
@@ -519,6 +520,54 @@ int le_timer_rezone(struct le_timer_set *set, long long now_epoch)
 
 int le_timer_snooze_ringing(struct le_timer_set *set, long long now_epoch)
 {
+    return le_timer_snooze_ringing_for(set, now_epoch, LE_TIMER_SNOOZE_SECONDS);
+}
+
+int le_timer_tag_valid(const char *tag)
+{
+    size_t i, n;
+
+    if (!tag)
+        return 0;
+    n = strlen(tag);
+    if (n >= LE_TIMER_TAG_MAX)
+        return 0;
+    for (i = 0; i < n; ++i) {
+        char c = tag[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+              (c >= '0' && c <= '9') || c == '-' || c == '_'))
+            return 0;
+    }
+    return 1;
+}
+
+int le_timer_set_extras(struct le_timer_set *set, unsigned int id, int sound,
+                        int ring_seconds, const char *tag)
+{
+    struct le_timer *timer = le_timer_find(set, id);
+
+    if (!timer)
+        return LE_TIMER_ERR_NOT_FOUND;
+    if (timer->kind != LE_TIMER_ALARM || timer->reminder ||
+        sound < LE_ALARM_SOUND_AUTO || sound > LE_ALARM_SOUND_MUSIC ||
+        (ring_seconds && (ring_seconds < 60 || ring_seconds > 1800)) ||
+        !le_timer_tag_valid(tag ? tag : ""))
+        return LE_TIMER_ERR_RANGE;
+    timer->sound = sound;
+    timer->ring_seconds = ring_seconds;
+    snprintf(timer->tag, sizeof(timer->tag), "%s", tag ? tag : "");
+    return LE_TIMER_OK;
+}
+
+static long long ring_ms(const struct le_timer *timer)
+{
+    return (timer->ring_seconds > 0 ? timer->ring_seconds
+                                    : LE_TIMER_RING_SECONDS) * 1000LL;
+}
+
+int le_timer_snooze_ringing_for(struct le_timer_set *set, long long now_epoch,
+                                int seconds)
+{
     size_t i;
     int snoozed = 0;
 
@@ -531,7 +580,8 @@ int le_timer_snooze_ringing(struct le_timer_set *set, long long now_epoch)
             timer->kind != LE_TIMER_ALARM)
             continue;
         timer->state = LE_TIMER_STATE_PENDING;
-        timer->due_epoch = now_epoch + LE_TIMER_SNOOZE_SECONDS;
+        timer->due_epoch = now_epoch + (seconds >= 60 && seconds <= 3600
+                                            ? seconds : LE_TIMER_SNOOZE_SECONDS);
         timer->ring_started_ms = 0;
         timer->snoozed = 1;
         ++snoozed;
@@ -580,8 +630,7 @@ int le_timer_step(struct le_timer_set *set, long long now_monotonic_ms,
         struct le_timer *timer = &set->timers[i];
 
         if (timer->state == LE_TIMER_STATE_RINGING) {
-            if (now_monotonic_ms - timer->ring_started_ms >=
-                LE_TIMER_RING_SECONDS * 1000LL)
+            if (now_monotonic_ms - timer->ring_started_ms >= ring_ms(timer))
                 retire(timer, now_epoch);
             continue;
         }
@@ -658,8 +707,8 @@ long long le_timer_poll_timeout_ms(const struct le_timer_set *set,
         long long remaining;
 
         if (timer->state == LE_TIMER_STATE_RINGING) {
-            remaining = timer->ring_started_ms +
-                        LE_TIMER_RING_SECONDS * 1000LL - now_monotonic_ms;
+            remaining = timer->ring_started_ms + ring_ms(timer) -
+                        now_monotonic_ms;
         } else if (timer->state != LE_TIMER_STATE_PENDING) {
             continue;
         } else if (timer->kind == LE_TIMER_COUNTDOWN) {

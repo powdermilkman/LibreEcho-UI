@@ -710,6 +710,46 @@ int main(void)
         tzset();
     }
 
+    /* Wake-up alarm extras: sound, ring length and tag, and the owner's
+       snooze length. Repeats keep their extras when they move on. */
+    {
+        struct le_timer_set set;
+        unsigned int alarm = 0, countdown = 0, repeat = 0;
+        long long now = 1767225600LL; /* 2026-01-01 00:00 UTC */
+        unsigned int fired[LE_TIMER_MAX];
+
+        le_timer_set_init(&set);
+        assert(le_timer_add_alarm(&set, now + 60, "a", now, &alarm) == LE_TIMER_OK);
+        assert(le_timer_add_countdown(&set, 60, "c", 0, &countdown) == LE_TIMER_OK);
+        assert(le_timer_set_extras(&set, countdown, LE_ALARM_SOUND_BEEP, 0, "") == LE_TIMER_ERR_RANGE);
+        assert(le_timer_set_extras(&set, alarm, 3, 0, "") == LE_TIMER_ERR_RANGE);
+        assert(le_timer_set_extras(&set, alarm, LE_ALARM_SOUND_MUSIC, 59, "") == LE_TIMER_ERR_RANGE);
+        assert(le_timer_set_extras(&set, alarm, LE_ALARM_SOUND_MUSIC, 600, "bad tag") == LE_TIMER_ERR_RANGE);
+        assert(le_timer_set_extras(&set, alarm, LE_ALARM_SOUND_MUSIC, 600, "abcdefghijklmnopqrstuvwx") == LE_TIMER_ERR_RANGE);
+        assert(le_timer_set_extras(&set, alarm, LE_ALARM_SOUND_MUSIC, 600, "ha_1-x") == LE_TIMER_OK);
+        assert(le_timer_find(&set, alarm)->sound == LE_ALARM_SOUND_MUSIC);
+        assert(!strcmp(le_timer_find(&set, alarm)->tag, "ha_1-x"));
+        assert(le_timer_step(&set, 1000, now + 60, fired, LE_TIMER_MAX) == 1);
+        /* A 600 s ring outlasts the default 300 s one. */
+        assert(le_timer_step(&set, 1000 + 301000, now + 361, fired, LE_TIMER_MAX) == 0);
+        assert(le_timer_find(&set, alarm)->state == LE_TIMER_STATE_RINGING);
+        assert(le_timer_snooze_ringing_for(&set, now + 400, 9 * 60) == 1);
+        assert(le_timer_find(&set, alarm)->due_epoch == now + 400 + 540);
+        assert(le_timer_step(&set, 400000, now + 940, fired, LE_TIMER_MAX) == 1);
+        /* Out of range falls back to the built-in five minutes. */
+        assert(le_timer_snooze_ringing_for(&set, now + 950, 10) == 1);
+        assert(le_timer_find(&set, alarm)->due_epoch == now + 950 + LE_TIMER_SNOOZE_SECONDS);
+
+        le_timer_set_init(&set);
+        assert(le_timer_add_repeat_alarm(&set, 7, 0, LE_TIMER_DAYS_ALL, "r", now, &repeat) == LE_TIMER_OK);
+        assert(le_timer_set_extras(&set, repeat, LE_ALARM_SOUND_BEEP, 0, "t") == LE_TIMER_OK);
+        assert(le_timer_step(&set, 1000, now + 7 * 3600, fired, LE_TIMER_MAX) == 1);
+        assert(le_timer_dismiss_at(&set, repeat, now + 7 * 3600 + 5) == 1);
+        assert(le_timer_find(&set, repeat)->state == LE_TIMER_STATE_PENDING);
+        assert(le_timer_find(&set, repeat)->sound == LE_ALARM_SOUND_BEEP);
+        assert(!strcmp(le_timer_find(&set, repeat)->tag, "t"));
+    }
+
     printf("timer schedule: ok\n");
     return 0;
 }

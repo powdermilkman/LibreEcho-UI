@@ -41,6 +41,20 @@
    Saturday. Zero means the alarm is one-off. */
 #define LE_TIMER_DAYS_ALL 0x7fU
 
+/* What an alarm plays when it rings. AUTO is the owner's own ring sound when
+   one is uploaded, else the two-tone beep (the behaviour before sounds could
+   be chosen per alarm). MUSIC waits for Home Assistant to start Music
+   Assistant on this Echo and falls back to AUTO when it does not. */
+enum le_alarm_sound {
+    LE_ALARM_SOUND_AUTO = 0,
+    LE_ALARM_SOUND_BEEP,
+    LE_ALARM_SOUND_MUSIC
+};
+
+/* An opaque id Home Assistant gives an alarm so it can find its own copy
+   (owner, music, lights) again: letters, digits, '-' and '_' only. */
+#define LE_TIMER_TAG_MAX 24
+
 /* A timer that came due while the device was down still fires, but only if it
    is barely late. Waking the room at 03:00 for a countdown that expired at
    22:00 is worse than missing it, so anything older is dropped and reported
@@ -100,6 +114,12 @@ struct le_timer {
        persisted; a countdown restored after a restart has 0 here. */
     long long duration_ms;
     char label[LE_TIMER_LABEL_MAX];
+    /* Alarms only, set after the alarm is added (le_timer_set_extras) and
+       kept by timerd in a file of their own so the record format above does
+       not change. ring_seconds 0 means LE_TIMER_RING_SECONDS. */
+    int sound;
+    int ring_seconds;
+    char tag[LE_TIMER_TAG_MAX];
 };
 
 struct le_timer_set {
@@ -235,6 +255,18 @@ int le_timer_dismiss_all_at(struct le_timer_set *set, long long now_epoch);
  * how many alarms were snoozed.
  */
 int le_timer_snooze_ringing(struct le_timer_set *set, long long now_epoch);
+
+/* The same with the owner's snooze length; seconds below 60 or above 3600
+   fall back to LE_TIMER_SNOOZE_SECONDS. */
+int le_timer_snooze_ringing_for(struct le_timer_set *set, long long now_epoch,
+                                int seconds);
+
+/* Sound, ring length (0 = default, else 60 to 1800 s) and tag of an alarm.
+   Returns LE_TIMER_ERR_RANGE for a countdown, a reminder, a bad sound, ring
+   length or tag. */
+int le_timer_set_extras(struct le_timer_set *set, unsigned int id, int sound,
+                        int ring_seconds, const char *tag);
+int le_timer_tag_valid(const char *tag);
 
 /*
  * Advance the schedule. Newly due timers move to ringing and their ids are
