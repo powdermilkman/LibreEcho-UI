@@ -11,9 +11,9 @@ class PinnedRoom(RoomText):
    client=APIClient('127.0.0.1',self.port,provide_time=False)
    try:
     await client.connect(login=True);entities,_=await client.list_entities_services()
-    rooms=[e for e in entities if isinstance(e,TextInfo)]
+    rooms=[e for e in entities if isinstance(e,TextInfo) and e.key==83]
     self.assertEqual([(e.key,e.object_id,e.name,e.entity_category,e.min_length,e.max_length) for e in rooms],[(83,'room','Room',EntityCategory.CONFIG,0,48)])
-    states=[];client.subscribe_states(lambda s:states.append(s) if isinstance(s,TextState) else None)
+    states=[];client.subscribe_states(lambda s:states.append(s) if isinstance(s,TextState) and s.key==83 else None)
     end=time.monotonic()+2
     while not states and time.monotonic()<end:await asyncio.sleep(.02)
     self.assertEqual([(s.key,s.state) for s in states],[(83,'Kitchen')])
