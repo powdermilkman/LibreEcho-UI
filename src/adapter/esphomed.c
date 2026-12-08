@@ -214,6 +214,10 @@
  * stays the other writer: the value is re-read from web-config.json every SETTINGS_POLL_MS. */
 #define ROOM_TEXT_KEY 83U
 #define ROOM_TEXT_MAX 48U
+/* Writable "Device name" text: Home Assistant (ha-libreecho) sends the name the
+ * owner gave the device there; the Echo turns it into its hostname. */
+#define NAME_TEXT_KEY 250U
+#define NAME_TEXT_MAX 63U
 #define TEXT_ENTITY_LIST_TYPE 97U
 #define TEXT_ENTITY_STATE_TYPE 98U
 #define TEXT_ENTITY_COMMAND_TYPE 99U
@@ -257,7 +261,7 @@ struct state {
   * followup marks a turn the reply's question (or an announcement) reopened; followup_deadline is when it
   * gives up if Home Assistant has heard no speech, 0 once speech started. */
  int sounds,sound_on[4],followup;uint64_t followup_deadline,followup_ms;
- char name[32],friendly[64],mac[18];int name_pinned;unsigned char psk[32];int provisioned,plaintext,ha_selected,ready,owner,turn,muted,local_mute_gate,privacy,volume,output_muted,restore_volume,radio_state,sendspin_connected,sendspin_playing,sendspin_misses,volume_want,media_active,active_wake,reply_volume,voice_open,server_wake,server_turn;
+ char name[32],friendly[64],mac[18],hostname[NAME_TEXT_MAX+1];int name_pinned;char hostname_path[256];unsigned char psk[32];int provisioned,plaintext,ha_selected,ready,owner,turn,muted,local_mute_gate,privacy,volume,output_muted,restore_volume,radio_state,sendspin_connected,sendspin_playing,sendspin_misses,volume_want,media_active,active_wake,reply_volume,voice_open,server_wake,server_turn;
  /* The loaded wake model: the id Home Assistant lists/selects, its display
   * phrase, and the owned list of stock plus valid staged models. */
  char wake_model[LE_WAKE_MODEL_NAME_MAX],wake_phrase[64];
@@ -622,6 +626,7 @@ static void text_set(unsigned key,const char *value){char *slot=text_slot(key);i
  for(unsigned i=0;i<CLIENTS;i++){struct client *c=&S.clients[i];if(c->fd>=0&&c->states&&(key==TEXT_WAKE_KEY||c->text_speech))text_state(c,key);}}
 static int room_text_ok(const char *room){size_t i;if(strlen(room)>ROOM_TEXT_MAX)return 0;for(i=0;room[i];i++){unsigned char ch=(unsigned char)room[i];if(ch<0x20||ch==0x7f||ch=='"'||ch=='\\')return 0;}return 1;}
 static void room_state(struct client *c){unsigned char b[ROOM_TEXT_MAX+32];struct ep_writer w={b,sizeof b,0,0};ep_fixed32(&w,1,ROOM_TEXT_KEY);ep_string(&w,2,S.room);(void)send_writer(c,TEXT_ENTITY_STATE_TYPE,&w);}
+static void name_state(struct client *c){unsigned char b[NAME_TEXT_MAX+32];struct ep_writer w={b,sizeof b,0,0};ep_fixed32(&w,1,NAME_TEXT_KEY);ep_string(&w,2,S.hostname[0]?S.hostname:S.name);(void)send_writer(c,TEXT_ENTITY_STATE_TYPE,&w);}
 static void room_publish(void){for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].states)room_state(&S.clients[i]);}
 static void room_eq_states(struct client *c){unsigned char b[LE_ROOM_LIST_MAX+32];struct ep_writer w={b,sizeof b,0,0};if(!S.room_eq_known)return;
  ep_fixed32(&w,1,ROOM_EQ_SWITCH_KEY);ep_uint(&w,2,(uint64_t)S.room_eq_enabled);(void)send_writer(c,26,&w);
@@ -1022,11 +1027,14 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  /* ListEntitiesServicesResponse (#397): the user-defined actions, before ListEntitiesDone. */
  /* Household settings (keys 200-237), config category: esphomed_household.inc. */
  hs_list(c);
+ /* Device name (key 250): ha-libreecho sends the name given in Home Assistant. */
+ {unsigned char nb[160];struct ep_writer w={nb,sizeof nb,0,0};w.length=0;ep_string(&w,1,"device_name");ep_fixed32(&w,2,NAME_TEXT_KEY);ep_string(&w,3,"Device name");ep_string(&w,5,"mdi:rename");ep_uint(&w,7,1);ep_uint(&w,8,0);ep_uint(&w,9,NAME_TEXT_MAX);(void)send_writer(c,TEXT_ENTITY_LIST_TYPE,&w);}
  services_list(c);
  (void)send_msg(c,19,NULL,0);
 }
 /* ---- Wake model selection (owner-staged models, shared with the web API) ---- */
 static int config_set_string(const char *field,const char *value);
+static void node_name_set(const char *hostname);
 static void wake_list_add(const char *id, const char *phrase){
  if(S.wake_list_count>=WAKE_MODELS_MAX)return;
  snprintf(S.wake_list[S.wake_list_count].id,sizeof S.wake_list[0].id,"%s",id);
@@ -1222,6 +1230,15 @@ static void room_poll(void){char b[16384],room[64];int n=config_read(S.config_pa
  if(json_get_string_top_level(b,"room",room,sizeof room)!=1)room[0]=0;if(!room_text_ok(room)||!strcmp(room,S.room))return;memcpy(S.room,room,strlen(room)+1);room_publish();}
 /* TextCommandRequest for the room. A value the web API would refuse is not saved, and every client is sent
  * the room actually held so Home Assistant shows it again; a bad value is never a reason to drop the client. */
+/* A name from Home Assistant ("Enrie's office echo") becomes the hostname
+ * enries-office-echo: applied live, saved for the web daemon to restore at
+ * boot, and taken up as the ESPHome name at once. --name pins the name. */
+static int name_command(const void *p,size_t n){char raw[160],host[NAME_TEXT_MAX+1];
+ if(!ep_get_text(p,n,2,raw,sizeof raw)&&!S.name_pinned&&!le_hostname_slug(raw,host,sizeof host)&&strcmp(host,S.hostname)){
+  {int fd=open(S.hostname_path[0]?S.hostname_path:"/proc/sys/kernel/hostname",O_WRONLY|O_CLOEXEC);ssize_t w=fd>=0?write(fd,host,strlen(host)):-1;if(fd>=0)close(fd);if(w!=(ssize_t)strlen(host))fprintf(stderr,"esphomed: hostname not applied live; saved for next boot\n");}
+  if(config_set_string("hostname",host))fprintf(stderr,"esphomed: device name could not be saved\n");
+  else{(void)config_set_bool("hostname_persisted",1);node_name_set(host);fprintf(stderr,"esphomed: device name set from Home Assistant\n");}}
+ for(unsigned i=0;i<CLIENTS;i++)if(S.clients[i].fd>=0&&S.clients[i].states)name_state(&S.clients[i]);return 0;}
 static int room_command(const void *p,size_t n){char room[ROOM_TEXT_MAX+16];if(ep_get_uint(p,n,1,0)!=ROOM_TEXT_KEY)return -1;
  if(!ep_get_text(p,n,2,room,sizeof room)&&room_text_ok(room)&&strcmp(room,S.room)){if(config_set_string("room",room))fprintf(stderr,"esphomed: room could not be saved\n");else{memcpy(S.room,room,strlen(room)+1);/* room_text_ok: at most ROOM_TEXT_MAX (48) bytes */fprintf(stderr,"esphomed: room set from Home Assistant\n");}}
  room_publish();return 0;}
@@ -1253,7 +1270,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  switch(type){case 7:return send_msg(c,8,NULL,0);case 8:return 0;case 5:if(send_msg(c,6,NULL,0))return -1;c->closing=1;return 0;case 9:device_info(c);return 0;case 11:entities(c);return 0;
  /* The lux state goes once on subscribe, then only from light_poll: all_states() runs on every adapter status change.
   * Only clients whose entity list carried the sensor get it (a late-found sensor waits for the next list). */
- case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<6;i++)setting_send(c,i);hs_states(c);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->update)update_state(c);if(c->activity){activity_state(c);restless_state(c);}if(c->voice)voice_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);intercom_state(c);sleep_state(c);room_eq_states(c);le_dnd_follow_invalidate();dnd_states(c,le_dnd_follow(NULL,NULL),dnd_on());time_request(c);return 0;
+ case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<6;i++)setting_send(c,i);hs_states(c);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->update)update_state(c);if(c->activity){activity_state(c);restless_state(c);}if(c->voice)voice_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);name_state(c);intercom_state(c);sleep_state(c);room_eq_states(c);le_dnd_follow_invalidate();dnd_states(c,le_dnd_follow(NULL,NULL),dnd_on());time_request(c);return 0;
  case 37:time_response(p,n);return 0;
  /* LightCommandRequest (#395): HA sets the LED ring light; device indicators keep priority. */
  case 32:return led_command(p,n);
@@ -1282,7 +1299,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  case LE_BLE_PROXY_MSG_SUBSCRIBE:if(!S.ble_proxy)return 0;if(le_ble_proxy_subscribe(&B,(int)idx,p,n))return -1;ble_state_flush();return 0;
  case LE_BLE_PROXY_MSG_SET_MODE:if(!S.ble_proxy)return 0;le_ble_proxy_set_mode(&B,(int)idx,(int)ep_get_uint(p,n,1,0));ble_state_flush();return 0;
  case 124:return provision(c,p,n);
- case TEXT_ENTITY_COMMAND_TYPE:return room_command(p,n);
+ case TEXT_ENTITY_COMMAND_TYPE:return ep_get_uint(p,n,1,0)==NAME_TEXT_KEY?name_command(p,n):room_command(p,n);
  case 33:case 54:case 105:{int rc=type==105?1:hs_command(type,p,n);if(rc<=0)return rc;rc=dnd_command(type,p,n);if(rc<=0)return rc;if(type!=33)return -1;}
  if(ep_get_uint(p,n,1,0)==ROOM_EQ_SWITCH_KEY)return room_eq_set(!!ep_get_uint(p,n,2,0),NULL);if(ep_get_uint(p,n,1,0)==WAKE_SWITCH_KEY){if(wake_set_active(!!ep_get_uint(p,n,2,0)))return -1;all_states();settings_sync();return 0;}
   if(ep_get_uint(p,n,1,0)==SOUNDS_SWITCH_KEY){int on=!!ep_get_uint(p,n,2,0);if(config_set_bool("voice_sounds",on))return -1;S.sounds=on;settings_sync();return 0;}
@@ -1534,6 +1551,13 @@ static void voice_sounds_load(const char *b,size_t n){static const int defaults[
  {int w=1,vol=25;if(json_get_top_level_bool(b,n,"voice_whisper_replies",&w)!=1)w=1;S.whisper_on=w!=0;if(!S.whisper_on)S.whispered=0;
   if(json_get_int(b,"voice_whisper_volume",&vol)<=0||vol<10||vol>100)vol=25;S.whisper_volume=vol;}}
 static void voice_sounds_poll(void){char b[16384];int n=config_read(S.config_path,b,sizeof b);if(n>0&&json_valid_object(b,(size_t)n)){voice_sounds_load(b,(size_t)n);settings_sync();}}
+/* The Echo's hostname (up to 63 bytes, the "Device name" text entity) and the
+ * ESPHome node name derived from it (cut to 31 bytes). A new name needs a new
+ * mDNS record, or Home Assistant keeps finding the old one. */
+static void node_name_set(const char *hostname){char was[sizeof S.name],name[sizeof S.hostname];size_t len;snprintf(was,sizeof was,"%s",S.name);snprintf(name,sizeof name,"%s",hostname);
+ snprintf(S.hostname,sizeof S.hostname,"%s",name);len=strlen(name);if(len>31)len=31;while(len&&name[len-1]=='-')len--;name[len]=0;if(!name[0])snprintf(name,sizeof name,"libreecho");
+ snprintf(S.name,sizeof S.name,"%.31s",name);snprintf(S.friendly,sizeof S.friendly,"%s",S.name);
+ if(was[0]&&strcmp(was,S.name)){fprintf(stderr,"esphomed: name %s -> %s\n",was,S.name);if(S.mdns_fd>=0){close(S.mdns_fd);S.mdns_fd=-1;}S.mdns_retry=0;}}
 static int load_configuration(void){char b[16384],key[45],mac[64],name[64],wake[64];int n=config_read(S.config_path,b,sizeof b);struct le_esphome_config cfg;size_t z;if(n<0||config_esphome_read(S.config_path,&cfg))return -1;
  /* The selection file is the model truth: waked and the init script read it.
   * A staged model that vanished falls back to stock and drops the stale file,
@@ -1593,12 +1617,9 @@ static int load_configuration(void){char b[16384],key[45],mac[64],name[64],wake[
   * it). An Echo never named, or saved as the old shared "libreecho", is
   * libreecho-<last 4 MAC hex digits>, the same name the web daemon gives the
   * kernel hostname (esphome_name.h). Over-long names are cut to 31 bytes. */
- if(!S.name_pinned){char was[sizeof S.name];size_t len;snprintf(was,sizeof was,"%s",S.name);
+ if(!S.name_pinned){
   if(json_get_string(b,"hostname",name,sizeof name)<=0||le_hostname_is_generic(name)||!le_name_valid(name)){if(le_default_hostname(S.mac,name,sizeof name))snprintf(name,sizeof name,"libreecho");}
-  len=strlen(name);if(len>31)len=31;while(len&&name[len-1]=='-')len--;name[len]=0;if(!name[0])snprintf(name,sizeof name,"libreecho");
-  snprintf(S.name,sizeof S.name,"%.31s",name);snprintf(S.friendly,sizeof S.friendly,"%s",S.name);
-  /* A new name needs a new mDNS record, or HA keeps the old one. */
-  if(was[0]&&strcmp(was,S.name)){fprintf(stderr,"esphomed: name %s -> %s\n",was,S.name);if(S.mdns_fd>=0){close(S.mdns_fd);S.mdns_fd=-1;}S.mdns_retry=0;}}
+  node_name_set(name);}
  else if(!S.friendly[0])snprintf(S.friendly,sizeof S.friendly,"%s",S.name);
  return 0;
 }
@@ -1620,7 +1641,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  else if(!strcmp(argv[i],"--update-root")){if(!v[0]||strlen(v)>=sizeof S.update_root)return 2;snprintf(S.update_root,sizeof S.update_root,"%s",v);}
  else if(!strcmp(argv[i],"--update-helper")){if(!v[0]||strlen(v)>=sizeof S.update_helper)return 2;snprintf(S.update_helper,sizeof S.update_helper,"%s",v);}
  else if(!strcmp(argv[i],"--wireless")){if(!v[0]||strlen(v)>=sizeof S.wireless_path)return 2;snprintf(S.wireless_path,sizeof S.wireless_path,"%s",v);}
- else if(!strcmp(argv[i],"--name")){if(strlen(v)>=sizeof S.name)return 2;snprintf(S.name,sizeof S.name,"%s",v);S.name_pinned=1;}else if(!strcmp(argv[i],"--mac")){if(normalize_mac(v,S.mac))return 2;}
+ else if(!strcmp(argv[i],"--name")){if(strlen(v)>=sizeof S.name)return 2;snprintf(S.name,sizeof S.name,"%s",v);S.name_pinned=1;}else if(!strcmp(argv[i],"--hostname-file")){if(!v[0]||strlen(v)>=sizeof S.hostname_path)return 2;snprintf(S.hostname_path,sizeof S.hostname_path,"%s",v);}else if(!strcmp(argv[i],"--mac")){if(normalize_mac(v,S.mac))return 2;}
  else if(!strcmp(argv[i],"--turn-timeout-ms")){char *end;unsigned long p=strtoul(v,&end,10);if(*end||p<100||p>120000)return 2;S.turn_limit=p;}else return 2;i++;}
  if(!S.ic_port||S.ic_port>65535||S.ic_peer_port>65535)return 2;if(!S.ic_peer_port)S.ic_peer_port=S.ic_port;
  /* --ble-gatt-socket: a fake peripheral on an AF_UNIX socket stands in for the radio (tests). */

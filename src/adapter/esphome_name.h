@@ -52,4 +52,42 @@ static inline int le_default_hostname(const char *mac, char *out, size_t size)
         return -1;
     return snprintf(out, size, "libreecho-%.4s", hex + 8) == 14 ? 0 : -1;
 }
+/* Turns a display name into a hostname: lowercase letters and digits, any
+ * other run of characters becomes one hyphen, apostrophes vanish ("Enrie's
+ * office echo" -> "enries-office-echo"); at most size-1 (and 63) bytes, no
+ * leading or trailing hyphen. Returns -1 when nothing is left. */
+static inline int le_hostname_slug(const char *in, char *out, size_t size)
+{
+    size_t n = 0, cap = size ? size - 1 : 0;
+    int gap = 0;
+    if (!in || !out || !size)
+        return -1;
+    if (cap > 63)
+        cap = 63;
+    for (; *in && n < cap; in++) {
+        unsigned char ch = (unsigned char)*in;
+        if (ch == '\'')
+            continue;
+        if (ch == 0xe2 && (unsigned char)in[1] == 0x80 &&
+            ((unsigned char)in[2] == 0x98 || (unsigned char)in[2] == 0x99)) {
+            in += 2; /* a typographic apostrophe (U+2018/U+2019) */
+            continue;
+        }
+        if (ch < 0x80 && isalnum(ch)) {
+            if (gap && n) {
+                out[n++] = '-';
+                if (n >= cap)
+                    break;
+            }
+            gap = 0;
+            out[n++] = (char)tolower(ch);
+        } else {
+            gap = 1;
+        }
+    }
+    while (n && out[n - 1] == '-')
+        n--;
+    out[n] = '\0';
+    return n ? 0 : -1;
+}
 #endif
