@@ -48,6 +48,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include "esphome_name.h"
 #include <time.h>
 #include <unistd.h>
 #include <mbedtls/base64.h>
@@ -256,7 +257,7 @@ struct state {
   * followup marks a turn the reply's question (or an announcement) reopened; followup_deadline is when it
   * gives up if Home Assistant has heard no speech, 0 once speech started. */
  int sounds,sound_on[4],followup;uint64_t followup_deadline,followup_ms;
- char name[32],friendly[64],mac[18];unsigned char psk[32];int provisioned,plaintext,ha_selected,ready,owner,turn,muted,local_mute_gate,privacy,volume,output_muted,restore_volume,radio_state,sendspin_connected,sendspin_playing,sendspin_misses,volume_want,media_active,active_wake,reply_volume,voice_open,server_wake,server_turn;
+ char name[32],friendly[64],mac[18];int name_pinned;unsigned char psk[32];int provisioned,plaintext,ha_selected,ready,owner,turn,muted,local_mute_gate,privacy,volume,output_muted,restore_volume,radio_state,sendspin_connected,sendspin_playing,sendspin_misses,volume_want,media_active,active_wake,reply_volume,voice_open,server_wake,server_turn;
  /* The loaded wake model: the id Home Assistant lists/selects, its display
   * phrase, and the owned list of stock plus valid staged models. */
  char wake_model[LE_WAKE_MODEL_NAME_MAX],wake_phrase[64];
@@ -1584,11 +1585,21 @@ static int load_configuration(void){char b[16384],key[45],mac[64],name[64],wake[
   if(!got||mbedtls_base64_encode((unsigned char*)key,sizeof key,&fz,fresh,32)||fz!=44||config_set_string("esphome_noise_key",key)){mbedtls_platform_zeroize(fresh,32);mbedtls_platform_zeroize(key,sizeof key);return -1;}
   key[44]=0;mbedtls_platform_zeroize(fresh,32);n=config_read(S.config_path,b,sizeof b);if(n<0)return -1;}
  S.provisioned=!!key[0];memset(S.psk,0,32);if(S.provisioned&&(mbedtls_base64_decode(S.psk,32,&z,(unsigned char*)key,44)||z!=32)){mbedtls_platform_zeroize(key,sizeof key);return -1;}mbedtls_platform_zeroize(key,sizeof key);mbedtls_platform_zeroize(&cfg,sizeof cfg);
- if(!S.name[0]){if(json_get_string(b,"hostname",name,sizeof name)<=0)snprintf(name,sizeof name,"libreecho");if(strlen(name)>31||!name[0])return -1;for(size_t i=0;name[i];i++)if(!(isalnum((unsigned char)name[i])||name[i]=='-'))return -1;snprintf(S.name,sizeof S.name,"%.31s",name);}
- if(!S.friendly[0])snprintf(S.friendly,sizeof S.friendly,"%s",S.name);
  {int on=0,was=S.noise_suppression;S.noise_suppression=json_get_top_level_bool(b,(size_t)n,"voice_noise_suppression",&on)==1&&on;if(S.noise_suppression&&!was)le_voice_ns_reset(&S.ns);if(S.noise_suppression!=was)fprintf(stderr,"esphomed: noise suppression %s\n",S.noise_suppression?"on":"off");}
  {char room[64];S.room[0]=0;if(json_get_string(b,"room",room,sizeof room)==1&&strlen(room)<=48){size_t i;for(i=0;room[i]&&(unsigned char)room[i]>=0x20&&room[i]!=0x7f&&room[i]!='"'&&room[i]!='\\';i++){}if(!room[i]&&i<sizeof S.room)memcpy(S.room,room,i+1);}}
  if(!S.mac[0]){if(json_get_string(b,"wifi_mac",mac,sizeof mac)>0&&mac[0]){if(normalize_mac(mac,S.mac))return -1;}else{static const char *fields[]={"mac_addr","macaddr","wifi_mac","wifi_mac_addr","mac"};int found=0;for(unsigned i=0;i<5;i++){char path[512];if(snprintf(path,sizeof path,"%s/%s/value",S.idme_path,fields[i])>=(int)sizeof path)return -1;if(config_read(path,mac,sizeof mac)>0&&!normalize_mac(mac,S.mac)){found=1;break;}}if(!found)return -1;}}
+ /* The node name follows the saved hostname, re-read on every reload so a
+  * rename in the web UI reaches Home Assistant without a reboot (--name pins
+  * it). An Echo never named, or saved as the old shared "libreecho", is
+  * libreecho-<last 4 MAC hex digits>, the same name the web daemon gives the
+  * kernel hostname (esphome_name.h). Over-long names are cut to 31 bytes. */
+ if(!S.name_pinned){char was[sizeof S.name];size_t len;snprintf(was,sizeof was,"%s",S.name);
+  if(json_get_string(b,"hostname",name,sizeof name)<=0||le_hostname_is_generic(name)||!le_name_valid(name)){if(le_default_hostname(S.mac,name,sizeof name))snprintf(name,sizeof name,"libreecho");}
+  len=strlen(name);if(len>31)len=31;while(len&&name[len-1]=='-')len--;name[len]=0;if(!name[0])snprintf(name,sizeof name,"libreecho");
+  snprintf(S.name,sizeof S.name,"%s",name);snprintf(S.friendly,sizeof S.friendly,"%s",S.name);
+  /* A new name needs a new mDNS record, or HA keeps the old one. */
+  if(was[0]&&strcmp(was,S.name)){fprintf(stderr,"esphomed: name %s -> %s\n",was,S.name);if(S.mdns_fd>=0){close(S.mdns_fd);S.mdns_fd=-1;}S.mdns_retry=0;}}
+ else if(!S.friendly[0])snprintf(S.friendly,sizeof S.friendly,"%s",S.name);
  return 0;
 }
 static void mdns_tick(unsigned port){if(!S.ha_selected){if(S.mdns_fd>=0){close(S.mdns_fd);S.mdns_fd=-1;}return;}if(S.mdns_fd>=0){if(le_mdns_receive(S.mdns_fd)<0){close(S.mdns_fd);S.mdns_fd=-1;S.mdns_retry=S.now+1000;}return;}if(S.now<S.mdns_retry)return;struct le_mdns_esphome_metadata m;memset(&m,0,sizeof m);snprintf(m.version,sizeof m.version,"2026.9.0");snprintf(m.mac,sizeof m.mac,"%s",S.mac);snprintf(m.platform,sizeof m.platform,"LibreEcho");snprintf(m.board,sizeof m.board,"radar-puffin");snprintf(m.network,sizeof m.network,"wifi");snprintf(m.friendly_name,sizeof m.friendly_name,"%s",S.friendly);snprintf(m.api_encryption,sizeof m.api_encryption,"%s",LE_MDNS_ESPHOME_NOISE);snprintf(m.project_name,sizeof m.project_name,"libreecho.satellite");snprintf(m.project_version,sizeof m.project_version,"0.14.0");S.mdns_fd=le_mdns_register_esphome(S.mdns_path,port,&m);S.mdns_retry=S.now+1000;}
@@ -1609,7 +1620,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  else if(!strcmp(argv[i],"--update-root")){if(!v[0]||strlen(v)>=sizeof S.update_root)return 2;snprintf(S.update_root,sizeof S.update_root,"%s",v);}
  else if(!strcmp(argv[i],"--update-helper")){if(!v[0]||strlen(v)>=sizeof S.update_helper)return 2;snprintf(S.update_helper,sizeof S.update_helper,"%s",v);}
  else if(!strcmp(argv[i],"--wireless")){if(!v[0]||strlen(v)>=sizeof S.wireless_path)return 2;snprintf(S.wireless_path,sizeof S.wireless_path,"%s",v);}
- else if(!strcmp(argv[i],"--name")){if(strlen(v)>=sizeof S.name)return 2;snprintf(S.name,sizeof S.name,"%s",v);}else if(!strcmp(argv[i],"--mac")){if(normalize_mac(v,S.mac))return 2;}
+ else if(!strcmp(argv[i],"--name")){if(strlen(v)>=sizeof S.name)return 2;snprintf(S.name,sizeof S.name,"%s",v);S.name_pinned=1;}else if(!strcmp(argv[i],"--mac")){if(normalize_mac(v,S.mac))return 2;}
  else if(!strcmp(argv[i],"--turn-timeout-ms")){char *end;unsigned long p=strtoul(v,&end,10);if(*end||p<100||p>120000)return 2;S.turn_limit=p;}else return 2;i++;}
  if(!S.ic_port||S.ic_port>65535||S.ic_peer_port>65535)return 2;if(!S.ic_peer_port)S.ic_peer_port=S.ic_port;
  /* --ble-gatt-socket: a fake peripheral on an AF_UNIX socket stands in for the radio (tests). */

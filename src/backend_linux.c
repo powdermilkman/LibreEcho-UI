@@ -2025,9 +2025,17 @@ static int hostname(struct le_backend *b, const char *name)
             return LE_INVALID;
     if (sethostname(name, length) != 0)
         return LE_IO;
+    /* The name is already live. AirPlay re-announcing it is best effort:
+       airplayd answers an error whenever AirPlay is on and its shared mDNS
+       responder is not ready, and passing that on made the web UI report
+       "Hostname could not be applied" and skip saving, so the old name came
+       back at the next boot. mdnsd notices the new name by itself. */
     rc = adapter_json_command_timeout(LE_ADAPTER_AIRPLAY_SOCK,
                                       "refresh_hostname", NULL, 40000);
-    return rc == LE_NOT_SUPPORTED ? LE_OK : rc;
+    if (rc != LE_OK && rc != LE_NOT_SUPPORTED)
+        fprintf(stderr, "libreecho-web: AirPlay did not refresh the new "
+                        "hostname (%d); keeping it\n", rc);
+    return LE_OK;
 }
 
 static int wake(struct le_backend *b, struct le_wake_word_state *o)
