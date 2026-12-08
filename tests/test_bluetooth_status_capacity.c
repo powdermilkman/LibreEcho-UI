@@ -454,6 +454,100 @@ static int test_proxy_falls_back_without_mesh(void)
     return 0;
 }
 
+/*
+ * A relay that stopped while the kernel still reported Discovering (the
+ * "scanning" flag) must start again on the next lease.  Echos were seen stuck
+ * this way: every lease was acknowledged but no Set Mesh Receiver was sent.
+ */
+static int test_proxy_restarts_despite_stale_scanning(void)
+{
+    struct bt_context context;
+    int pair[2];
+    uint8_t feature[20] = { 0 }, buf[32];
+    size_t length;
+    char request[160], response[512];
+
+    fill_table(&context, 0);
+    context.device_count = 0;
+    context.enabled = 1;
+    context.pairing_mode = 0;
+    context.supported_settings = MGMT_SETTING_POWERED | MGMT_SETTING_BREDR |
+                                 MGMT_SETTING_LE;
+    context.current_settings = MGMT_SETTING_POWERED | MGMT_SETTING_BREDR |
+                               MGMT_SETTING_LE;
+    context.scanning = 1;          /* left over from the stopped relay */
+    context.proxy_passive = 0;
+    context.proxy_started = 0;
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0);
+    context.mgmt_fd = pair[0];
+    queue_complete(pair[1], MGMT_OP_SET_EXP_FEATURE, MGMT_STATUS_SUCCESS,
+                   feature, 20);
+    queue_complete(pair[1], MGMT_OP_SET_MESH_RECEIVER, MGMT_STATUS_SUCCESS,
+                   NULL, 0);
+    snprintf(request, sizeof(request),
+             "{\"v\":1,\"id\":7,\"cmd\":\"proxy_scan\",\"args\":"
+             "{\"enabled\":true,\"ttl_ms\":5000,\"active\":false}}");
+    CHECK(handle_request(&context, request, response, sizeof(response)) > 0);
+    CHECK(strstr(response, "\"passive\"") != NULL);
+    CHECK(context.proxy_passive == 1 && context.proxy_started == 1);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_EXP_FEATURE);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_MESH_RECEIVER && buf[0] == 1);
+
+    close(pair[0]);
+    close(pair[1]);
+    context.mgmt_fd = -1;
+    return 0;
+}
+
+/*
+ * A leased receiver that has delivered nothing for BT_PROXY_REARM_MS is
+ * switched off and on again, keeping its active/passive mode; one that is
+ * still reporting is left alone.
+ */
+static int test_proxy_rearms_a_silent_receiver(void)
+{
+    struct bt_context context;
+    int pair[2];
+    uint8_t buf[32];
+    size_t length;
+    uint64_t now;
+
+    fill_table(&context, 0);
+    context.device_count = 0;
+    context.enabled = 1;
+    context.proxy_passive = 1;
+    context.proxy_started = 1;
+    context.proxy_active = 1;
+    CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0);
+    context.mgmt_fd = pair[0];
+    now = bt_monotonic_ms();
+    bt_adv_lease(&context.adv, now, 5000);
+
+    context.proxy_heard_ms = now - 1000;     /* recent: nothing happens */
+    proxy_scan_expire(&context);
+    CHECK(context.proxy_heard_ms == now - 1000);
+
+    context.proxy_heard_ms = now - BT_PROXY_REARM_MS - 1000;
+    queue_complete(pair[1], MGMT_OP_SET_MESH_RECEIVER, MGMT_STATUS_SUCCESS,
+                   NULL, 0);
+    queue_complete(pair[1], MGMT_OP_SET_MESH_RECEIVER, MGMT_STATUS_SUCCESS,
+                   NULL, 0);
+    proxy_scan_expire(&context);
+    CHECK(context.proxy_passive == 1 && context.proxy_active == 1);
+    CHECK(context.proxy_heard_ms >= now);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_MESH_RECEIVER && buf[0] == 0);
+    CHECK(next_command_payload(pair[1], buf, sizeof(buf), &length) ==
+          MGMT_OP_SET_MESH_RECEIVER && buf[0] == 2);
+
+    close(pair[0]);
+    close(pair[1]);
+    context.mgmt_fd = -1;
+    return 0;
+}
+
 /* A controller without LE keeps the classic fallback and never sends Set LE. */
 static int test_scan_without_le_falls_back_to_classic(void)
 {
@@ -562,6 +656,8 @@ int main(void)
         test_proxy_runs_passive_mesh_scan() ||
         test_proxy_falls_back_without_mesh() ||
         test_proxy_active_scan() ||
+        test_proxy_restarts_despite_stale_scanning() ||
+        test_proxy_rearms_a_silent_receiver() ||
         test_power_on_again_after_power_off() ||
         test_bond_name_clip_preserves_utf8())
         return 1;
