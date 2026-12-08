@@ -1580,9 +1580,24 @@ static int dispatch(struct context *ctx, const char *cmd, const char *args,
         if (alarm_extras_parse(args, &sound, tag, sizeof(tag)) < 0)
             return le_adapter_respond_err(out, size, id,
                 "sound must be auto, beep or music, and tag 0-23 of A-Z a-z 0-9 - _");
-        if (!args || json_get_int(args, "epoch", &value) < 1)
+        /* Or hour and minute: once, at the next such local time. */
+        if (args && json_get_int(args, "epoch", &value) < 1) {
+            int hour = -1, minute = -1;
+            long long due = 0;
+
+            if (json_get_int(args, "hour", &hour) == 1 &&
+                json_get_int(args, "minute", &minute) == 1 && hour >= 0 &&
+                hour <= 23 && minute >= 0 && minute <= 59) {
+                if (le_timer_next_alarm_epoch(wall_epoch(), hour, minute, &due) !=
+                    LE_TIMER_OK)
+                    return le_adapter_respond_err(out, size, id,
+                                                  add_error(LE_TIMER_ERR_CLOCK));
+                value = (int)due;
+            }
+        }
+        if (!args || value < 1)
             return le_adapter_respond_err(out, size, id,
-                                          "add_alarm requires epoch");
+                                          "add_alarm requires epoch, or hour and minute");
         result = le_timer_add_alarm(&ctx->timers, value, label, wall_epoch(),
                                     &created);
         if (result != LE_TIMER_OK)
@@ -1688,6 +1703,14 @@ static int dispatch(struct context *ctx, const char *cmd, const char *args,
             return le_adapter_respond_err(
                 out, size, id, "cancel id must be a positive integer");
         if (id_result > 0) {
+            char kind[16] = "";
+            const struct le_timer *target = le_timer_find(&ctx->timers, timer_id);
+
+            /* "kind":"alarm" (Home Assistant's cancel_alarm) never cancels
+               a countdown or reminder that happens to have that id. */
+            if (args && json_get_string(args, "kind", kind, sizeof(kind)) == 1 &&
+                !strcmp(kind, "alarm") && (!target || !is_alarm(target)))
+                return le_adapter_respond_err(out, size, id, "no such alarm");
             if (le_timer_cancel_at(&ctx->timers, timer_id, monotonic_ms(),
                                    wall_epoch()) !=
                 LE_TIMER_OK)

@@ -193,6 +193,26 @@ code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/alarms/sunris
 [ "$code" = 200 ] || { echo "FAIL: sunrise lead of 0 returned $code"; exit 1; }
 echo "  sunrise lead time range, CSRF and methods enforced: ok"
 
+# --- wake-up alarm settings ---------------------------------------------------
+# Volume 0-100, ramp 0-300 s, snooze 1-30 min; a PUT may send any of them and
+# anything out of range, unknown or duplicated changes nothing.
+curl -fsS "$URL/api/v1/alarms/settings" | jq -e '.data == {"volume":50,"ramp_seconds":60,"snooze_minutes":9}' >/dev/null \
+    || { echo "FAIL: alarm settings defaults"; curl -sS "$URL/api/v1/alarms/settings"; exit 1; }
+for body in '{"volume":101}' '{"ramp_seconds":301}' '{"snooze_minutes":0}' '{"loud":true}' '{}' '{"volume":5,"volume":6}'; do
+    code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/alarms/settings" -H "$CSRF" -H "$JSON" --data "$body")
+    [ "$code" = 400 ] || { echo "FAIL: alarm settings $body returned $code, expected 400"; exit 1; }
+done
+code=$(curl -sS -o /tmp/le-alarm-settings.out -w '%{http_code}' -X PUT "$URL/api/v1/alarms/settings" \
+    -H "$CSRF" -H "$JSON" --data '{"volume":0,"snooze_minutes":5}')
+[ "$code" = 200 ] || { echo "FAIL: alarm settings PUT returned $code"; cat /tmp/le-alarm-settings.out; exit 1; }
+jq -e '.data == {"volume":0,"ramp_seconds":60,"snooze_minutes":5}' < /tmp/le-alarm-settings.out >/dev/null \
+    || { echo "FAIL: alarm settings PUT did not keep the ramp"; cat /tmp/le-alarm-settings.out; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X PUT "$URL/api/v1/alarms/settings" -H "$JSON" --data '{"volume":10}')
+[ "$code" = 403 ] || { echo "FAIL: alarm settings PUT without CSRF returned $code, expected 403"; exit 1; }
+code=$(curl -sS -o /dev/null -w '%{http_code}' -X POST "$URL/api/v1/alarms/settings" -H "$CSRF")
+[ "$code" = 405 ] || { echo "FAIL: POST /alarms/settings returned $code, expected 405"; exit 1; }
+echo "  wake-up alarm settings range, CSRF and methods enforced: ok"
+
 code=$(curl -sS -o /dev/null -w '%{http_code}' -X DELETE "$URL/api/v1/alarms/$repeat_id" -H "$CSRF")
 [ "$code" = 200 ] || { echo "FAIL: repeating alarm cancel returned $code"; exit 1; }
 curl -fsS "$URL/api/v1/alarms" | jq -e '(.data.alarms | length) == 0' >/dev/null

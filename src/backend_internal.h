@@ -107,6 +107,11 @@ struct le_backend_ops {
  /* Ring brightness follows the room light. Appended last for the
     positional-init reason above; null reports unsupported. */
  int (*led_auto_brightness)(struct le_backend*,int);
+ /* Wake-up alarm settings (timerd): volume 0-100 (0 keeps the volume), ramp
+    seconds 0-300, snooze minutes 1-30. A negative input leaves that one as it
+    is; all -1 only reads. out gets the three values as they stand. Appended
+    last for the positional-init reason above; null reports unsupported. */
+ int (*alarm_settings)(struct le_backend*,int,int,int,int*);
 };
 struct le_backend { const struct le_backend_ops *ops; void *data; char mode[16]; };
 int le_mock_create(struct le_backend*,const char*,const char*,unsigned); int le_linux_create(struct le_backend*,const char*);

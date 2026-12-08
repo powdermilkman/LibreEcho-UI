@@ -953,7 +953,8 @@ ringing alarm, or an unknown id returns HTTP 404 and removes nothing. Use
 
 #### POST /api/v1/alarms/snooze
 
-Snoozes every ringing alarm for five minutes; it rings again then, and a
+Snoozes every ringing alarm for the snooze length (9 minutes unless changed
+under `/api/v1/alarms/settings`); it rings again then, and a
 repeating alarm keeps its days. Countdowns are not snoozed. Returns 200 with
 `{ "snoozed": n }`, where `n` is zero when no alarm was ringing. Requires
 `X-LibreEcho-CSRF`. The same snooze is available from the action button while
@@ -962,7 +963,7 @@ an alarm rings, and by saying "snooze".
 #### GET /api/v1/alarms/sunrise
 
 Returns the sunrise wake light lead time as `{ "lead_minutes": n }`. Zero is
-off, the default. While an alarm is pending and inside its lead, the LED ring
+off; a device that has never been set uses 15 minutes. While an alarm is pending and inside its lead, the LED ring
 fades up from dark red to warm white over that many minutes, then holds warm
 white until the alarm is dismissed or snoozed. Voice, playback and other ring
 states keep priority over the fade.
@@ -974,6 +975,25 @@ Sets the lead time for every alarm. The body is a single top-level integer,
 returns HTTP 400 and changes nothing. Returns 200 with the saved value. The
 setting is stored separately from the alarm schedule and survives restarts.
 Requires `X-LibreEcho-CSRF`.
+
+#### GET /api/v1/alarms/settings
+
+Returns the wake-up settings as
+`{ "volume": v, "ramp_seconds": r, "snooze_minutes": s }`, by default 50, 60
+and 9. While an alarm rings the master volume starts at a quarter of `volume`
+and rises to it over `ramp_seconds`, then returns to where it was when the
+alarm is stopped or snoozed. `volume` 0 keeps the volume as it is (and ramps up
+to it). A volume change during the ring wins: the ramp stops and nothing is
+restored. Countdown timers are not ramped.
+
+#### PUT /api/v1/alarms/settings
+
+Sets any of `volume` (0-100), `ramp_seconds` (0-300) and `snooze_minutes`
+(1-30), each a single top-level integer; the others keep their values. Anything
+out of range, unknown or duplicated returns HTTP 400 and changes nothing.
+Returns 200 with all three values. Stored by timerd and kept across restarts.
+Home Assistant shows the same settings as the Alarm volume, Alarm volume ramp
+and Snooze length entities. Requires `X-LibreEcho-CSRF`.
 
 Alarms can also be set and cancelled by voice without a language model:
 "set an alarm for 7am", "wake me at seven thirty in the evening", "set an
