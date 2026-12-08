@@ -21,6 +21,7 @@
 #include "../json.h"
 #include "../log.h"
 #include "../timezone.h"
+#include "../dnd.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -78,6 +79,8 @@ struct remote_timer {
     long long updated_ms;
 };
 
+enum { MUSIC_NONE, MUSIC_WAITING, MUSIC_PLAYING, MUSIC_FALLBACK };
+
 struct context {
     struct le_timer_set timers;
     struct remote_timer remote_timers[REMOTE_TIMER_MAX];
@@ -121,6 +124,30 @@ struct context {
     long long led_total_ms;
     long long led_retry_ms;
     long long led_sent_ms;
+    /* Wake-up alarm extras (timerd_alarm.inc). */
+    const char *alarm_settings_path;
+    const char *alarm_status_path;
+    const char *dnd_path;
+    int alarm_volume;
+    int alarm_ramp;
+    int alarm_snooze;
+    int ramp_state; /* 0 idle, 1 ramping, 2 the owner took over the volume */
+    int ramp_saved;
+    int ramp_last;
+    int ramp_target;
+    long long ramp_start_ms;
+    long long ramp_next_ms;
+    int music_state;
+    long long music_since_ms;
+    unsigned int alarm_event_seq;
+    struct alarm_event_slot {
+        unsigned int seq;
+        const char *type;
+        unsigned int id;
+        char tag[LE_TIMER_TAG_MAX];
+    } alarm_events[8];
+    int alarm_status_written;
+    char alarm_status_last[4096];
 };
 
 static volatile sig_atomic_t stop_requested;
@@ -522,6 +549,8 @@ static enum state_save_result state_save(struct context *ctx)
     return state_save_at(ctx, monotonic_ms(), wall_epoch());
 }
 
+static void alarm_meta_save(const struct context *ctx);
+
 static void save_if_dirty(struct context *ctx, long long now_ms,
                           long long now_epoch)
 {
@@ -529,6 +558,8 @@ static void save_if_dirty(struct context *ctx, long long now_ms,
 
     if (!ctx->dirty)
         return;
+    if (ctx->state_loaded)
+        alarm_meta_save(ctx);
     result = state_save_at(ctx, now_ms, now_epoch);
     if (result == STATE_SAVE_OK)
         ctx->dirty = 0;
@@ -645,12 +676,16 @@ static int state_load_at(struct context *ctx, long long now_ms,
     return 1;
 }
 
+static void alarm_meta_load(struct context *ctx);
+
 static int state_load(struct context *ctx)
 {
     int result = state_load_at(ctx, monotonic_ms(), wall_epoch());
 
-    if (result)
+    if (result) {
         ctx->state_loaded = 1;
+        alarm_meta_load(ctx);
+    }
     return result;
 }
 
@@ -827,6 +862,8 @@ static void led_timer_tick(struct context *ctx, long long now_ms)
     ctx->led_retry_ms = now_ms + LED_TIMER_RETRY_MS;
 }
 
+#include "timerd_alarm.inc"
+
 /* -------------------------------- ringing ------------------------------- */
 
 static void audio_cue(struct context *ctx)
@@ -853,8 +890,9 @@ static void audio_cue(struct context *ctx)
        ring period answers busy and simply rings back to back; only "no
        sound selected" or a failure falls back to the built-in cue. */
     reply[0] = '\0';
-    result = le_adapter_call(adapter, "event_sound", "{\"event\":\"timer\"}",
-                             reply, sizeof(reply));
+    result = alarm_ring_beep_only(ctx) ? LE_ADAPTER_ERR_IO
+             : le_adapter_call(adapter, "event_sound", "{\"event\":\"timer\"}",
+                               reply, sizeof(reply));
     if (result == LE_ADAPTER_OK &&
         json_get_top_level_bool(reply, strlen(reply), "custom", &custom) == 1 &&
         custom) {
@@ -896,8 +934,12 @@ static int sunrise_load(struct context *ctx)
     FILE *file = fopen(ctx->sunrise_path, "r");
     int value = 0;
 
-    if (!file)
-        return 0; /* Never set: off, the default. */
+    if (!file) {
+        /* Never set: a 15 minute sunrise, the default since wake-up alarms
+           (2026-12-08). */
+        ctx->sunrise_minutes = 15;
+        return 0;
+    }
     if (fscanf(file, "%d", &value) != 1 ||
         !le_timer_sunrise_minutes_valid(value)) {
         le_log_warn("timerd: ignoring invalid sunrise setting");
@@ -1021,11 +1063,18 @@ static void ring_tick(struct context *ctx, long long now_ms)
     remote_ring_expire(ctx, now_ms);
     if (ringing_count(ctx) <= 0) {
         ctx->next_ring_ms = 0;
+        ctx->music_state = MUSIC_NONE;
         audio_ring_stop(ctx);
         return;
     }
     if (now_ms < ctx->next_ring_ms)
         return;
+    if (!alarm_ring_audible(ctx, now_ms)) {
+        /* Music is coming or playing: look again shortly. */
+        audio_ring_stop(ctx);
+        ctx->next_ring_ms = now_ms + 500;
+        return;
+    }
     audio_cue(ctx);
     /* audio_cue may block on the adapter socket. Refresh the timestamp so the
        next cue and any save in this cycle use the current monotonic time. */
@@ -1295,6 +1344,37 @@ static int kind_matches(const struct le_timer *timer, const char *kind)
     return !strcmp(kind, timer->reminder ? "reminder" : "alarm");
 }
 
+/* The optional "sound" (auto, beep or music) and "tag" of a new alarm.
+   Returns -1 when either is present but invalid. */
+static int alarm_extras_parse(const char *args, int *sound, char *tag,
+                              size_t tag_size)
+{
+    char name[16];
+    int r;
+
+    *sound = LE_ALARM_SOUND_AUTO;
+    tag[0] = '\0';
+    if (!args)
+        return 0;
+    r = json_get_string_top_level(args, "sound", name, sizeof(name));
+    if (r < 0 || (r == 1 && (*sound = alarm_sound_from_name(name)) < 0))
+        return -1;
+    r = json_get_string_top_level(args, "tag", tag, tag_size);
+    if (r < 0 || !le_timer_tag_valid(tag))
+        return -1;
+    return 0;
+}
+
+static void alarm_extras_apply(struct context *ctx, unsigned int created,
+                               int sound, const char *tag)
+{
+    if (sound == LE_ALARM_SOUND_AUTO && !tag[0])
+        return;
+    (void)le_timer_set_extras(&ctx->timers, created, sound,
+                              sound == LE_ALARM_SOUND_MUSIC ? MUSIC_RING_SECONDS : 0,
+                              tag);
+}
+
 static int dispatch(struct context *ctx, const char *cmd, const char *args,
                     unsigned long id, char *out, size_t size)
 {
@@ -1312,10 +1392,65 @@ static int dispatch(struct context *ctx, const char *cmd, const char *args,
         memset(ctx->remote_timers, 0, sizeof(ctx->remote_timers));
         return le_adapter_respond_ok(out, size, id, "{}");
     }
-    if (!strcmp(cmd, "sunrise_get")) {
-        snprintf(data, sizeof(data), "{\"lead_minutes\":%d}",
-                 ctx->sunrise_minutes);
+    if (!strcmp(cmd, "sunrise_get") || !strcmp(cmd, "alarm_settings_get")) {
+        (void)alarm_settings_json(ctx, data, sizeof(data));
         return le_adapter_respond_ok(out, size, id, data);
+    }
+    /* Any of volume (0 = keep the volume as it is, else 1-100), ramp_seconds
+       (0-300) and snooze_minutes (1-30); the others keep their values. */
+    if (!strcmp(cmd, "alarm_settings_set")) {
+        long long v;
+        int volume = ctx->alarm_volume, ramp = ctx->alarm_ramp,
+            snooze = ctx->alarm_snooze, given = 0, r;
+
+        if (!args)
+            return le_adapter_respond_err(out, size, id, "no settings given");
+        if ((r = json_get_int64_top_level(args, "volume", &v)) == 1 && v >= 0 && v <= 100) {
+            volume = (int)v;
+            ++given;
+        } else if (r != 0)
+            return le_adapter_respond_err(out, size, id, "volume must be 0 to 100");
+        if ((r = json_get_int64_top_level(args, "ramp_seconds", &v)) == 1 && v >= 0 &&
+            v <= ALARM_RAMP_MAX) {
+            ramp = (int)v;
+            ++given;
+        } else if (r != 0)
+            return le_adapter_respond_err(out, size, id, "ramp_seconds must be 0 to 300");
+        if ((r = json_get_int64_top_level(args, "snooze_minutes", &v)) == 1 && v >= 1 &&
+            v <= ALARM_SNOOZE_MAX) {
+            snooze = (int)v;
+            ++given;
+        } else if (r != 0)
+            return le_adapter_respond_err(out, size, id, "snooze_minutes must be 1 to 30");
+        if (!given)
+            return le_adapter_respond_err(out, size, id, "no settings given");
+        if (alarm_settings_save(ctx, volume, ramp, snooze) != 0)
+            return le_adapter_respond_err(out, size, id,
+                                          "alarm settings could not be saved");
+        ctx->alarm_volume = volume;
+        ctx->alarm_ramp = ramp;
+        ctx->alarm_snooze = snooze;
+        (void)alarm_settings_json(ctx, data, sizeof(data));
+        return le_adapter_respond_ok(out, size, id, data);
+    }
+    /* Home Assistant started (playing true) or could not start (false) the
+       music for the music alarms ringing now. */
+    if (!strcmp(cmd, "alarm_music")) {
+        int playing = 0;
+
+        if (!args || json_get_top_level_bool(args, strlen(args), "playing", &playing) != 1)
+            return le_adapter_respond_err(out, size, id, "alarm_music requires playing");
+        if (!local_alarm_ringing(ctx))
+            return le_adapter_respond_ok(out, size, id, "{\"ringing\":false}");
+        if (playing && ctx->music_state != MUSIC_FALLBACK) {
+            ctx->music_state = MUSIC_PLAYING;
+            ctx->music_since_ms = monotonic_ms();
+            audio_ring_stop(ctx);
+        } else if (!playing) {
+            ctx->music_state = MUSIC_FALLBACK;
+            ctx->next_ring_ms = 0;
+        }
+        return le_adapter_respond_ok(out, size, id, "{\"ringing\":true}");
     }
     if (!strcmp(cmd, "sunrise_set")) {
         long long minutes = 0;
@@ -1329,8 +1464,7 @@ static int dispatch(struct context *ctx, const char *cmd, const char *args,
                 "sunrise setting could not be saved");
         /* A change to 0 ends a running fade on the next tick. */
         ctx->sunrise_minutes = (int)minutes;
-        snprintf(data, sizeof(data), "{\"lead_minutes\":%d}",
-                 ctx->sunrise_minutes);
+        (void)alarm_settings_json(ctx, data, sizeof(data));
         return le_adapter_respond_ok(out, size, id, data);
     }
 
@@ -1374,8 +1508,12 @@ static int dispatch(struct context *ctx, const char *cmd, const char *args,
     if (!strcmp(cmd, "add_repeat")) {
         unsigned int created = 0;
         int hour = -1, minute = -1, days = 0;
-        int result;
+        int result, sound;
+        char tag[LE_TIMER_TAG_MAX];
 
+        if (alarm_extras_parse(args, &sound, tag, sizeof(tag)) < 0)
+            return le_adapter_respond_err(out, size, id,
+                "sound must be auto, beep or music, and tag 0-23 of A-Z a-z 0-9 - _");
         if (!args || json_get_int(args, "hour", &hour) != 1 ||
             json_get_int(args, "minute", &minute) != 1 ||
             json_get_int(args, "days", &days) != 1)
@@ -1386,6 +1524,7 @@ static int dispatch(struct context *ctx, const char *cmd, const char *args,
                                            wall_epoch(), &created);
         if (result != LE_TIMER_OK)
             return le_adapter_respond_err(out, size, id, add_error(result));
+        alarm_extras_apply(ctx, created, sound, tag);
         ctx->dirty = 1;
         snprintf(data, sizeof(data), "{\"id\":%u}", created);
         le_log_info("timerd: repeating alarm %u at %02d:%02d days 0x%02x",
@@ -1396,10 +1535,16 @@ static int dispatch(struct context *ctx, const char *cmd, const char *args,
     /* Snooze every ringing alarm for the fixed snooze period. Countdowns are
        not snoozed; a countdown that rings is stopped with dismiss. */
     if (!strcmp(cmd, "snooze")) {
-        int snoozed = le_timer_snooze_ringing(&ctx->timers, wall_epoch());
+        unsigned int ids[LE_TIMER_MAX];
+        struct le_timer copies[LE_TIMER_MAX];
+        int n = alarm_ringing_ids(ctx, ids, copies);
+        int snoozed = le_timer_snooze_ringing_for(&ctx->timers, wall_epoch(),
+                                                  ctx->alarm_snooze * 60);
 
-        if (snoozed)
+        if (snoozed) {
             ctx->dirty = 1;
+            alarm_after_command(ctx, "snoozed", ids, copies, n);
+        }
         snprintf(data, sizeof(data), "{\"snoozed\":%d}", snoozed);
         return le_adapter_respond_ok(out, size, id, data);
     }
@@ -1429,15 +1574,35 @@ static int dispatch(struct context *ctx, const char *cmd, const char *args,
 
     if (!strcmp(cmd, "add_alarm")) {
         unsigned int created = 0;
-        int result;
+        int result, sound;
+        char tag[LE_TIMER_TAG_MAX];
 
-        if (!args || json_get_int(args, "epoch", &value) < 1)
+        if (alarm_extras_parse(args, &sound, tag, sizeof(tag)) < 0)
             return le_adapter_respond_err(out, size, id,
-                                          "add_alarm requires epoch");
+                "sound must be auto, beep or music, and tag 0-23 of A-Z a-z 0-9 - _");
+        /* Or hour and minute: once, at the next such local time. */
+        if (args && json_get_int(args, "epoch", &value) < 1) {
+            int hour = -1, minute = -1;
+            long long due = 0;
+
+            if (json_get_int(args, "hour", &hour) == 1 &&
+                json_get_int(args, "minute", &minute) == 1 && hour >= 0 &&
+                hour <= 23 && minute >= 0 && minute <= 59) {
+                if (le_timer_next_alarm_epoch(wall_epoch(), hour, minute, &due) !=
+                    LE_TIMER_OK)
+                    return le_adapter_respond_err(out, size, id,
+                                                  add_error(LE_TIMER_ERR_CLOCK));
+                value = (int)due;
+            }
+        }
+        if (!args || value < 1)
+            return le_adapter_respond_err(out, size, id,
+                                          "add_alarm requires epoch, or hour and minute");
         result = le_timer_add_alarm(&ctx->timers, value, label, wall_epoch(),
                                     &created);
         if (result != LE_TIMER_OK)
             return le_adapter_respond_err(out, size, id, add_error(result));
+        alarm_extras_apply(ctx, created, sound, tag);
         ctx->dirty = 1;
         snprintf(data, sizeof(data), "{\"id\":%u}", created);
         le_log_info("timerd: alarm %u at %d", created, value);
@@ -1538,6 +1703,14 @@ static int dispatch(struct context *ctx, const char *cmd, const char *args,
             return le_adapter_respond_err(
                 out, size, id, "cancel id must be a positive integer");
         if (id_result > 0) {
+            char kind[16] = "";
+            const struct le_timer *target = le_timer_find(&ctx->timers, timer_id);
+
+            /* "kind":"alarm" (Home Assistant's cancel_alarm) never cancels
+               a countdown or reminder that happens to have that id. */
+            if (args && json_get_string(args, "kind", kind, sizeof(kind)) == 1 &&
+                !strcmp(kind, "alarm") && (!target || !is_alarm(target)))
+                return le_adapter_respond_err(out, size, id, "no such alarm");
             if (le_timer_cancel_at(&ctx->timers, timer_id, monotonic_ms(),
                                    wall_epoch()) !=
                 LE_TIMER_OK)
@@ -1576,6 +1749,9 @@ static int dispatch(struct context *ctx, const char *cmd, const char *args,
         int stopped;
         unsigned int dismiss_id = 0;
         int id_result = args ? json_get_uint(args, "id", &dismiss_id) : 0;
+        unsigned int ids[LE_TIMER_MAX];
+        struct le_timer copies[LE_TIMER_MAX];
+        int n = alarm_ringing_ids(ctx, ids, copies);
 
         if (id_result < 0 || (id_result > 0 && dismiss_id == 0))
             return le_adapter_respond_err(out, size, id,
@@ -1585,8 +1761,10 @@ static int dispatch(struct context *ctx, const char *cmd, const char *args,
         else
             stopped = le_timer_dismiss_all_at(&ctx->timers, wall_epoch()) +
                       remote_dismiss_all(ctx);
-        if (stopped)
+        if (stopped) {
             ctx->dirty = 1;
+            alarm_after_command(ctx, "stopped", ids, copies, n);
+        }
         snprintf(data, sizeof(data), "{\"dismissed\":%d}", stopped);
         return le_adapter_respond_ok(out, size, id, data);
     }
@@ -1659,6 +1837,10 @@ int main(int argc, char **argv)
     ctx.sunrise_path = SUNRISE_STATE_PATH;
     ctx.led_sock = LE_ADAPTER_LED_SOCK;
     ctx.wake_sock = LE_ADAPTER_WAKEWORD_SOCK;
+    ctx.alarm_settings_path = ALARM_SETTINGS_PATH;
+    ctx.alarm_status_path = ALARM_STATUS_PATH;
+    ctx.dnd_path = NULL;
+    ctx.ramp_saved = ctx.ramp_last = -1;
     ctx.listen_fd = -1;
     for (i = 0; i < MAX_CLIENTS; ++i)
         ctx.clients[i] = -1;
@@ -1679,6 +1861,12 @@ int main(int argc, char **argv)
             ctx.wake_sock = argv[++i];
         else if (!strcmp(argv[i], "--led-socket") && i + 1 < argc)
             ctx.led_sock = argv[++i];
+        else if (!strcmp(argv[i], "--alarm-settings") && i + 1 < argc)
+            ctx.alarm_settings_path = argv[++i];
+        else if (!strcmp(argv[i], "--alarm-status") && i + 1 < argc)
+            ctx.alarm_status_path = argv[++i];
+        else if (!strcmp(argv[i], "--dnd") && i + 1 < argc)
+            ctx.dnd_path = argv[++i];
         else if (!strcmp(argv[i], "--foreground"))
             continue;
         else if (argv[i][0] == '-' && strncmp(argv[i], "--verbose", 9) &&
@@ -1694,6 +1882,7 @@ int main(int argc, char **argv)
 
     le_timer_set_init(&ctx.timers);
     (void)sunrise_load(&ctx);
+    alarm_settings_load(&ctx);
 
     ctx.listen_fd = le_adapter_listen(ctx.socket_path);
     if (ctx.listen_fd < 0) {
@@ -1726,16 +1915,31 @@ int main(int argc, char **argv)
         if (!ctx.state_loaded && now_epoch >= LE_TIMER_CLOCK_VALID_EPOCH)
             (void)state_load(&ctx);
         zone_follow(&ctx);
-        count = le_timer_step(&ctx.timers, now_ms, now_epoch, fired,
-                              LE_TIMER_MAX);
+        {
+            /* A ring that ran its course with nobody stopping it is missed. */
+            unsigned int was[LE_TIMER_MAX];
+            struct le_timer copies[LE_TIMER_MAX];
+            int n = alarm_ringing_ids(&ctx, was, copies), k;
+
+            count = le_timer_step(&ctx.timers, now_ms, now_epoch, fired,
+                                  LE_TIMER_MAX);
+            for (k = 0; k < n; ++k)
+                if (!alarm_still_ringing(&ctx, was[k]))
+                    alarm_event(&ctx, "missed", &copies[k]);
+        }
         if (count > 0) {
             int k;
 
             for (k = 0; k < count; ++k) {
+                const struct le_timer *due;
+
                 if (le_timer_is_reminder(&ctx.timers, fired[k])) {
                     announce_reminder(&ctx, fired[k], now_epoch);
                     continue;
                 }
+                due = le_timer_find(&ctx.timers, fired[k]);
+                if (due && is_alarm(due))
+                    alarm_event(&ctx, "ringing", due);
                 le_log_info("timerd: timer %u is due", fired[k]);
                 /* Ring at once rather than waiting out a period. */
                 ctx.next_ring_ms = 0;
@@ -1743,6 +1947,7 @@ int main(int argc, char **argv)
             ctx.dirty = 1;
         }
         ring_tick(&ctx, now_ms);
+        alarm_ramp_tick(&ctx, monotonic_ms());
         sunrise_tick(&ctx, now_epoch);
         stop_hold_tick(&ctx, monotonic_ms());
         led_timer_tick(&ctx, monotonic_ms());
@@ -1751,6 +1956,8 @@ int main(int argc, char **argv)
         now_ms = monotonic_ms();
         now_epoch = wall_epoch();
         save_if_dirty(&ctx, now_ms, now_epoch);
+        if (ctx.state_loaded)
+            alarm_status_tick(&ctx);
 
         fds[0].fd = ctx.listen_fd;
         fds[0].events = POLLIN;
@@ -1784,6 +1991,8 @@ int main(int argc, char **argv)
             if (until_led < timeout)
                 timeout = until_led;
         }
+        if (local_alarm_ringing(&ctx) && timeout > ALARM_RAMP_STEP_MS)
+            timeout = ALARM_RAMP_STEP_MS;
         if (ringing_count(&ctx) > 0) {
             long long until_ring = ctx.next_ring_ms - now_ms;
 

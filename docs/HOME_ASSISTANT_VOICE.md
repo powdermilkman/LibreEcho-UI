@@ -535,7 +535,8 @@ value).
 | 226-227 | Action button press and long press | selects | web config `button_action`, `button_action_long` |
 | 228 | Knock commands | switch | web config `knock_commands` |
 | 229-234 | Sound events, voice heard, room level, sound activity, speech text sensors, Bluetooth proxy | switches | web config (the Home Assistant options) |
-| 237 | Sunrise alarm lead | number 0-30 min (0 off, else 5-30) | timerd (`sunrise_set`) |
+| 237 | Sunrise alarm lead | number 0-30 min (0 off, else 5-30; 15 by default) | timerd (`sunrise_set`) |
+| 256-258 | Alarm volume, alarm volume ramp, snooze length | numbers 0-100 % (50; 0 keeps the volume), 0-300 s (60), 1-30 min (9) | timerd (`alarm_settings_set`) |
 | 238-240 | Auto restart for updates, auto restart when, auto restart idle time | switch (on), select When idle / During Do not disturb (Do not disturb), number 5-240 min (30) | web config `auto_restart_updates`, `auto_restart_window`, `auto_restart_idle_minutes` |
 | 241 | Music style | select Lively / Tide / Breathe / Drift (Lively) | ledd `set_music_style` |
 
@@ -548,6 +549,32 @@ Home Assistant options changes which entities exist, so the connection
 restarts once and Home Assistant lists the entities again. The web daemon
 reads the button and noise suppression keys back from the file before each
 request, so a change from Home Assistant is not undone by a later web save.
+
+### Wake-up alarms
+
+Alarms live on the Echo (timerd), so they ring without Home Assistant or the
+network. Home Assistant sees and sets them through these entities (keys
+250-259; 256-258 are the household settings above):
+
+| Key | Entity | What it does |
+| --- | --- | --- |
+| 250 | Next alarm (text sensor, timestamp) | The next pending alarm, ISO 8601 UTC; unknown when none is set |
+| 251 | Alarm (event) | `ringing`, `snoozed`, `stopped` (someone stopped it), `missed` (it rang out) |
+| 252 | Snooze alarm (button) | Snoozes every ringing alarm for the snooze length |
+| 255 | Alarms (diagnostic text sensor) | Every alarm as `id:HHMM:days:sound:state:tag`, `;` between them; days a hex mask (bit 0 Sunday, `00` once), sound `a`/`b`/`m` (auto, beep, music), state `p`/`r`/`z` (pending, ringing, snoozed); cut at an alarm to fit 255 bytes |
+| 253 | `set_alarm(epoch, hour, minute, days, sound, tag, label)` | `epoch` > 0 rings once at that instant; else `hour:minute` on `days` (mask), or once at the next such time when `days` is 0. `sound` auto, beep or music; `tag` up to 23 of A-Z a-z 0-9 - _ for the integration's own copy |
+| 254 | `cancel_alarm(id)` | Cancels that alarm (never a timer or reminder) |
+| 259 | `alarm_music(playing)` | Home Assistant started (true) or could not start (false) the music for the music alarm ringing here |
+
+While an alarm rings the volume ramps from a quarter of the alarm volume to it
+and returns afterwards; the ring is the owner's own ring sound when one is set
+(sound auto) or the two-tone beep (beep). A music alarm stays silent for 10
+seconds while Home Assistant starts Music Assistant on this Echo and calls
+`alarm_music(true)`; without that call, or after 3 minutes of music with
+nobody stopping it, the Echo rings its own sound too. Music alarms ring for 10
+minutes before they count as missed, others for 5. Stopping an alarm (stop
+word, knock, the Stop alarms and timers button) ends a running Do not disturb
+schedule early; a manual Do not disturb stays on.
 
 ### Restart to finish an update
 

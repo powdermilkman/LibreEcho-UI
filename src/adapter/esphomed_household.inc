@@ -1,4 +1,4 @@
-/* Household settings as Home Assistant entities (keys 200-241, and 140 for auto ring brightness).
+/* Household settings as Home Assistant entities (keys 200-241, 256-258 for wake-up alarms, and 140 for auto ring brightness).
  *
  * ha-libreecho keeps one household value per setting and pushes it to every
  * Echo that follows it (its Settings tab). These are the settings that only the
@@ -76,7 +76,11 @@ static const struct hs_def hs_defs[]={
  {232,"sound_activity_sensor","Sound activity sensor","mdi:bed-clock",HS_SWITCH,HS_CFG_BOOL,"esphome_sound_activity_sensor",0,1,0,1,"",NULL,NULL,0,1},
  {233,"speech_text_sensors","Speech text sensors","mdi:message-text-outline",HS_SWITCH,HS_CFG_BOOL,"esphome_speech_text_sensors",0,1,0,1,"",NULL,NULL,0,1},
  {234,"bluetooth_proxy","Bluetooth proxy","mdi:bluetooth",HS_SWITCH,HS_CFG_BOOL,"esphome_bluetooth_proxy",0,1,0,1,"",NULL,NULL,0,1},
- {237,"sunrise_alarm_lead","Sunrise alarm lead","mdi:weather-sunset-up",HS_NUMBER,HS_TIMER,"lead_minutes",0,30,0,1,"min",NULL,NULL,0,0},
+ {237,"sunrise_alarm_lead","Sunrise alarm lead","mdi:weather-sunset-up",HS_NUMBER,HS_TIMER,"lead_minutes",0,30,15,1,"min",NULL,NULL,0,0},
+ /* Wake-up alarms (timerd_alarm.inc): volume 0 keeps the volume as it is. */
+ {256,"alarm_volume","Alarm volume","mdi:volume-high",HS_NUMBER,HS_TIMER,"volume",0,100,50,1,"%",NULL,NULL,0,0},
+ {257,"alarm_volume_ramp","Alarm volume ramp","mdi:trending-up",HS_NUMBER,HS_TIMER,"ramp_seconds",0,300,60,1,"s",NULL,NULL,0,0},
+ {258,"snooze_length","Snooze length","mdi:alarm-snooze",HS_NUMBER,HS_TIMER,"snooze_minutes",1,30,9,1,"min",NULL,NULL,0,0},
  /* Restart to finish an installed update (auto_restart.h, esphomed_auto_restart.inc). */
  {238,"auto_restart_for_updates","Auto restart for updates","mdi:restart",HS_SWITCH,HS_CFG_BOOL,"auto_restart_updates",0,1,AUTO_RESTART_DEFAULT_ON,1,"",NULL,NULL,0,0},
  {239,"auto_restart_when","Auto restart when","mdi:restart-alert",HS_SELECT,HS_CFG_STR,"auto_restart_window",0,0,AUTO_RESTART_DEFAULT_WINDOW,1,"",HS_OPTS(hs_restart_opts,hs_restart_labels),0},
@@ -135,7 +139,7 @@ static void hs_led_status(const char *rx){int x;char s[16];
   else{x=json_get_string(rx,d->field,s,sizeof s)>0?hs_option(i,s):-1;hs_set(i,x<0?d->def:x);}}
  hs_sync();}
 static void hs_wake_status(const char *rx){int x;for(unsigned i=0;i<HS_COUNT;i++)if(hs_defs[i].src==HS_WAKE&&json_get_int(rx,hs_defs[i].field,&x)>0&&x>=hs_defs[i].lo&&x<=hs_defs[i].hi)hs_set(i,x);hs_sync();}
-static void hs_timer_status(const char *rx){long long v;for(unsigned i=0;i<HS_COUNT;i++)if(hs_defs[i].src==HS_TIMER&&json_get_int64(rx,"lead_minutes",&v)>0&&v>=0&&v<=30)hs_set(i,(int)v);hs_sync();}
+static void hs_timer_status(const char *rx){long long v;for(unsigned i=0;i<HS_COUNT;i++)if(hs_defs[i].src==HS_TIMER&&json_get_int64(rx,hs_defs[i].field,&v)>0&&v>=hs_defs[i].lo&&v<=hs_defs[i].hi)hs_set(i,(int)v);hs_sync();}
 /* Every settings poll: the web configuration, dnd.json and timerd (audiod, ledd and waked answer their own status polls). */
 static void hs_poll(void){hs_config_poll();hs_from_dnd();hs_sync();}
 /* timerd's sunrise lead changes rarely: asked every 30 s, and only while most job slots are free, so the poll
@@ -167,7 +171,7 @@ static int hs_apply(unsigned i,int v){const struct hs_def *d=&hs_defs[i];char ar
  case HS_BOOST:snprintf(args,sizeof args,"{\"boost_db\":%s}",d->opts[v]);return hs_send(S.audio_path,"set_boost",args,i,v);
  case HS_EQ_PRESET:case HS_EQ_BAND:return hs_eq_write(i,v);
  case HS_WAKE:snprintf(args,sizeof args,"{\"sensitivity\":%d}",v);return hs_send(S.wake_path,"set_stop_sensitivity",args,i,v);
- case HS_TIMER:snprintf(args,sizeof args,"{\"lead_minutes\":%d}",v);return hs_send(S.timer_path,"sunrise_set",args,i,v);
+ case HS_TIMER:snprintf(args,sizeof args,"{\"%s\":%d}",d->field,v);return hs_send(S.timer_path,strcmp(d->field,"lead_minutes")?"alarm_settings_set":"sunrise_set",args,i,v);
  case HS_LED:
   if(!strcmp(d->field,"idle_mode")||!strcmp(d->field,"idle_auto_off")){int m=hs_index(218),o=hs_index(219);
    int mode=!strcmp(d->field,"idle_mode")?v:(H.known[m]?H.value[m]:hs_defs[m].def),off=!strcmp(d->field,"idle_auto_off")?v:(H.known[o]?H.value[o]:-1);
@@ -184,7 +188,7 @@ static int hs_apply(unsigned i,int v){const struct hs_def *d=&hs_defs[i];char ar
 static int hs_command(unsigned type,const void *p,size_t n){int i=hs_index((unsigned)ep_get_uint(p,n,1,0)),v;if(i<0)return 1;const struct hs_def *d=&hs_defs[i];
  if(type==33){if(d->type!=HS_SWITCH)return -1;v=!!ep_get_uint(p,n,2,0);}
  else if(type==51){uint32_t bits=(uint32_t)ep_get_uint(p,n,2,0);float f;memcpy(&f,&bits,4);if(d->type!=HS_NUMBER||!isfinite(f))return -1;f*=(float)d->scale;
-  if(f!=truncf(f)||f<(float)d->lo||f>(float)d->hi||(d->src==HS_TIMER&&f>0&&f<5)){hs_resend((unsigned)i);return 0;}v=(int)f;}
+  if(f!=truncf(f)||f<(float)d->lo||f>(float)d->hi||(d->src==HS_TIMER&&!strcmp(d->field,"lead_minutes")&&f>0&&f<5)){hs_resend((unsigned)i);return 0;}v=(int)f;}
  else if(type==54){char label[48];if(d->type!=HS_SELECT||ep_get_text(p,n,2,label,sizeof label))return -1;v=-1;for(unsigned k=0;k<d->nopts;k++)if(!strcmp(label,d->labels[k]))v=(int)k;if(v<0){hs_resend((unsigned)i);return 0;}}
  else return 1;
  if(hs_apply((unsigned)i,v)<0){fprintf(stderr,"esphomed: %s could not be changed\n",d->id);hs_resend((unsigned)i);return 0;}

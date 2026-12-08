@@ -2929,6 +2929,48 @@ static int timer_sunrise_set(struct le_backend *b, int minutes)
     return rc;
 }
 
+/* Wake-up alarm settings; timerd validates and keeps them. */
+static int alarm_settings(struct le_backend *b, int volume, int ramp,
+                          int snooze, int *out)
+{
+    char response[LE_ADAPTER_MSG_MAX];
+    char args[96];
+    long long v[3] = {0, 0, 0};
+    int rc, used = 0;
+    (void)b;
+
+    if (volume > 100 || ramp > 300 || snooze == 0 || snooze > 30)
+        return LE_INVALID;
+    args[0] = '{';
+    args[1] = '\0';
+    used = 1;
+    if (volume >= 0)
+        used += snprintf(args + used, sizeof(args) - (size_t)used, "\"volume\":%d,", volume);
+    if (ramp >= 0)
+        used += snprintf(args + used, sizeof(args) - (size_t)used, "\"ramp_seconds\":%d,", ramp);
+    if (snooze > 0)
+        used += snprintf(args + used, sizeof(args) - (size_t)used, "\"snooze_minutes\":%d,", snooze);
+    if (used > 1)
+        args[used - 1] = '}';
+    else
+        snprintf(args, sizeof(args), "{}");
+    rc = adapter_command(LE_ADAPTER_TIMER_SOCK,
+                         used > 1 ? "alarm_settings_set" : "alarm_settings_get",
+                         args, response, sizeof(response));
+    if (rc != LE_OK)
+        return rc;
+    if (json_get_int64_top_level(response, "volume", &v[0]) != 1 ||
+        json_get_int64_top_level(response, "ramp_seconds", &v[1]) != 1 ||
+        json_get_int64_top_level(response, "snooze_minutes", &v[2]) != 1)
+        return LE_IO;
+    if (out) {
+        out[0] = (int)v[0];
+        out[1] = (int)v[1];
+        out[2] = (int)v[2];
+    }
+    return LE_OK;
+}
+
 static int timer_cancel(struct le_backend *b, unsigned id)
 {
     char response[LE_ADAPTER_MSG_MAX];
@@ -3829,7 +3871,8 @@ static const struct le_backend_ops ops = {
     led_music_style,
     playback_transport,
     microphone_dev,
-    led_auto_brightness
+    led_auto_brightness,
+    alarm_settings
 };
 
 int le_linux_create(struct le_backend *b, const char *cfg)

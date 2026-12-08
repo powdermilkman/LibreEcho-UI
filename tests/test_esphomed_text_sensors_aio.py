@@ -16,7 +16,8 @@ class PinnedText(SpeechText):
      (70,'last_wake_word','Last wake word','mdi:account-voice'),
      (71,'last_transcript','Last transcript','mdi:microphone-message'),
      (72,'last_reply','Last reply','mdi:message-reply-text'),
-     (85,'room_eq_filters','Room EQ filters','mdi:sine-wave'),(184,'intercom','Intercom','mdi:phone-in-talk')])
+     (85,'room_eq_filters','Room EQ filters','mdi:sine-wave'),(184,'intercom','Intercom','mdi:phone-in-talk'),
+     (250,'next_alarm','Next alarm','mdi:alarm'),(255,'alarms','Alarms','mdi:alarm-multiple')])
     states=[];client.subscribe_states(lambda s:states.append(s) if isinstance(s,TextSensorState) else None)
     end=time.monotonic()+2
     while len(states)<4 and time.monotonic()<end:await asyncio.sleep(.02)

@@ -260,7 +260,9 @@ static int timer_snooze_mock(struct le_backend*b,int*snoozed){struct mock_state*
    ring-state transition here stands in for timerd's announcement. */
 static int timer_add_reminder_mock(struct le_backend*b,int hour,int minute,unsigned days,const char*label,unsigned*id){struct mock_state*m=M(b);struct le_timer_entry*e;long long due;long long remaining;if(hour<0||hour>23||minute<0||minute>59||(days&~0x7fU))return LE_INVALID;if(days?le_timer_next_repeat_epoch((long long)time(0),hour,minute,days,&due)!=LE_TIMER_OK:le_timer_next_alarm_epoch((long long)time(0),hour,minute,&due)!=LE_TIMER_OK)return LE_INVALID;if(m->timer_count>=(int)(sizeof(m->timers)/sizeof(m->timers[0])))return LE_BUSY;remaining=due-(long long)time(0);e=&m->timers[m->timer_count++];memset(e,0,sizeof(*e));e->id=m->next_timer_id++;strcpy(e->kind,"reminder");strcpy(e->state,"pending");e->seconds_remaining=(long)remaining;e->repeat_days=days;e->hour=hour;e->minute=minute;m->timer_due[m->timer_count-1]=mock_timer_now_ms()+remaining*1000LL;if(label)snprintf(e->label,sizeof(e->label),"%s",label);if(id)*id=e->id;return LE_OK;}
 /* Sunrise lead time on the mock: kept per process, as the mock has no disk. */
-static int mock_sunrise_minutes;
+static int mock_sunrise_minutes=15;
+static int mock_alarm[3]={50,60,9};
+static int alarm_settings_mock(struct le_backend*b,int v,int r,int s,int*out){(void)b;if((v>100)||(r>300)||(s==0||s>30))return LE_INVALID;if(v>=0)mock_alarm[0]=v;if(r>=0)mock_alarm[1]=r;if(s>0)mock_alarm[2]=s;if(out)memcpy(out,mock_alarm,sizeof mock_alarm);return LE_OK;}
 static int timer_sunrise_get_mock(struct le_backend*b,int*minutes){(void)b;if(minutes)*minutes=mock_sunrise_minutes;return LE_OK;}
 static int timer_sunrise_set_mock(struct le_backend*b,int minutes){(void)b;if(minutes!=0&&(minutes<5||minutes>30))return LE_INVALID;mock_sunrise_minutes=minutes;return LE_OK;}
 static int timer_cancel_mock(struct le_backend*b,unsigned id){struct mock_state*m=M(b);int i;mock_timers_tick(m);for(i=0;i<m->timer_count;i++){if(m->timers[i].id!=id)continue;if(strcmp(m->timers[i].state,"pending"))return LE_INVALID;memmove(&m->timers[i],&m->timers[i+1],(size_t)(m->timer_count-i-1)*sizeof(m->timers[0]));memmove(&m->timer_due[i],&m->timer_due[i+1],(size_t)(m->timer_count-i-1)*sizeof(m->timer_due[0]));--m->timer_count;return LE_OK;}return LE_INVALID;}
@@ -338,5 +340,6 @@ static const struct le_backend_ops ops={destroy,status,device,audio,volume,gain,
  playback_transport_mock,
  microphone_dev_mock,
 
- led_auto_brightness_mock};
+ led_auto_brightness_mock,
+ alarm_settings_mock};
 int le_mock_create(struct le_backend*b,const char*mock,const char*cfg,unsigned seed){struct mock_state*m=calloc(1,sizeof(*m));if(!m)return LE_IO;defaults(m,seed);load_profile(m,mock,seed);if(cfg){strncpy(m->config_path,cfg,sizeof(m->config_path)-1);load(m,cfg);}b->data=m;b->ops=&ops;return LE_OK;}

@@ -1919,6 +1919,85 @@
       }
     }
   },
+    "/alarms/settings": {
+      "get": {
+        "tags": [
+          "Timers"
+        ],
+        "summary": "Read the wake-up alarm settings",
+        "description": "volume (0-100; 0 keeps the volume as it is), ramp_seconds (0-300) and snooze_minutes (1-30). Defaults 50, 60 and 9.",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Success"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Timers"
+        ],
+        "summary": "Set the wake-up alarm settings",
+        "description": "Send any of volume, ramp_seconds and snooze_minutes as single top-level integers; the others keep their values. Out of range, unknown or duplicated members return 400 and change nothing.",
+        "security": [
+          {
+            "BearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Csrf"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "minProperties": 1,
+                "additionalProperties": false,
+                "properties": {
+                  "volume": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 100
+                  },
+                  "ramp_seconds": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 300
+                  },
+                  "snooze_minutes": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 30
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/Success"
+          },
+          "400": {
+            "$ref": "#/components/responses/Error"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error"
+          }
+        }
+      }
+    },
     "/alarms/sunrise": {
       "get": {
         "tags": [

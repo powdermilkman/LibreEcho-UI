@@ -34,6 +34,7 @@ int le_set_led_auto_brightness(struct le_backend*b,int v){return b&&b->ops->led_
 int le_recovery_configure(struct le_backend*b,int e,int a,int t){return b&&b->ops->recovery_configure?b->ops->recovery_configure(b,e,a,t):LE_NOT_SUPPORTED;}
 int le_recovery_prepare(struct le_backend*b,char*out,size_t n){return b&&b->ops->recovery_prepare?b->ops->recovery_prepare(b,out,n):LE_NOT_SUPPORTED;}
 int le_recovery_stop(struct le_backend*b){return b&&b->ops->recovery_stop?b->ops->recovery_stop(b):LE_NOT_SUPPORTED;}
+int le_alarm_settings(struct le_backend*b,int v,int r,int s,int*out){return b&&b->ops->alarm_settings?b->ops->alarm_settings(b,v,r,s,out):LE_NOT_SUPPORTED;}
 int le_get_alarm_sunrise(struct le_backend*b,int*m){return b&&b->ops->timer_sunrise_get?b->ops->timer_sunrise_get(b,m):LE_NOT_SUPPORTED;} int le_set_alarm_sunrise(struct le_backend*b,int m){return b&&b->ops->timer_sunrise_set?b->ops->timer_sunrise_set(b,m):LE_NOT_SUPPORTED;}
 int le_set_owner_eq(struct le_backend*b,const char*preset,const int halves[4]){const char*canonical;if(!halves||!le_eq_valid_halves(halves))return LE_INVALID;canonical=le_eq_canonical_preset(preset,halves);if(!canonical)return LE_INVALID;return b&&b->ops->owner_eq?b->ops->owner_eq(b,canonical,halves):LE_NOT_SUPPORTED;}
 int le_set_room_eq(struct le_backend*b,const struct le_room_eq*r){if(!r||!le_room_valid(r))return LE_INVALID;return b&&b->ops->room_eq?b->ops->room_eq(b,r):LE_NOT_SUPPORTED;}

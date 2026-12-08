@@ -1617,6 +1617,9 @@ try{t=await api('/timers')}catch(error){if(state.page!=='Timers'||generation!==s
  /* Alarms have their own list with the clock time (the server supplies it in
     the device zone); the countdown table keeps countdowns only. */
  const alarms=(t.timers||[]).filter(x=>x.kind==='alarm');
+ /* Wake-up settings are read once per visit; edits are kept across the one-second refresh. */
+ if(state.alarmSettings===undefined){state.alarmSettings=null;api('/alarms/settings').then(v=>{state.alarmSettings=v}).catch(()=>{})}
+ const as=state.alarmDraft||state.alarmSettings;
  const reminders=(t.timers||[]).filter(x=>x.kind==='reminder');
  const countdowns=(t.timers||[]).filter(x=>x.kind!=='alarm'&&x.kind!=='reminder');
  const rows=countdowns.map(x=>`<tr><td>${esc(x.label||'Timer')}</td><td>${x.state==='ringing'?'<strong>ringing</strong>':esc(sayLeft(x.seconds_remaining))}</td><td class="right">${x.state==='pending'?`<button class="link-btn" data-cancel="${x.id}">Cancel</button>`:''}</td></tr>`).join('');
@@ -1640,7 +1643,8 @@ try{t=await api('/timers')}catch(error){if(state.page!=='Timers'||generation!==s
    (alarms.length
      ?`<table class="data-table"><thead><tr><th>Time</th><th>Name</th><th>Repeat</th><th>Status</th><th></th></tr></thead><tbody>${alarmRows}</tbody></table>`
      :`<div class="empty-state"><p>No alarms set.</p></div>`)
-   +`<label class="field"><span>Time (24-hour)</span><input id="alarm-time" type="time" value="07:00"></label><label class="field"><span>Repeat</span><select id="alarm-days"><option value="">Once</option><option value="daily">Every day</option><option value="weekdays">Weekdays</option><option value="weekends">Weekends</option></select></label><label class="field"><span>Name (optional)</span><input id="alarm-label" type="text" placeholder="wake up"></label><div class="button-row">${action('Set alarm','add-alarm','primary-btn')}</div><p class="muted">An alarm rings at the next time that clock reading comes round, in the device time zone, and survives a restart. A repeating alarm keeps its days after it rings. Snooze gives it another five minutes. Alarms can also be set by voice: “set an alarm for 7am”.</p>`)}</div>`;
+   +`<label class="field"><span>Time (24-hour)</span><input id="alarm-time" type="time" value="07:00"></label><label class="field"><span>Repeat</span><select id="alarm-days"><option value="">Once</option><option value="daily">Every day</option><option value="weekdays">Weekdays</option><option value="weekends">Weekends</option></select></label><label class="field"><span>Name (optional)</span><input id="alarm-label" type="text" placeholder="wake up"></label><div class="button-row">${action('Set alarm','add-alarm','primary-btn')}</div><p class="muted">An alarm rings at the next time that clock reading comes round, in the device time zone, and survives a restart. A repeating alarm keeps its days after it rings. Snooze gives it another few minutes, as set below. Alarms can also be set by voice: “set an alarm for 7am”.</p>`)}
+  ${as?panel('Wake-up',`<label class="field"><span>Alarm volume (%)</span><input id="alarm-volume" type="number" min="0" max="100" value="${+as.volume}"></label><label class="field"><span>Volume ramp (seconds)</span><input id="alarm-ramp" type="number" min="0" max="300" value="${+as.ramp_seconds}"></label><label class="field"><span>Snooze length (minutes)</span><input id="alarm-snooze" type="number" min="1" max="30" value="${+as.snooze_minutes}"></label><div class="button-row">${action('Save wake-up settings','save-alarm-settings','primary-btn')}</div><p class="muted">An alarm starts at a quarter of the alarm volume and rises to it over the ramp, then the volume goes back to where it was. Alarm volume 0 keeps the volume as it is. Turning the volume up or down while it rings keeps your choice. Home Assistant can set these for every Echo.</p>`):''}</div>`;
  restoreTimerForm(liveDraft);
  $('#add-timer').onclick=()=>{
   const minutes=+$('#timer-minutes').value,label=$('#timer-label').value||'';
@@ -1659,7 +1663,11 @@ $('#add-alarm').onclick=()=>{
   const days=$('#alarm-days')?.value||'';
   post('/alarms',days?{time,label,days}:{time,label},'Alarm set')};
  const stop=$('#dismiss-timers');if(stop)stop.onclick=()=>post('/timers/dismiss',{},'Stopped');
- const snooze=$('#snooze-alarms');if(snooze)snooze.onclick=()=>post('/alarms/snooze',{},'Alarm snoozed for five minutes');
+ const snooze=$('#snooze-alarms');if(snooze)snooze.onclick=()=>post('/alarms/snooze',{},'Alarm snoozed');
+ ['#alarm-volume','#alarm-ramp','#alarm-snooze'].forEach(id=>{const el=$(id);if(el)el.oninput=()=>{state.alarmDraft={volume:$('#alarm-volume').value,ramp_seconds:$('#alarm-ramp').value,snooze_minutes:$('#alarm-snooze').value}}});
+ const saveAlarm=$('#save-alarm-settings');if(saveAlarm)saveAlarm.onclick=async()=>{const body={volume:+$('#alarm-volume').value,ramp_seconds:+$('#alarm-ramp').value,snooze_minutes:+$('#alarm-snooze').value};
+  if(!(body.volume>=0&&body.volume<=100&&body.ramp_seconds>=0&&body.ramp_seconds<=300&&body.snooze_minutes>=1&&body.snooze_minutes<=30)){toast('Volume 0-100, ramp 0-300 seconds, snooze 1-30 minutes',true);return}
+  try{state.alarmSettings=await api('/alarms/settings',{method:'PUT',body:JSON.stringify(body)});state.alarmDraft=null;toast('Wake-up settings saved')}catch(e){toast(e.message||'Wake-up settings could not be saved',true)}};
  content.querySelectorAll('[data-cancel]').forEach(b=>{b.onclick=()=>del('/timers/'+b.dataset.cancel,'Timer cancelled')});
  content.querySelectorAll('[data-cancel-alarm]').forEach(b=>{b.onclick=()=>del('/alarms/'+b.dataset.cancelAlarm,'Alarm cancelled')});
 content.querySelectorAll('[data-cancel-reminder]').forEach(b=>{b.onclick=()=>del('/timers/'+b.dataset.cancelReminder,'Reminder cancelled')});

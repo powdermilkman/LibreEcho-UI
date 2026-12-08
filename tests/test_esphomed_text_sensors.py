@@ -36,7 +36,7 @@ class TextSensors(Daemon):
 
 class WakeWordOnly(TextSensors):
  def test_only_wake_word_is_listed_and_published_by_default(self):
-  self.assertEqual(self.listing(),[WAKE,ROOM_EQ_TEXT,INTERCOM])
+  self.assertEqual(self.listing(),[WAKE,ROOM_EQ_TEXT,INTERCOM,250,255])
   self.s.sendall(frame(20));self.assertEqual(self.texts(1),[(WAKE,'',True)])
   self.adapters['wake'].wait_streams();self.adapters['wake'].wake(100)
   self.assertEqual(self.texts(1),[(WAKE,'Alexa',False)])
@@ -52,7 +52,7 @@ class SpeechText(TextSensors):
  config_fields=dict(BASE,esphome_speech_text_sensors=True)
 
  def test_speech_sensors_are_listed_and_follow_the_turn(self):
-  self.assertEqual(self.listing(),[WAKE,TRANSCRIPT,REPLY,ROOM_EQ_TEXT,INTERCOM])
+  self.assertEqual(self.listing(),[WAKE,TRANSCRIPT,REPLY,ROOM_EQ_TEXT,INTERCOM,250,255])
   self.s.sendall(frame(20));self.assertEqual(self.texts(3),[(WAKE,'',True),(TRANSCRIPT,'',True),(REPLY,'',True)])
   self.turn();self.assertEqual(self.texts(1),[(WAKE,'Alexa',False)])
   self.s.sendall(frame(92,num(1,4)+text(2,text(1,'text')+text(2,'turn on the lamp'))))

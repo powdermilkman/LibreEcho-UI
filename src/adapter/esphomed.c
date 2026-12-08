@@ -830,6 +830,9 @@ static const struct service_arg spoken_audio_args[]={{"active",SERVICE_ARG_BOOL}
 static const struct service_arg install_wake_model_args[]={{"name",SERVICE_ARG_STRING},{"manifest",SERVICE_ARG_STRING},{"model_url",SERVICE_ARG_STRING},{"sha256",SERVICE_ARG_STRING},{"select",SERVICE_ARG_BOOL}};
 static const struct service_arg delete_wake_model_args[]={{"name",SERVICE_ARG_STRING}};
 static const struct service_arg sleep_timer_args[]={{"minutes",SERVICE_ARG_INT},{"fade_seconds",SERVICE_ARG_INT}};
+static const struct service_arg set_alarm_args[]={{"epoch",SERVICE_ARG_INT},{"hour",SERVICE_ARG_INT},{"minute",SERVICE_ARG_INT},{"days",SERVICE_ARG_INT},{"sound",SERVICE_ARG_STRING},{"tag",SERVICE_ARG_STRING},{"label",SERVICE_ARG_STRING}};
+static const struct service_arg cancel_alarm_args[]={{"id",SERVICE_ARG_INT}};
+static const struct service_arg alarm_music_args[]={{"playing",SERVICE_ARG_BOOL}};
 static const struct user_service user_services[]={
  {"announce",SERVICE_ANNOUNCE_KEY,announce_args,NELEM(announce_args)},
  {"play_sound",SERVICE_PLAY_SOUND_KEY,play_sound_args,NELEM(play_sound_args)},
@@ -847,7 +850,10 @@ static const struct user_service user_services[]={
  {"set_inbox",INBOX_SET_KEY,set_inbox_args,NELEM(set_inbox_args)},
  {"set_spoken_audio",SPOKEN_AUDIO_KEY,spoken_audio_args,NELEM(spoken_audio_args)},
  {"install_wake_model",INSTALL_WAKE_MODEL_KEY,install_wake_model_args,NELEM(install_wake_model_args)},
- {"delete_wake_model",DELETE_WAKE_MODEL_KEY,delete_wake_model_args,NELEM(delete_wake_model_args)}};
+ {"delete_wake_model",DELETE_WAKE_MODEL_KEY,delete_wake_model_args,NELEM(delete_wake_model_args)},
+ {"set_alarm",253U,set_alarm_args,NELEM(set_alarm_args)},
+ {"cancel_alarm",254U,cancel_alarm_args,NELEM(cancel_alarm_args)},
+ {"alarm_music",259U,alarm_music_args,NELEM(alarm_music_args)}};
 /* ListEntitiesServicesResponse: name, key, then one ListEntitiesServicesArgument (name, type) per argument. */
 static void services_list(struct client *c){for(unsigned i=0;i<NELEM(user_services);i++){unsigned char b[256];struct ep_writer w={b,sizeof b,0,0};ep_string(&w,1,user_services[i].name);ep_fixed32(&w,2,user_services[i].key);
  for(unsigned a=0;a<user_services[i].count;a++){unsigned char x[64];struct ep_writer n={x,sizeof x,0,0};ep_string(&n,1,user_services[i].args[a].name);ep_uint(&n,2,user_services[i].args[a].type);ep_bytes(&w,3,n.data,n.length);}
@@ -884,9 +890,11 @@ static int room_eq_set(int enabled,const char *list){char args[LE_ROOM_LIST_MAX+
 static int svc_ambient_name(const char *s){size_t n=strlen(s);if(!n||n>15||!strcmp(s,"all"))return 0;for(size_t i=0;i<n;i++){char c=s[i];if(!((c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_'))return 0;}return 1;}
 static void wake_install_start(const char *name,const char *manifest,const char *url,const char *sha,int select);
 static void wake_list_refresh(int force);
-static int service_execute(const void *p,size_t n){struct svc_value v[5];unsigned count=0;unsigned key=(unsigned)ep_get_uint(p,n,1,0);
+#include "esphomed_alarm.inc"
+static int service_execute(const void *p,size_t n){struct svc_value v[7];unsigned count=0;unsigned key=(unsigned)ep_get_uint(p,n,1,0);
  char text[SERVICE_TEXT_MAX+1],escaped[2*SERVICE_TEXT_MAX+16],args[2*SERVICE_TEXT_MAX+64];
  if(service_call(p,n,v,NELEM(v),&count))return -1;
+ {int r=alarm_service(key,v,count);if(r<=0)return r;}
  if(key==SERVICE_ANNOUNCE_KEY){if(count!=1||svc_text(&v[0],text,sizeof text)||!svc_plain_text(text)){fprintf(stderr,"esphomed: announce refused: text must be 1 to %u bytes with no control characters\n",SERVICE_TEXT_MAX);return -1;}
   if(S.turn||S.playing||S.ic_phase>=2)return 0;json_escape(escaped,sizeof escaped,text);snprintf(args,sizeof args,"{\"text\":\"%s\"}",escaped);return job(S.audio_path,"speak",args,0,0)?-1:0;}
  if(key==SERVICE_PLAY_SOUND_KEY){char name[SERVICE_NAME_MAX+2];if(count!=1||svc_text(&v[0],name,sizeof name)||!svc_sound_name(name))return -1;
@@ -1029,6 +1037,7 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  hs_list(c);
  /* Device name (key 242): ha-libreecho sends the name given in Home Assistant. */
  {unsigned char nb[160];struct ep_writer w={nb,sizeof nb,0,0};w.length=0;ep_string(&w,1,"device_name");ep_fixed32(&w,2,NAME_TEXT_KEY);ep_string(&w,3,"Device name");ep_string(&w,5,"mdi:rename");ep_uint(&w,7,1);ep_uint(&w,8,0);ep_uint(&w,9,NAME_TEXT_MAX);(void)send_writer(c,TEXT_ENTITY_LIST_TYPE,&w);}
+ alarm_list_entities(c);
  services_list(c);
  (void)send_msg(c,19,NULL,0);
 }
@@ -1270,7 +1279,7 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
  switch(type){case 7:return send_msg(c,8,NULL,0);case 8:return 0;case 5:if(send_msg(c,6,NULL,0))return -1;c->closing=1;return 0;case 9:device_info(c);return 0;case 11:entities(c);return 0;
  /* The lux state goes once on subscribe, then only from light_poll: all_states() runs on every adapter status change.
   * Only clients whose entity list carried the sensor get it (a late-found sensor waits for the next list). */
- case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<6;i++)setting_send(c,i);hs_states(c);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->update)update_state(c);if(c->activity){activity_state(c);restless_state(c);}if(c->voice)voice_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);name_state(c);intercom_state(c);sleep_state(c);room_eq_states(c);le_dnd_follow_invalidate();dnd_states(c,le_dnd_follow(NULL,NULL),dnd_on());time_request(c);return 0;
+ case 20:c->states=1;states_send(c);reply_state(c);for(unsigned i=0;i<6;i++)setting_send(c,i);hs_states(c);if(c->light)light_state(c);if(c->level)level_state(c);if(c->wifi)wifi_state(c);if(c->update)update_state(c);if(c->activity){activity_state(c);restless_state(c);}if(c->voice)voice_state(c);if(c->led_light)led_state(c);text_states(c);room_state(c);name_state(c);intercom_state(c);sleep_state(c);alarm_states(c);room_eq_states(c);le_dnd_follow_invalidate();dnd_states(c,le_dnd_follow(NULL,NULL),dnd_on());time_request(c);return 0;
  case 37:time_response(p,n);return 0;
  /* LightCommandRequest (#395): HA sets the LED ring light; device indicators keep priority. */
  case 32:return led_command(p,n);
@@ -1305,7 +1314,8 @@ static int dispatch(unsigned idx,unsigned type,const unsigned char *p,size_t n){
   if(ep_get_uint(p,n,1,0)==SOUNDS_SWITCH_KEY){int on=!!ep_get_uint(p,n,2,0);if(config_set_bool("voice_sounds",on))return -1;S.sounds=on;settings_sync();return 0;}
   if(ep_get_uint(p,n,1,0)==WHISPER_SWITCH_KEY){int on=!!ep_get_uint(p,n,2,0);if(config_set_bool("voice_whisper_replies",on))return -1;S.whisper_on=on;if(!on)S.whispered=0;settings_sync();return 0;}if(ep_get_uint(p,n,1,0)!=MUTE_KEY)return -1;{int mute=!!ep_get_uint(p,n,2,0);if(!mute&&S.privacy!=0){all_states();return 0;}if(mute){S.local_mute_gate=1;S.muted=1;if(S.turn==1)cancel_turn("muted");else if(S.turn==2)stop_capture("muted");all_states();}snprintf(args,sizeof args,"{\"muted\":%s}",mute?"true":"false");return job(S.audio_path,"set_mute",args,3,mute);}
  case 118:if(ep_get_uint(p,n,1,0)!=UPDATE_KEY)return -1;update_command(p,n);return 0;
- case 62:if(ep_get_uint(p,n,1,0)==STOP_RINGING_KEY){if(job(S.timer_path,"dismiss_all","{}",0,0))fprintf(stderr,"esphomed: stop alarms and timers could not be queued\n");return 0;}if(ep_get_uint(p,n,1,0)!=CANCEL_KEY)return -1;user_cancel("Home Assistant");return 0;
+ case 62:if(ep_get_uint(p,n,1,0)==ALARM_SNOOZE_KEY){if(job(S.timer_path,"snooze","{}",0,0))fprintf(stderr,"esphomed: snooze could not be queued\n");return 0;}
+  if(ep_get_uint(p,n,1,0)==STOP_RINGING_KEY){if(job(S.timer_path,"dismiss_all","{}",0,0))fprintf(stderr,"esphomed: stop alarms and timers could not be queued\n");return 0;}if(ep_get_uint(p,n,1,0)!=CANCEL_KEY)return -1;user_cancel("Home Assistant");return 0;
  case 65:if(ep_get_uint(p,n,1,0)!=MEDIA_KEY)return -1;
  if(ep_get_uint(p,n,4,0)){uint32_t bits=(uint32_t)ep_get_uint(p,n,5,0);float volume;memcpy(&volume,&bits,4);if(!isfinite(volume)||volume<0||volume>1)return -1;media_volume((int)lroundf(volume*100));}
  if(ep_get_uint(p,n,6,0)){if(ep_get_text(p,n,7,url,sizeof url)||strlen(url)>900)return -1;json_escape(escaped,sizeof escaped,url);snprintf(args,sizeof args,"{\"url\":\"%.1900s\"}",escaped);
@@ -1670,7 +1680,7 @@ int main(int argc,char **argv){const char *bind_addr="0.0.0.0";unsigned port=605
  for(unsigned i=0;i<CLIENTS;i++)client_tick(i,fds[i+1].revents);
  if(S.button_fd>=0&&(fds[1+CLIENTS].revents&POLLIN))button_tick();
  if(S.now>=S.settings_poll+SETTINGS_POLL_MS){S.settings_poll=S.now;voice_sounds_poll();hs_poll();(void)job(S.led_path,"status","{}",10,0);(void)job(S.wake_path,"status","{}",11,0);(void)job(S.agent_path,"voice_history_generation","{}",HISTORY_GENERATION_KIND,0);room_poll();}
- if(S.now>=S.last_status_poll+250){S.last_status_poll=S.now;privacy_poll();light_poll();media_poll();wifi_poll();update_poll();hs_sunrise_tick();(void)job(S.audio_path,"status","{}",1,0);(void)job(S.radio_path,"status","{}",2,0);}
+ if(S.now>=S.last_status_poll+250){S.last_status_poll=S.now;privacy_poll();light_poll();media_poll();wifi_poll();update_poll();hs_sunrise_tick();alarm_poll();(void)job(S.audio_path,"status","{}",1,0);(void)job(S.radio_path,"status","{}",2,0);}
  if(S.now>=S.sendspin_poll+SENDSPIN_POLL_MS){S.sendspin_poll=S.now;if(job(S.sendspin_path,"status","{}",JOB_SENDSPIN,0)&&++S.sendspin_misses>=3)S.sendspin_connected=S.sendspin_playing=0;}
  jobs_tick();media_volume_tick();wake_restart_tick();wake_install_tick();ble_tick();le_gatt_tick(&G,S.now);led_tick();dnd_sync();action_ring_tick();spoken_audio_tick();stop_arm_tick();level_tick();activity_tick();
 voice_tick();if(S.now>=S.wake_retry){if(S.wake.fd<0)(void)io_open(&S.wake,S.wake_path,"subscribe","{}",0);if(S.mic.fd<0)(void)io_open(&S.mic,S.wake_path,"stream_audio","{}",0);S.wake_retry=S.now+1000;}
