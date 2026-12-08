@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <string>
+#include <vector>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -78,10 +79,16 @@ inline std::string now_playing_json(const NowPlaying& np, uint32_t artwork) {
 // light ring. Only the colours the server sent are set.
 struct Rgb {
     uint8_t r = 0, g = 0, b = 0;
+    bool operator==(const Rgb&) const = default;
 };
 struct Palette {
     bool has_primary = false, has_accent = false;
     Rgb primary, accent;
+    // More colours read from the album cover on the Echo (cover_palette.h),
+    // most prominent first. Music Assistant's colour role sends only the
+    // primary and accent; these let the ring show more of the art.
+    std::vector<Rgb> cover;
+    bool empty() const { return !has_primary && !has_accent && cover.empty(); }
 };
 
 inline std::string rgb_json(const Rgb& c) {
@@ -98,8 +105,9 @@ inline std::string palette_json(const Palette& p) {
 }
 
 // The palette as ledd's set_music_palette "colours" argument: "rrggbb"
-// values, primary first, comma separated; "" when the server sent none, which
-// puts the ring back on its default colours.
+// values, primary first, then accent, then the cover's own colours, comma
+// separated; "" when there are none, which puts the ring back on its default
+// colours.
 inline std::string palette_led_colours(const Palette& p) {
     static const char hex[] = "0123456789abcdef";
     std::string out;
@@ -112,6 +120,9 @@ inline std::string palette_led_colours(const Palette& p) {
     };
     if (p.has_primary) add(p.primary);
     if (p.has_accent) add(p.accent);
+    // ledd takes up to eight and merges near-duplicate hues itself.
+    std::size_t room = 8U - (p.has_primary ? 1U : 0U) - (p.has_accent ? 1U : 0U);
+    for (std::size_t i = 0; i < p.cover.size() && i < room; i++) add(p.cover[i]);
     return out;
 }
 

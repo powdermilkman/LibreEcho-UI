@@ -312,6 +312,11 @@ for bad in '{"music_style":"sparkle"}' '{"music_style":1}' '{"music_style":"drif
     [ "$code" = 400 ]
 done
 curl -fsS "$URL/api/v1/led" | jq -e '.ok and .data.music_style == "tide"' >/dev/null
+# Bands: a segment per album colour.
+curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
+    -H 'Content-Type: application/json' \
+    --data '{"music_style":"bands"}' |
+    jq -e '.ok and .data.music_style == "bands"' >/dev/null
 curl -fsS -X PUT "$URL/api/v1/led" -H "$CSRF" \
     -H 'Content-Type: application/json' \
     --data '{"music_style":"lively"}' |

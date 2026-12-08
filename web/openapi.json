@@ -2719,7 +2719,7 @@
      "LED and buttons"
     ],
     "summary": "Read LED state",
-    "description": "Returns available LED state. On images without ledd, the 200 response contains data.available=false and data.unavailable=true. The data object also carries idle_mode and the sleep_light, output (effective_brightness/frame_load/max_load/limited/slew_limited) and music (active/grammar/mood/effect/session) objects, matching ledd status exactly. speech_reactive is the stored preference for the ring following the assistant's voice while a reply plays (default true) and speech_style its look: glow (default), bloom or drift. music_style is the music visualizer's look: lively (default) or the calm, album-coloured tide, breathe or drift. ring_aim (default true) leans the listening pulse and the speaking look towards the talker, from micd's beam direction. auto_brightness (default false) scales the whole ring with the room light from the light sensor; room_light reports the last lux reading (-1 off or none) and scale_percent, the share of the brightness drawn now.",
+    "description": "Returns available LED state. On images without ledd, the 200 response contains data.available=false and data.unavailable=true. The data object also carries idle_mode and the sleep_light, output (effective_brightness/frame_load/max_load/limited/slew_limited) and music (active/grammar/mood/effect/session) objects, matching ledd status exactly. speech_reactive is the stored preference for the ring following the assistant's voice while a reply plays (default true) and speech_style its look: glow (default), bloom or drift. music_style is the music visualizer's look: lively (default) or the album-coloured tide, breathe, drift or bands (a segment per album colour, each pulsing with its own frequency band). ring_aim (default true) leans the listening pulse and the speaking look towards the talker, from micd's beam direction. auto_brightness (default false) scales the whole ring with the room light from the light sensor; room_light reports the last lux reading (-1 off or none) and scale_percent, the share of the brightness drawn now.",
     "responses": {
      "200": {
       "$ref": "#/components/responses/Success"
@@ -2733,7 +2733,7 @@
     "tags": [
      "LED and buttons"
     ],
-    "summary": "Update LED colour, brightness, music visualizer, speech_reactive, speech_style (glow, bloom, drift), music_style (lively, tide, breathe, drift), ring_aim or auto_brightness preference",
+    "summary": "Update LED colour, brightness, music visualizer, speech_reactive, speech_style (glow, bloom, drift), music_style (lively, tide, breathe, drift, bands), ring_aim or auto_brightness preference",
     "parameters": [
      {
       "$ref": "#/components/parameters/Csrf"

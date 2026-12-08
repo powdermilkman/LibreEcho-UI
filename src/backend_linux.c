@@ -1706,7 +1706,7 @@ static int led(struct le_backend *b, struct le_led_state *o)
     if (json_get_string(response, "music_style", o->music_style,
                         sizeof(o->music_style)) <= 0 ||
         (strcmp(o->music_style, "tide") && strcmp(o->music_style, "breathe") &&
-         strcmp(o->music_style, "drift")))
+         strcmp(o->music_style, "drift") && strcmp(o->music_style, "bands")))
         snprintf(o->music_style, sizeof(o->music_style), "lively");
     /* Off by default: an ledd that omits it has none. */
     if (json_get_bool(response, "auto_brightness", &o->auto_brightness) <= 0)
@@ -3590,7 +3590,8 @@ static int led_music_style(struct le_backend *b, const char *style)
 
     (void)b;
     if (!style || (strcmp(style, "lively") && strcmp(style, "tide") &&
-                   strcmp(style, "breathe") && strcmp(style, "drift")))
+                   strcmp(style, "breathe") && strcmp(style, "drift") &&
+                   strcmp(style, "bands")))
         return LE_INVALID;
     snprintf(args, sizeof(args), "{\"style\":\"%s\"}", style);
     return adapter_json_command(LE_ADAPTER_LED_SOCK, "set_music_style", args);

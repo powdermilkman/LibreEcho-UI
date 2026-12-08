@@ -45,6 +45,7 @@
 #include <net/if.h>
 #include <netinet/in.h>
 #include <sendspin/config.h>
+#include "cover_palette.h"
 #include <sendspin/artwork_role.h>
 #include <sendspin/color_role.h>
 #include <sendspin/controller_role.h>
@@ -393,11 +394,21 @@ struct ColorState : ::sendspin::ColorRoleListener {
         libreecho::sendspin::Palette next;
         take(c.primary, &next.has_primary, &next.primary);
         take(c.accent, &next.has_accent, &next.accent);
+        next.cover = palette.cover;  // the cover's own colours stay
         palette = next;
         ring_pending = true;
     }
     void on_color_clear() override {
+        const auto cover = palette.cover;
         palette = {};
+        palette.cover = cover;
+        ring_pending = true;
+    }
+    // Colours read from the album cover on show (ArtworkFile), after the
+    // server's primary and accent.
+    void set_cover(std::vector<libreecho::sendspin::Rgb> cover) {
+        if (cover == palette.cover) return;
+        palette.cover = std::move(cover);
         ring_pending = true;
     }
 };
@@ -426,25 +437,39 @@ struct ArtworkFile : ::sendspin::ArtworkRoleListener {
     explicit ArtworkFile(std::string file) : path(std::move(file)) { remove(); }
     void on_image_decode(uint8_t, const uint8_t* data, size_t length,
                          ::sendspin::SendspinImageFormat format) override {
+        // Read the cover's colours here, on the SDK's decode thread, so the
+        // main loop never decodes a JPEG.
+        std::vector<libreecho::sendspin::Rgb> colours;
+        if (format == ::sendspin::SendspinImageFormat::JPEG)
+            colours = libreecho::sendspin::palette_from_jpeg(data, length);
         std::lock_guard<std::mutex> lock(mutex);
         if (format == ::sendspin::SendspinImageFormat::JPEG)
             pending.assign(data, data + length);
         else
             pending.clear();
+        pending_cover = std::move(colours);
     }
     void on_image_display(uint8_t, uint32_t) override {
         std::vector<uint8_t> image;
+        std::vector<libreecho::sendspin::Rgb> colours;
         {
             std::lock_guard<std::mutex> lock(mutex);
             image.swap(pending);
+            colours.swap(pending_cover);
         }
         if (image.empty()) return;
+        cover = std::move(colours);
+        cover_changed = true;
         if (libreecho::sendspin::write_file_atomic(path, image.data(), image.size()))
             serial = serial == UINT32_MAX ? 1 : serial + 1;
         else
             remove();
     }
-    void on_image_clear(uint8_t) override { remove(); }
+    void on_image_clear(uint8_t) override {
+        remove();
+        cover.clear();
+        cover_changed = true;
+    }
     void remove() {
         if (!path.empty() && ::unlink(path.c_str()) != 0 && errno != ENOENT)
             std::fprintf(stderr, "sendspind: cannot remove %s\n", path.c_str());
@@ -453,6 +478,9 @@ struct ArtworkFile : ::sendspin::ArtworkRoleListener {
     std::string path;
     std::mutex mutex;
     std::vector<uint8_t> pending;
+    std::vector<libreecho::sendspin::Rgb> pending_cover;
+    std::vector<libreecho::sendspin::Rgb> cover;  // colours of the cover on show
+    bool cover_changed = false;                   // main loop: tell ColorState
     uint32_t serial = 0;  // 0: no cover on disk
 };
 
@@ -717,7 +745,11 @@ int run_companion(const Options& opts) {
         control.poll(handle_control);
         {
             const auto now = std::chrono::steady_clock::now();
-            const bool has_palette = color_state.palette.has_primary || color_state.palette.has_accent;
+            if (artwork_file.cover_changed) {
+                artwork_file.cover_changed = false;
+                color_state.set_cover(artwork_file.cover);
+            }
+            const bool has_palette = !color_state.palette.empty();
             const bool due = color_state.ring_pending ? now >= ring_retry_at
                                                       : has_palette && now >= next_ring_push;
             if (due) {

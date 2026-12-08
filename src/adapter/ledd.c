@@ -67,7 +67,10 @@
 #define SYSFS_LED_DIR "/sys/class/leds"
 #define SYSFS_I2C_DIR "/sys/bus/i2c/devices"
 #define MAX_PATH 512
-#define FRAME_MS 33
+/* Render and write the ring at 60 fps.  With the kernel's one-message frame
+   write (LibreEcho-Linux #9) a frame costs about 1 ms on the bus; on an
+   older kernel the write pacing below still backs off to its real cost. */
+#define FRAME_MS 16
 #define IS31_CHANNELS 36
 #define RING_PIXELS 12
 #define METER_DEFAULT_HOLD_MS 1500U
@@ -159,6 +162,7 @@ enum music_style {
     MUSIC_STYLE_TIDE,
     MUSIC_STYLE_BREATHE,
     MUSIC_STYLE_DRIFT,
+    MUSIC_STYLE_BANDS,
     MUSIC_STYLE_COUNT
 };
 #define SPEECH_DRIFT_TURN_S 5.0
@@ -315,7 +319,7 @@ static const char *const speech_style_names[SPEECH_STYLE_COUNT] = {
 };
 
 static const char *const music_style_names[MUSIC_STYLE_COUNT] = {
-    "lively", "tide", "breathe", "drift"
+    "lively", "tide", "breathe", "drift", "bands"
 };
 
 
@@ -503,12 +507,22 @@ struct daemon_context {
        second, so it could not service the visualiser socket and the ring
        froze.  Identical frames are skipped and writes are paced to at most
        half the bus time; the newest frame is always written eventually. */
-    /* What the hardware layer writes, in twelfths of a PWM code (see
-       FINE_UNITS).  Usually rendered_pixels * 12; the sleep pulse fills in
-       levels between codes, reached through the IS31 current scale. */
+    /* What the hardware layer writes, in twelfths of a full-current PWM code
+       (see FINE_UNITS): output_quantize()'s levels, whole codes at the
+       ring's current scale ring_scale. */
     struct pixel rendered_fine[RING_PIXELS];
     struct pixel hw_written[RING_PIXELS];
+    unsigned int hw_written_scale;
     int hw_written_valid;
+    /* Precise drive targets (see output_quantize()): each channel's level in
+       1/TARGET_UNITS of a full-current PWM code, before it is quantised. */
+    unsigned int out_target[RING_PIXELS][3];
+    unsigned int out_prev_target[RING_PIXELS][3];
+    int out_target_valid;
+    double out_err[RING_PIXELS][3];  /* temporal dither error, in codes */
+    double out_changed_at;           /* when the targets last moved */
+    int out_settle_pending;          /* a dithered frame still needs settling */
+    unsigned int ring_scale;         /* IS31 current scale of the whole ring */
     int hw_pending;
     double hw_next_write;
     double hw_write_cost;      /* smoothed seconds per hardware write */
@@ -686,35 +700,17 @@ static int write_is31_pixels(const struct hardware *hw,
  * Fine output levels (#364).  The IS31FL3236 drives each channel at PWM code
  * c (0..255) and one of four currents, Imax/(s+1) for s = 0..3, latched
  * together.  The emitted level is c/(s+1) codes, so twelfths of a code (the
- * LCM of 1..4) represent every reachable level exactly.  At the dim end that
- * is 12 levels up to code 2 instead of 2.
+ * LCM of 1..4) represent every reachable level exactly.
+ *
+ * ledd picks one current for the whole ring (output_quantize()), not one per
+ * channel per frame: neighbouring levels used to alternate between currents,
+ * and since an LED's light and colour do not scale exactly with current,
+ * fades shimmered and drifted in hue.
  */
 #define FINE_UNITS 12U
 #define IS31_SCALE_MAX 3U
-
-/* Map a fine level to (code, scale).  Prefer the highest current that hits
-   the level exactly, since full current is the calibrated reference; a level
-   no scale reaches exactly (only possible from a caller bug) is rounded to
-   the nearest full-current code. */
-static void fine_to_is31(unsigned int fine, unsigned int *code,
-                         unsigned int *scale)
-{
-    unsigned int s;
-
-    for (s = 0U; s <= IS31_SCALE_MAX; s++) {
-        unsigned int step = FINE_UNITS / (s + 1U); /* fine units per code */
-
-        if (fine % step == 0U && fine / step <= 255U) {
-            *code = fine / step;
-            *scale = s;
-            return;
-        }
-    }
-    *code = (fine + FINE_UNITS / 2U) / FINE_UNITS;
-    if (*code > 255U)
-        *code = 255U;
-    *scale = 0U;
-}
+/* Precise targets carry 1/1024 of a full-current code (output_quantize()). */
+#define TARGET_UNITS 1024U
 
 static unsigned int fine_to_code(unsigned int fine)
 {
@@ -722,40 +718,30 @@ static unsigned int fine_to_code(unsigned int fine)
     return code > 255U ? 255U : code;
 }
 
-/* Is this fine level something the hardware can show exactly?  With the
-   kernel's scaled_frame every c/(s+1) is; otherwise only whole codes. */
-static int fine_level_reachable(const struct hardware *hw, unsigned int fine)
-{
-    if (fine % FINE_UNITS == 0U)
-        return 1;
-    if (hw->kind != HW_IS31FL3236 || hw->is31_scaled_path[0] == '\0')
-        return 0;
-    return (fine % 6U == 0U && fine <= 255U * 6U) ||
-           (fine % 4U == 0U && fine <= 255U * 4U) ||
-           (fine % 3U == 0U && fine <= 255U * 3U);
-}
-
-/* Spatial dither order: spreads the "upper level" pixels evenly round the
-   ring, so a uniform colour between two levels reads as one in-between level. */
-static const unsigned char sleep_dither_order[RING_PIXELS] = {
-    0, 6, 3, 9, 1, 7, 4, 10, 2, 8, 5, 11
-};
-
+/* The whole ring is drawn at one current scale: fine levels are always
+   whole codes at Imax/(scale+1), and 12/(scale+1) fine units is one code. */
 static int write_is31_scaled(const struct hardware *hw,
-                             const struct pixel fine[RING_PIXELS])
+                             const struct pixel fine[RING_PIXELS],
+                             unsigned int scale)
 {
-    unsigned int code[IS31_CHANNELS], scale[IS31_CHANNELS];
+    unsigned int code[IS31_CHANNELS];
     char text[IS31_CHANNELS * 4 + 2];
     size_t i;
     int used = 0;
 
+    if (scale > IS31_SCALE_MAX)
+        scale = IS31_SCALE_MAX;
     for (i = 0; i < RING_PIXELS; i++) {
-        fine_to_is31(fine[i].r, &code[i * 3U], &scale[i * 3U]);
-        fine_to_is31(fine[i].g, &code[i * 3U + 1U], &scale[i * 3U + 1U]);
-        fine_to_is31(fine[i].b, &code[i * 3U + 2U], &scale[i * 3U + 2U]);
+        unsigned int v[3] = {fine[i].r, fine[i].g, fine[i].b};
+        size_t k;
+
+        for (k = 0; k < 3U; k++) {
+            unsigned int c = (v[k] * (scale + 1U) + FINE_UNITS / 2U) / FINE_UNITS;
+            code[i * 3U + k] = c > 255U ? 255U : c;
+        }
     }
     for (i = 0; i < IS31_CHANNELS * 2U; i++) {
-        unsigned int v = i < IS31_CHANNELS ? code[i] : scale[i - IS31_CHANNELS];
+        unsigned int v = i < IS31_CHANNELS ? code[i] : scale;
         int added = snprintf(text + used, sizeof(text) - (size_t)used, "%02x", v);
 
         if (added < 0 || (size_t)added >= sizeof(text) - (size_t)used)
@@ -826,14 +812,15 @@ static int hardware_write_rgb(const struct hardware *hw, unsigned int r,
 }
 
 static int hardware_write_pixels(const struct hardware *hw,
-                                 const struct pixel fine[RING_PIXELS])
+                                 const struct pixel fine[RING_PIXELS],
+                                 unsigned int scale)
 {
     struct pixel pixels[RING_PIXELS];
     unsigned int r = 0, g = 0, b = 0;
     size_t i;
 
     if (hw->kind == HW_IS31FL3236 && hw->is31_scaled_path[0] != '\0')
-        return write_is31_scaled(hw, fine);
+        return write_is31_scaled(hw, fine, scale);
     for (i = 0; i < RING_PIXELS; i++)
         pixels[i] = (struct pixel){fine_to_code(fine[i].r),
                                    fine_to_code(fine[i].g),
@@ -909,7 +896,9 @@ static struct colour night_capped(const struct daemon_context *ctx,
    pattern, meter, visualizer/music scene, transition and test frame ends up
    here, so the perceptual transfer, calibration and aggregate budget apply
    uniformly and exactly once. */
-#define HW_WRITE_MIN_INTERVAL (FRAME_MS / 1000.0)
+/* A little under one frame, so a frame rendered on the tick is not held back
+   to the next one by timer slop. */
+#define HW_WRITE_MIN_INTERVAL (FRAME_MS * 0.75 / 1000.0)
 #define HW_WRITE_MAX_INTERVAL 0.125
 #define HW_WRITE_BUS_SHARE 2.0 /* spend at most 1/2 of the time writing */
 
@@ -921,7 +910,7 @@ static int output_flush(struct daemon_context *ctx, double now, int force)
 
     if (!ctx->hw_pending)
         return 0;
-    if (ctx->hw_written_valid &&
+    if (ctx->hw_written_valid && ctx->hw_written_scale == ctx->ring_scale &&
         memcmp(ctx->hw_written, ctx->rendered_fine,
                sizeof(ctx->hw_written)) == 0) {
         ctx->hw_pending = 0;
@@ -930,11 +919,13 @@ static int output_flush(struct daemon_context *ctx, double now, int force)
     if (!force && now < ctx->hw_next_write)
         return 0;
     started = monotonic_seconds();
-    if (hardware_write_pixels(&ctx->hw, ctx->rendered_fine) != 0) {
+    if (hardware_write_pixels(&ctx->hw, ctx->rendered_fine,
+                              ctx->ring_scale) != 0) {
         le_log_warn("LED hardware write failed; retaining state in memory");
         ctx->hw_written_valid = 0;
     } else {
         memcpy(ctx->hw_written, ctx->rendered_fine, sizeof(ctx->hw_written));
+        ctx->hw_written_scale = ctx->ring_scale;
         ctx->hw_written_valid = 1;
     }
     ctx->hw_pending = 0;
@@ -981,28 +972,27 @@ static void output_render_transfer(struct daemon_context *ctx,
         ctx->rendered_fine[i] = (struct pixel){out[i].r * FINE_UNITS,
                                                out[i].g * FINE_UNITS,
                                                out[i].b * FINE_UNITS};
+        ctx->out_target[i][0] = out[i].r * TARGET_UNITS;
+        ctx->out_target[i][1] = out[i].g * TARGET_UNITS;
+        ctx->out_target[i][2] = out[i].b * TARGET_UNITS;
     }
     ctx->hw_pending = 1;
 }
 
 /*
- * Smoothed drive levels for every gamma- and linear-transfer frame (#364
+ * Precise drive levels for every gamma- and linear-transfer frame (#364
  * follow-up; music frames use the linear transfer).
  *
  * The integer path rounds each channel to a whole PWM code after the gamma-2
- * transfer, so anything that fades or pulses at low brightness steps visibly
- * (a pulse at 20% red only spans a handful of codes).  When the kernel offers
- * the IS31 current scale, follow the exact gamma-2 curve in fine units
- * (or, for linear music frames, the exact linear level) instead, and pick
- * the nearest level the chip can show.  A uniform ring is
- * also dithered spatially between the two nearest levels, as the sleep pulse
- * does, so its average lands between them too.
+ * transfer, so anything that fades or pulses at low brightness steps visibly.
+ * Instead each channel's exact level is kept as a target (TARGET_UNITS per
+ * code), and output_quantize() turns the targets into what the chip shows.
  *
  * The integer frame is still rendered first and remains what status reports.
- * The fine levels replace it only when that frame came straight from the
+ * The precise targets replace it only when that frame came straight from the
  * transfer (no budget or slew scaling); a scaled frame keeps whole codes
- * rather than bypass the limits.  Non-boosting: no channel exceeds its whole
- * code, and a lit channel never drops to black.
+ * rather than bypass the limits.  Non-boosting: no target exceeds its whole
+ * code.
  */
 static double smooth_fine_target(unsigned int channel, double brightness,
                                  unsigned int gain,
@@ -1024,54 +1014,17 @@ static double smooth_fine_target(unsigned int channel, double brightness,
     return v * v / 255.0 * (double)FINE_UNITS;
 }
 
-static void smooth_bracket(const struct hardware *hw, double target,
-                           unsigned int ceiling, unsigned int *below,
-                           unsigned int *above)
-{
-    unsigned int lo, hi;
-
-    if (target < 0.0)
-        target = 0.0;
-    lo = (unsigned int)target;
-    if (lo >= ceiling) {
-        *below = *above = ceiling;
-        return;
-    }
-    while (lo > 0U && !fine_level_reachable(hw, lo))
-        lo--;
-    hi = lo + 1U;
-    while (hi < ceiling && !fine_level_reachable(hw, hi))
-        hi++;
-    *below = lo;
-    *above = hi;
-}
-
-static unsigned int smooth_floor_level(const struct hardware *hw,
-                                       unsigned int fine, unsigned int code)
-{
-    unsigned int least = 1U;
-
-    if (code == 0U)
-        return 0U;
-    if (fine > 0U)
-        return fine;
-    while (!fine_level_reachable(hw, least))
-        least++;
-    return least;
-}
-
-static void output_smooth_fine(struct daemon_context *ctx,
-                               const struct led_rgb logical[RING_PIXELS],
-                               double brightness,
-                               enum led_output_transfer transfer)
+static void output_precise_targets(struct daemon_context *ctx,
+                                   const struct led_rgb logical[RING_PIXELS],
+                                   double brightness,
+                                   enum led_output_transfer transfer)
 {
     const struct led_output_calibration *cal = led_output_default_calibration();
-    struct pixel fine[RING_PIXELS];
     unsigned int gains[3];
-    int uniform = 1;
-    unsigned int shared_lit = 0U;
     size_t i, k;
 
+    /* Without the kernel's current scale, keep the integer frame's whole
+       codes: rounding the exact level there would merge the dimmest steps. */
     if (ctx->hw.kind != HW_IS31FL3236 || ctx->hw.is31_scaled_path[0] == '\0')
         return;
     if (ctx->output_diag.limited || ctx->output_diag.slew_limited)
@@ -1079,72 +1032,184 @@ static void output_smooth_fine(struct daemon_context *ctx,
     gains[0] = cal->gain_r;
     gains[1] = cal->gain_g;
     gains[2] = cal->gain_b;
-    for (i = 1; i < RING_PIXELS && uniform; i++)
-        uniform = logical[i].r == logical[0].r && logical[i].g == logical[0].g &&
-                  logical[i].b == logical[0].b;
-
-    /* A uniform ring is dithered with one count of raised pixels for all
-       three channels, taken from its brightest channel.  Dithering each
-       channel on its own count left pixels where red was raised and green
-       was not, so an amber glow sparkled red as it breathed. */
-    if (uniform) {
-        double lead = -1.0;
-        unsigned int below, above;
-
-        shared_lit = 0U;
+    for (i = 0; i < RING_PIXELS; i++) {
         for (k = 0; k < 3U; k++) {
-            unsigned int channel = k == 0U ? logical[0].r
-                                 : k == 1U ? logical[0].g : logical[0].b;
-            unsigned int code = k == 0U ? ctx->rendered_pixels[0].r
-                              : k == 1U ? ctx->rendered_pixels[0].g
-                                        : ctx->rendered_pixels[0].b;
-            double target = smooth_fine_target(channel, brightness, gains[k],
-                                               transfer);
-
-            if (target <= lead)
-                continue;
-            lead = target;
-            smooth_bracket(&ctx->hw, target, code * FINE_UNITS, &below, &above);
-            shared_lit = above == below ? 0U
-                : (unsigned int)((target - (double)below) /
-                                 (double)(above - below) * RING_PIXELS + 0.5);
-        }
-    }
-
-    for (k = 0; k < 3U; k++) {
-        unsigned int lit = shared_lit, below, above;
-
-        for (i = 0; i < RING_PIXELS; i++) {
             unsigned int channel = k == 0U ? logical[i].r
                                  : k == 1U ? logical[i].g : logical[i].b;
             unsigned int code = k == 0U ? ctx->rendered_pixels[i].r
                               : k == 1U ? ctx->rendered_pixels[i].g
                                         : ctx->rendered_pixels[i].b;
-            double target = smooth_fine_target(channel, brightness, gains[k],
-                                               transfer);
-            unsigned int level;
+            double fine = smooth_fine_target(channel, brightness, gains[k],
+                                             transfer);
+            double target = fine / (double)FINE_UNITS * (double)TARGET_UNITS;
+            unsigned int ceiling = code * TARGET_UNITS;
 
-            smooth_bracket(&ctx->hw, target, code * FINE_UNITS, &below, &above);
-            if (uniform) {
-                level = 0U;
-                {
-                    size_t slot;
-                    for (slot = 0; slot < RING_PIXELS; slot++)
-                        if (sleep_dither_order[slot] == i)
-                            break;
-                    level = slot < lit ? above : below;
-                }
-            } else {
-                level = target - (double)below <= (double)above - target
-                      ? below : above;
-            }
-            level = smooth_floor_level(&ctx->hw, level, code);
-            if (k == 0U) fine[i].r = level;
-            else if (k == 1U) fine[i].g = level;
-            else fine[i].b = level;
+            ctx->out_target[i][k] = target >= (double)ceiling
+                                  ? ceiling : (unsigned int)(target + 0.5);
+            /* A lit whole code keeps a lit target. */
+            if (code > 0U && ctx->out_target[i][k] == 0U)
+                ctx->out_target[i][k] = 1U;
         }
     }
-    memcpy(ctx->rendered_fine, fine, sizeof(fine));
+}
+
+/*
+ * Quantise the precise targets into what the chip shows.
+ *
+ * 1. One current scale for the whole ring.  The dimmest current the
+ *    brightest channel still fits under gives the finest steps (a quarter of
+ *    a full-current code at Imax/4).  Raising the current happens as soon as
+ *    the peak needs it, so nothing clips; lowering it needs RING_SCALE_HEADROOM
+ *    to spare, so a level resting near a boundary does not flip the whole
+ *    ring between currents.
+ *
+ * 2. Temporal dithering while the picture moves.  Each channel carries its
+ *    rounding error into the next frame (first-order sigma-delta), so over a
+ *    few frames a fade shows its true in-between levels instead of stepping.
+ *    Every pixel starts at a different error, so neighbours do not step in
+ *    the same frame.  This replaces the spatial dither, which lit a changing
+ *    subset of pixels one level higher and made a fading ring sparkle.  When
+ *    the targets have held still for OUT_DITHER_HOLD_S the frame settles to
+ *    the nearest level, so a steady ring never flickers.  Levels under
+ *    OUT_DITHER_MIN_CODES are rounded instead, since a one-code step there is
+ *    a large relative change, and so is a slow bus (an older kernel without
+ *    the one-message frame write), where dithering would be visible.
+ *
+ * A lit pixel never goes dark: its brightest channel keeps at least one code.
+ */
+#define OUT_DITHER_HOLD_S 0.25
+#define OUT_DITHER_MIN_CODES 3.0
+#define OUT_DITHER_MAX_WRITE_COST 0.006
+#define RING_SCALE_HEADROOM 0.85
+
+/* Starting error per pixel, spread round the ring. */
+static const unsigned char out_dither_phase[RING_PIXELS] = {
+    0, 6, 3, 9, 1, 7, 4, 10, 2, 8, 5, 11
+};
+
+static double out_dither_start(size_t pixel)
+{
+    return ((double)out_dither_phase[pixel] + 0.5) / RING_PIXELS - 0.5;
+}
+
+/* The highest scale (lowest current) at which `peak` fits under `headroom`
+   of the PWM range. */
+static unsigned int ring_scale_fit(unsigned int peak, double headroom)
+{
+    unsigned int s;
+
+    for (s = IS31_SCALE_MAX; s > 0U; s--)
+        if ((double)peak * (double)(s + 1U) <=
+            headroom * 255.0 * (double)TARGET_UNITS)
+            return s;
+    return 0U;
+}
+
+static unsigned int ring_scale_pick(const struct daemon_context *ctx,
+                                    unsigned int peak)
+{
+    unsigned int current = ctx->ring_scale, wanted;
+
+    if (ctx->hw.kind != HW_IS31FL3236 || ctx->hw.is31_scaled_path[0] == '\0')
+        return 0U;
+    if (peak == 0U)
+        return current;          /* nothing lit: keep the current */
+    if (ring_scale_fit(peak, 1.0) < current)
+        return ring_scale_fit(peak, 1.0); /* needs more current: now */
+    wanted = ring_scale_fit(peak, RING_SCALE_HEADROOM);
+    return wanted > current ? wanted : current;
+}
+
+static void output_quantize(struct daemon_context *ctx, double now)
+{
+    unsigned int peak = 0U, scale;
+    int dither;
+    size_t i, k;
+
+    for (i = 0; i < RING_PIXELS; i++)
+        for (k = 0; k < 3U; k++)
+            if (ctx->out_target[i][k] > peak)
+                peak = ctx->out_target[i][k];
+    if (!ctx->out_target_valid ||
+        memcmp(ctx->out_target, ctx->out_prev_target,
+               sizeof(ctx->out_target)) != 0) {
+        memcpy(ctx->out_prev_target, ctx->out_target,
+               sizeof(ctx->out_prev_target));
+        ctx->out_changed_at = now;
+        ctx->out_target_valid = 1;
+    }
+    dither = now - ctx->out_changed_at < OUT_DITHER_HOLD_S &&
+             ctx->hw_write_cost <= OUT_DITHER_MAX_WRITE_COST;
+    ctx->out_settle_pending = dither;
+
+    scale = ring_scale_pick(ctx, peak);
+    if (scale != ctx->ring_scale) {
+        /* Errors were in codes of the old current; start afresh. */
+        ctx->ring_scale = scale;
+        for (i = 0; i < RING_PIXELS; i++)
+            for (k = 0; k < 3U; k++)
+                ctx->out_err[i][k] = out_dither_start(i);
+    }
+
+    for (i = 0; i < RING_PIXELS; i++) {
+        unsigned int q[3], lead = 0U;
+        size_t brightest = 0U;
+
+        for (k = 0; k < 3U; k++) {
+            double d = (double)ctx->out_target[i][k] * (double)(scale + 1U) /
+                       (double)TARGET_UNITS;
+            double v;
+
+            if (ctx->out_target[i][k] > lead) {
+                lead = ctx->out_target[i][k];
+                brightest = k;
+            }
+            if (d > 255.0)
+                d = 255.0;
+            if (dither && d >= OUT_DITHER_MIN_CODES) {
+                double e = ctx->out_err[i][k];
+
+                if (e < -0.5 || e >= 0.5)
+                    e = out_dither_start(i);
+                v = d + e;
+                q[k] = (unsigned int)(v + 0.5);
+                if (q[k] > 255U)
+                    q[k] = 255U;
+                ctx->out_err[i][k] = v - (double)q[k];
+            } else {
+                q[k] = (unsigned int)(d + 0.5);
+                ctx->out_err[i][k] = out_dither_start(i);
+            }
+        }
+        if (lead > 0U && q[0] == 0U && q[1] == 0U && q[2] == 0U)
+            q[brightest] = 1U;
+        ctx->rendered_fine[i] = (struct pixel){
+            q[0] * FINE_UNITS / (scale + 1U),
+            q[1] * FINE_UNITS / (scale + 1U),
+            q[2] * FINE_UNITS / (scale + 1U)};
+    }
+    ctx->hw_pending = 1;
+}
+
+/* Milliseconds until a dithered frame should settle, or -1. */
+static int output_settle_timeout(const struct daemon_context *ctx, double now)
+{
+    double remaining;
+
+    if (!ctx->out_settle_pending)
+        return -1;
+    remaining = (ctx->out_changed_at + OUT_DITHER_HOLD_S - now) * 1000.0;
+    return remaining <= 1.0 ? 1 : (int)remaining + 1;
+}
+
+/* Once the targets have held still, show the nearest levels steadily. */
+static void output_settle_tick(struct daemon_context *ctx, double now)
+{
+    if (!ctx->out_settle_pending ||
+        now - ctx->out_changed_at < OUT_DITHER_HOLD_S)
+        return;
+    output_quantize(ctx, now);
+    (void)output_flush(ctx, now, 0);
 }
 
 static void output_commit_level(struct daemon_context *ctx,
@@ -1160,7 +1225,8 @@ static void output_commit_level(struct daemon_context *ctx,
         brightness = 100.0;
     whole = (unsigned int)(brightness + 0.5);
     output_render_transfer(ctx, logical, whole, LE_OUTPUT_TRANSFER_GAMMA);
-    output_smooth_fine(ctx, logical, brightness, LE_OUTPUT_TRANSFER_GAMMA);
+    output_precise_targets(ctx, logical, brightness, LE_OUTPUT_TRANSFER_GAMMA);
+    output_quantize(ctx, monotonic_seconds());
     (void)output_flush(ctx, monotonic_seconds(), 0);
 }
 
@@ -1185,7 +1251,7 @@ static void output_commit_transfer(struct daemon_context *ctx,
         output_commit_level(ctx, logical, (double)brightness);
         return;
     }
-    /* Linear (music) frames: same fine-level route, following the exact
+    /* Linear (music) frames: same precise route, following the exact
        linear target instead of the gamma-2 curve. */
     {
         double level = (double)(brightness > 100U ? 100U : brightness) *
@@ -1193,7 +1259,8 @@ static void output_commit_transfer(struct daemon_context *ctx,
 
         output_render_transfer(ctx, logical, (unsigned int)(level + 0.5),
                                transfer);
-        output_smooth_fine(ctx, logical, level, transfer);
+        output_precise_targets(ctx, logical, level, transfer);
+        output_quantize(ctx, monotonic_seconds());
     }
     (void)output_flush(ctx, monotonic_seconds(), 0);
 }
@@ -2707,6 +2774,8 @@ static void apply_music_calm(struct daemon_context *ctx, double now)
 
         loudness = f->loudness_fast / 255.0;
         beat = f->onset_low / 255.0;
+        le_calm_set_bands(&ctx->calm, f->onset_low / 255.0,
+                          f->onset_mid / 255.0, f->onset_high / 255.0);
         if ((f->events & LE_MUSIC_EVENT_KICK) &&
             f->beat_strength / 255.0 > beat)
             beat = f->beat_strength / 255.0;
@@ -2719,6 +2788,16 @@ static void apply_music_calm(struct daemon_context *ctx, double now)
             sum += ctx->visualizer_smoothed[i];
         loudness = sum / (255.0 * RING_PIXELS);
         beat = ctx->visualizer_beat / 120.0;
+        {
+            /* A v1 spectrum: its twelve bands in thirds. */
+            double third[3] = {0.0, 0.0, 0.0};
+
+            for (i = 0; i < RING_PIXELS; i++)
+                third[i * 3U / RING_PIXELS] += ctx->visualizer_smoothed[i];
+            le_calm_set_bands(&ctx->calm, third[0] / (255.0 * 4.0),
+                              third[1] / (255.0 * 4.0),
+                              third[2] / (255.0 * 4.0));
+        }
     }
     le_calm_render(&ctx->calm,
                    (enum le_calm_look)(ctx->state.music_style - 1),
@@ -3070,16 +3149,11 @@ static void apply_timer(struct daemon_context *ctx, double now)
  * help; the hardware has no finer step.
  *
  * Instead the target is followed in continuous PWM units along the same
- * gamma-2 curve.  When the kernel offers the IS31 current scale
- * (scaled_frame), each channel can also show c/2, c/3 and c/4 codes, so the
- * breath steps through the fine levels between codes (12 up to code 2 rather
- * than 2) and each LED changes by at most a quarter of a code at the bottom.
- * What is left between two reachable levels is spread over the ring: the
- * fraction is shown by how many of the 12 pixels sit on the upper level,
- * filled in a fixed order that spreads them round the ring.  Without the
- * current scale the same dither runs between whole codes.  The trough and crest use exactly the codes the
- * stepped pulse used, so the brightness cap, the never-black trough and the
- * peak are unchanged.
+ * gamma-2 curve and handed to output_quantize(), which draws the ring at the
+ * finest current that fits (a quarter code per step at Imax/4) and dithers
+ * between neighbouring levels over time while the breath moves.  The trough
+ * and crest use exactly the codes the stepped pulse used, so the brightness
+ * cap, the never-black trough and the peak are unchanged.
  */
 
 /* Old integer path, kept for the endpoints: percent -> logical -> gamma. */
@@ -3088,9 +3162,9 @@ static unsigned int sleep_pulse_code(unsigned int channel, unsigned int percent)
     return led_output_gamma((channel * percent + 50U) / 100U);
 }
 
-static void sleep_pulse_channel(const struct hardware *hw, unsigned int channel,
-                                unsigned int brightness, double wave,
-                                unsigned int out[RING_PIXELS])
+/* The breath's level for one channel, in TARGET_UNITS per code. */
+static unsigned int sleep_pulse_target(unsigned int channel,
+                                       unsigned int brightness, double wave)
 {
     const double floor_wave = (double)SLEEP_PULSE_FLOOR_PERCENT / 100.0;
     unsigned int lo_code = sleep_pulse_code(
@@ -3098,41 +3172,21 @@ static void sleep_pulse_channel(const struct hardware *hw, unsigned int channel,
     unsigned int hi_code = sleep_pulse_code(channel, brightness);
     double shape = (wave * wave - floor_wave * floor_wave) /
                    (1.0 - floor_wave * floor_wave);
-    double target;
-    unsigned int below, above, lit, i;
 
     if (shape < 0.0)
         shape = 0.0;
     if (shape > 1.0)
         shape = 1.0;
-    /* Follow the breath in fine units, then dither between the two nearest
-       levels the hardware can show: the fraction sets how many of the 12
-       pixels sit on the upper one. */
-    target = ((double)lo_code + (double)(hi_code - lo_code) * shape) *
-             (double)FINE_UNITS;
-    below = (unsigned int)target;
-    if (below >= hi_code * FINE_UNITS) {
-        below = hi_code * FINE_UNITS;
-        above = below;
-    } else {
-        while (!fine_level_reachable(hw, below))
-            below--;
-        above = below + 1U;
-        while (!fine_level_reachable(hw, above))
-            above++;
-    }
-    lit = above == below ? 0U
-        : (unsigned int)((target - (double)below) / (double)(above - below) *
-                         RING_PIXELS + 0.5);
-    for (i = 0; i < RING_PIXELS; i++)
-        out[sleep_dither_order[i]] = i < lit ? above : below;
+    return (unsigned int)(((double)lo_code +
+                           (double)(hi_code - lo_code) * shape) *
+                          (double)TARGET_UNITS + 0.5);
 }
 
 static void sleep_pulse_render(struct daemon_context *ctx,
                                const struct colour *c, double wave)
 {
     struct colour capped = night_capped(ctx, *c);
-    unsigned int r[RING_PIXELS], g[RING_PIXELS], b[RING_PIXELS];
+    unsigned int target[3];
     struct led_rgb frame[RING_PIXELS];
     int exact = 1;
     size_t i;
@@ -3140,25 +3194,31 @@ static void sleep_pulse_render(struct daemon_context *ctx,
     /* Already in PWM units below, so the room light scales it here. */
     capped.brightness = (int)((double)capped.brightness *
                               room_light_factor(ctx) + 0.5);
-    sleep_pulse_channel(&ctx->hw, capped.r, capped.brightness, wave, r);
-    sleep_pulse_channel(&ctx->hw, capped.g, capped.brightness, wave, g);
-    sleep_pulse_channel(&ctx->hw, capped.b, capped.brightness, wave, b);
+    target[0] = sleep_pulse_target(capped.r, capped.brightness, wave);
+    target[1] = sleep_pulse_target(capped.g, capped.brightness, wave);
+    target[2] = sleep_pulse_target(capped.b, capped.brightness, wave);
     for (i = 0; i < RING_PIXELS; i++)
-        frame[i] = (struct led_rgb){fine_to_code(r[i]), fine_to_code(g[i]),
-                                    fine_to_code(b[i])};
+        frame[i] = (struct led_rgb){
+            (target[0] + TARGET_UNITS / 2U) / TARGET_UNITS,
+            (target[1] + TARGET_UNITS / 2U) / TARGET_UNITS,
+            (target[2] + TARGET_UNITS / 2U) / TARGET_UNITS};
     /* Already in PWM units: linear transfer at full brightness, so only the
        calibration gain and frame budget apply on top. */
     output_render_transfer(ctx, frame, 100U, LE_OUTPUT_TRANSFER_LINEAR);
     /* When those left the frame alone (the default calibration, a sleep
-       light far under the budget), show the fine levels instead.  Otherwise
-       keep the adjusted whole codes rather than bypass them. */
+       light far under the budget), follow the precise breath instead.
+       Otherwise keep the adjusted whole codes rather than bypass them. */
     for (i = 0; i < RING_PIXELS && exact; i++)
         exact = ctx->rendered_pixels[i].r == frame[i].r &&
                 ctx->rendered_pixels[i].g == frame[i].g &&
                 ctx->rendered_pixels[i].b == frame[i].b;
     if (exact)
-        for (i = 0; i < RING_PIXELS; i++)
-            ctx->rendered_fine[i] = (struct pixel){r[i], g[i], b[i]};
+        for (i = 0; i < RING_PIXELS; i++) {
+            ctx->out_target[i][0] = target[0];
+            ctx->out_target[i][1] = target[1];
+            ctx->out_target[i][2] = target[2];
+        }
+    output_quantize(ctx, monotonic_seconds());
     (void)output_flush(ctx, monotonic_seconds(), 0);
 }
 
@@ -6002,6 +6062,7 @@ int main(int argc, char **argv)
 
         dnd_tick(&ctx, now, 0);
         idle_auto_off_tick(&ctx, now);
+        output_settle_tick(&ctx, now);
         fds[0].fd = ctx.listen_fd;
         fds[0].events = POLLIN;
         fds[0].revents = 0;
@@ -6051,9 +6112,13 @@ int main(int argc, char **argv)
         }
         {
             int flush_timeout = output_flush_timeout(&ctx, now);
+            int settle_timeout = output_settle_timeout(&ctx, now);
             int auto_off_timeout = idle_auto_off_timeout(&ctx, now);
             if (flush_timeout >= 0 && (timeout < 0 || flush_timeout < timeout))
                 timeout = flush_timeout;
+            if (settle_timeout >= 0 &&
+                (timeout < 0 || settle_timeout < timeout))
+                timeout = settle_timeout;
             if (auto_off_timeout >= 0 &&
                 (timeout < 0 || auto_off_timeout < timeout))
                 timeout = auto_off_timeout;

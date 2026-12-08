@@ -255,8 +255,16 @@ SENDPIN_CXXFLAGS = -std=c++20 -Wall -Wextra -Werror
 SENDPIN_C99FLAGS = $(CSTD) $(WARN) -Werror
 SENDPIN_LDLIBS = -lpthread
 
+# Album-cover palette for the light ring (cover_palette.h): no SDK or Platform
+# checkout needed, so it also runs on its own.
+.PHONY: test-sendspin-cover-palette
+test-sendspin-cover-palette:
+	@mkdir -p $(BUILD)
+	$(CXX) $(SENDPIN_CXXFLAGS) -Isrc/adapter/sendspin tests/test_sendspin_cover_palette.cpp -o $(BUILD)/test-sendspin-cover-palette
+	$(BUILD)/test-sendspin-cover-palette tests/fixtures/sendspin/cover-palette.jpg
+
 .PHONY: test-sendspin-sink test-sendspin-sink-sanitize test-sendspin-sink-tsan
-test-sendspin-sink:
+test-sendspin-sink: test-sendspin-cover-palette
 	@test -n "$(SENDSPIN_PLATFORM_DIR)" || { printf '%s\n' 'Set SENDSPIN_PLATFORM_DIR to the LibreEcho-Platform checkout' >&2; exit 1; }
 	@test -f "$(SENDPIN_AIRPLAY)/audio_sink.c" || { printf '%s\n' "Sendspin airplay engine sources missing under: $(SENDPIN_AIRPLAY)" >&2; exit 1; }
 	@mkdir -p $(BUILD)

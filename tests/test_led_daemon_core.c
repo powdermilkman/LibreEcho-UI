@@ -356,7 +356,8 @@ int main(void)
     require_condition(max_channel(&ctx) == peak_b,
                       "resume must continue the wave, not replay it");
 
-    /* ---- 5b. Default-brightness pulse is smooth, not two steps (#364). -- */
+    /* ---- 5b. Default-brightness pulse without the current scale: whole
+       codes, the old endpoints, and every pixel alike (no sparkle). ----- */
     reset(&ctx);
     fire(&ctx, "{\"v\":1,\"id\":1,\"cmd\":\"sleep_light\",\"args\":"
                "{\"mode\":\"pulse\",\"brightness\":8,\"period_ms\":4000}}");
@@ -367,8 +368,7 @@ int main(void)
            crest; those endpoints and the cap must not move. */
         unsigned int trough = led_output_gamma((255U * 1U + 50U) / 100U);
         unsigned int crest = led_output_gamma((255U * 8U + 50U) / 100U);
-        unsigned int seen[12 * 2 + 1] = {0};
-        unsigned int distinct = 0U, previous = 0U, k, i;
+        unsigned int previous = 0U, k, i;
         int monotonic = 1;
 
         for (k = 0U; k <= 100U; k++) {
@@ -380,57 +380,43 @@ int main(void)
             for (i = 0U; i < RING_PIXELS; i++) {
                 require_condition(ctx.rendered_pixels[i].r >= trough &&
                                       ctx.rendered_pixels[i].r <= crest,
-                                  "a dithered pixel left the stepped pulse's range");
-                sum += ctx.rendered_pixels[i].r;
+                                  "a pixel left the stepped pulse's range");
+                require_condition(ctx.rendered_fine[i].r % FINE_UNITS == 0U,
+                                  "without the current scale only whole codes");
+                require_condition(ctx.rendered_fine[i].r ==
+                                      ctx.rendered_fine[0].r,
+                                  "below the dither floor every pixel is alike");
+                sum += ctx.rendered_fine[i].r;
             }
             if (k == 0U)
-                require_condition(sum == trough * RING_PIXELS,
+                require_condition(sum == trough * FINE_UNITS * RING_PIXELS,
                                   "the trough must stay at the old code");
             if (k == 100U)
-                require_condition(sum == crest * RING_PIXELS,
+                require_condition(sum == crest * FINE_UNITS * RING_PIXELS,
                                   "the crest must stay at the old code");
             if (k > 0U && sum < previous)
                 monotonic = 0;
             previous = sum;
-            if (sum < sizeof(seen) / sizeof(seen[0]) && !seen[sum]++)
-                distinct++;
         }
         require_condition(monotonic, "the rising half of the breath must not dip");
-        require_condition(distinct >= 10U,
-                          "the ring average must move in fine steps, not jump 1->2");
     }
 
-    /* ---- 5c. With the kernel's current scale, the pulse uses the fine
-       levels between codes (#364). ------------------------------------- */
+    /* ---- 5c. With the kernel's current scale the whole ring drops to the
+       lowest current that fits, so the dim pulse steps a quarter code at a
+       time, and moving levels are dithered over time, not across the
+       ring. ------------------------------------------------------------ */
     {
-        unsigned int fine, code, scale, k, i, distinct = 0U, previous = 0U;
+        unsigned int fine, k, i, distinct = 0U, previous = 0U;
         unsigned int trough = led_output_gamma((255U * 1U + 50U) / 100U);
         unsigned int crest = led_output_gamma((255U * 8U + 50U) / 100U);
         unsigned int seen[2U * 12U * 12U + 1U] = {0};
-        unsigned int max_step = 0U;
+        unsigned int max_spread = 0U;
         int monotonic = 1;
         char frame_file[] = "/tmp/libreecho-ledd-frame-XXXXXX";
         char scaled_file[] = "/tmp/libreecho-ledd-scaled-XXXXXX";
         char text[256];
         FILE *fp;
         int fd;
-
-        /* Every reachable level maps to a (code, scale) that emits it
-           exactly, preferring the highest current. */
-        for (fine = 0U; fine <= 255U * FINE_UNITS; fine++) {
-            reset(&ctx);
-            ctx.hw.kind = HW_IS31FL3236;
-            snprintf(ctx.hw.is31_scaled_path, sizeof(ctx.hw.is31_scaled_path),
-                     "x");
-            if (!fine_level_reachable(&ctx.hw, fine))
-                continue;
-            fine_to_is31(fine, &code, &scale);
-            require_condition(scale <= 3U && code <= 255U &&
-                                  code * FINE_UNITS == fine * (scale + 1U),
-                              "a fine level must map to an exact code/scale");
-            require_condition(fine % FINE_UNITS != 0U || scale == 0U,
-                              "whole codes must stay at full current");
-        }
 
         fd = mkstemp(frame_file);
         require_condition(fd >= 0, "create fake frame file");
@@ -453,30 +439,29 @@ int main(void)
             unsigned int sum = 0U, lo = ~0U, hi = 0U;
 
             apply_sleep_light(&ctx, t);
+            require_condition(ctx.ring_scale == 3U,
+                              "a dim ring must use the lowest current");
             for (i = 0U; i < RING_PIXELS; i++) {
                 fine = ctx.rendered_fine[i].r;
                 require_condition(fine >= trough * FINE_UNITS &&
                                       fine <= crest * FINE_UNITS,
                                   "a fine pixel left the pulse's range");
-                require_condition(fine_level_reachable(&ctx.hw, fine),
-                                  "a pixel asked for a level the chip lacks");
-                require_condition(ctx.rendered_pixels[i].r == fine_to_code(fine),
-                                  "status pixels must be the rounded level");
+                require_condition(fine % (FINE_UNITS / 4U) == 0U,
+                                  "a pixel asked for a level off the ring's current");
                 sum += fine;
                 if (fine < lo) lo = fine;
                 if (fine > hi) hi = fine;
             }
-            /* Two neighbouring levels at most, a quarter code apart at
-               the bottom of the breath. */
-            if (hi - lo > max_step)
-                max_step = hi - lo;
+            /* Neighbouring pixels sit at most one quarter-code step apart. */
+            if (hi - lo > max_spread)
+                max_spread = hi - lo;
             if (k == 0U)
                 require_condition(sum == trough * FINE_UNITS * RING_PIXELS,
                                   "the scaled trough must stay at the old code");
             if (k == 200U)
                 require_condition(sum == crest * FINE_UNITS * RING_PIXELS,
                                   "the scaled crest must stay at the old code");
-            if (k > 0U && sum < previous)
+            if (k > 0U && sum + FINE_UNITS / 4U * RING_PIXELS < previous)
                 monotonic = 0;
             previous = sum;
             sum /= RING_PIXELS; /* mean, in fine units, rounded down */
@@ -484,13 +469,43 @@ int main(void)
                 distinct++;
         }
         require_condition(monotonic, "the scaled breath must not dip");
-        require_condition(max_step <= FINE_UNITS / 4U,
-                          "neighbouring pixels must differ by a quarter code at most");
-        require_condition(distinct >= 10U,
+        require_condition(max_spread <= FINE_UNITS / 4U,
+                          "pixels must differ by one quarter-code step at most");
+        require_condition(distinct >= 6U,
                           "the scaled breath must pass through the fine levels");
 
-        /* The hardware gets the scaled frame: 36 codes then 36 scales, and
-           each channel re-emits the rendered level. */
+        /* Held at one in-between level, the frames average to it. */
+        {
+            double t = ctx.sleep_started + 4.0 * 0.95;
+            double want, got = 0.0;
+            unsigned int n;
+
+            for (n = 0U; n < 96U; n++) {
+                apply_sleep_light(&ctx, t);
+                got += (double)ctx.rendered_fine[5].r;
+            }
+            got /= 96.0;
+            want = (double)ctx.out_target[5][0] * FINE_UNITS / TARGET_UNITS;
+            require_condition(got > want - 0.25 && got < want + 0.25,
+                              "temporal dithering must average to the target");
+            require_condition(ctx.out_settle_pending,
+                              "a dithered frame must be owed a settle");
+            /* Once held still, the ring settles to the nearest level. */
+            output_settle_tick(&ctx, ctx.out_changed_at + 1.0);
+            require_condition(!ctx.out_settle_pending,
+                              "settling must end the dither");
+            for (i = 0U; i < RING_PIXELS; i++)
+                require_condition(ctx.rendered_fine[i].r ==
+                                      ctx.rendered_fine[0].r,
+                                  "a settled uniform ring is uniform");
+            require_condition(
+                (double)ctx.rendered_fine[0].r <= want + FINE_UNITS / 8.0 &&
+                    (double)ctx.rendered_fine[0].r >= want - FINE_UNITS / 8.0,
+                "a settled level is the nearest one");
+        }
+
+        /* The hardware gets the scaled frame: 36 codes then 36 scales, one
+           scale for every channel, each channel re-emitting its level. */
         require_condition(truncate(scaled_file, 0) == 0, "truncate scaled");
         apply_sleep_light(&ctx, ctx.sleep_started + 4.0 * 0.80);
         ctx.hw_written_valid = 0;
@@ -504,14 +519,16 @@ int main(void)
         require_condition(strlen(text) == 36U * 4U + 1U && text[144] == '\n',
                           "scaled_frame is 144 hex characters and a newline");
         for (i = 0U; i < 36U; i++) {
-            unsigned int c, s, want;
+            unsigned int c, sc, want;
             const struct pixel *px = &ctx.rendered_fine[i / 3U];
 
             require_condition(sscanf(text + i * 2U, "%2x", &c) == 1 &&
-                                  sscanf(text + 72U + i * 2U, "%2x", &s) == 1,
+                                  sscanf(text + 72U + i * 2U, "%2x", &sc) == 1,
                               "scaled_frame must be hex");
             want = i % 3U == 0U ? px->r : i % 3U == 1U ? px->g : px->b;
-            require_condition(s <= 3U && c * FINE_UNITS == want * (s + 1U),
+            require_condition(sc == ctx.ring_scale,
+                              "every channel must share the ring's current");
+            require_condition(c * FINE_UNITS == want * (sc + 1U),
                               "each channel must emit its rendered level");
         }
         fp = fopen(frame_file, "r");
@@ -522,6 +539,8 @@ int main(void)
         /* Without scaled_frame the legacy 36-byte frame carries whole codes. */
         ctx.hw.is31_scaled_path[0] = '\0';
         apply_sleep_light(&ctx, ctx.sleep_started + 4.0 * 0.80);
+        require_condition(ctx.ring_scale == 0U,
+                          "an old kernel stays at full current");
         for (i = 0U; i < RING_PIXELS; i++)
             require_condition(ctx.rendered_fine[i].r % FINE_UNITS == 0U,
                               "an old kernel must only get whole codes");
@@ -538,15 +557,14 @@ int main(void)
         unlink(scaled_file);
     }
 
-    /* ---- 5d. Every gamma frame takes the smoothed route when the kernel
-       has scaled_frame: a low-brightness pulse pattern moves through fine
-       levels instead of whole codes, never exceeds the integer frame, and a
+    /* ---- 5d. Every gamma frame takes the precise route: a low-brightness
+       pulse pattern moves through fine levels at one ring-wide current,
+       never exceeds the integer frame, never darkens a lit pixel, and a
        kernel without scaled_frame still gets whole codes. -------------- */
     {
         char scaled_file[] = "/tmp/libreecho-ledd-scaled2-XXXXXX";
         unsigned int k, i, distinct = 0U, previous = 0U, max_step = 0U;
         unsigned int seen[255U * 12U * 12U + 1U];
-        unsigned int split_frames = 0U;
         int monotonic = 1, fd;
 
         memset(seen, 0, sizeof(seen));
@@ -565,40 +583,30 @@ int main(void)
         /* Rising half of the 1.5 s pulse: phase 0.75 -> 1.25. */
         for (k = 0U; k <= 200U; k++) {
             double t = ctx.pattern_started + 1.5 * (0.75 + 0.5 * k / 200.0);
-            unsigned int sum = 0U;
+            unsigned int sum = 0U, step;
 
             update_pattern(&ctx, t);
+            step = FINE_UNITS / (ctx.ring_scale + 1U);
             for (i = 0U; i < RING_PIXELS; i++) {
-                unsigned int fine = ctx.rendered_fine[i].r;
+                const struct pixel *px = &ctx.rendered_fine[i];
+                const struct pixel *code = &ctx.rendered_pixels[i];
 
-                require_condition(fine_level_reachable(&ctx.hw, fine),
-                                  "a smoothed pixel asked for a level the chip lacks");
-                require_condition(fine <= ctx.rendered_pixels[i].r * FINE_UNITS,
+                require_condition(px->r % step == 0U && px->g % step == 0U &&
+                                      px->b % step == 0U,
+                                  "a pixel asked for a level off the ring's current");
+                require_condition(px->r <= code->r * FINE_UNITS &&
+                                      px->g <= code->g * FINE_UNITS,
                                   "smoothing must never boost past the whole code");
-                require_condition(ctx.rendered_pixels[i].r == 0U || fine > 0U,
-                                  "smoothing must never turn a lit channel off");
-                sum += fine;
-            }
-            /* One dither for the whole colour: where both red and green
-               sit between two levels, a pixel raised in one is raised in
-               the other, so the amber never sparkles red. */
-            {
-                unsigned int rlo = ~0U, glo = ~0U, rhi = 0U, ghi = 0U;
-
-                for (i = 0U; i < RING_PIXELS; i++) {
-                    const struct pixel *px = &ctx.rendered_fine[i];
-                    if (px->r < rlo) rlo = px->r;
-                    if (px->r > rhi) rhi = px->r;
-                    if (px->g < glo) glo = px->g;
-                    if (px->g > ghi) ghi = px->g;
-                }
-                if (rlo != rhi && glo != ghi) {
-                    split_frames++;
-                    for (i = 0U; i < RING_PIXELS; i++)
-                        require_condition((ctx.rendered_fine[i].r > rlo) ==
-                                              (ctx.rendered_fine[i].g > glo),
-                                          "red and green must share one dither");
-                }
+                require_condition((code->r == 0U && code->g == 0U) ||
+                                      px->r > 0U || px->g > 0U,
+                                  "smoothing must never turn a lit pixel off");
+                /* Uniform colour: pixels differ by one step per channel. */
+                require_condition(
+                    (px->r > ctx.rendered_fine[0].r
+                         ? px->r - ctx.rendered_fine[0].r
+                         : ctx.rendered_fine[0].r - px->r) <= step,
+                    "a uniform ring must not spread more than one step");
+                sum += px->r;
             }
             if (k > 0U && sum + FINE_UNITS < previous)
                 monotonic = 0;
@@ -609,8 +617,6 @@ int main(void)
                 distinct++;
         }
         require_condition(monotonic, "the smoothed pulse must not dip while rising");
-        require_condition(split_frames > 0U,
-                          "the amber pulse must dither both channels somewhere");
         require_condition(distinct >= 60U,
                           "the smoothed pulse must pass through many fine levels");
         require_condition(max_step <= 3U * FINE_UNITS * RING_PIXELS / 4U,
@@ -620,15 +626,16 @@ int main(void)
         ctx.hw.is31_scaled_path[0] = '\0';
         update_pattern(&ctx, ctx.pattern_started + 1.5 * 0.9);
         for (i = 0U; i < RING_PIXELS; i++)
-            require_condition(ctx.rendered_fine[i].r ==
-                                  ctx.rendered_pixels[i].r * FINE_UNITS,
+            require_condition(ctx.rendered_fine[i].r % FINE_UNITS == 0U &&
+                                  ctx.rendered_fine[i].r <=
+                                      ctx.rendered_pixels[i].r * FINE_UNITS,
                               "an old kernel must only get whole codes");
         unlink(scaled_file);
     }
 
-    /* ---- 5e. Music frames (linear transfer) also take the smoothed route:
+    /* ---- 5e. Music frames (linear transfer) also take the precise route:
        a dim music frame lands on intermediate fine levels through the
-       scaled path, never above the whole code and never black when lit,
+       scaled path, never above the whole code and never dark when lit,
        while a budget-limited frame keeps whole codes. ------------------ */
     {
         char scaled_file[] = "/tmp/libreecho-ledd-scaled3-XXXXXX";
@@ -663,33 +670,40 @@ int main(void)
                 unsigned int c = i % 3U == 0U ? code->r
                                : i % 3U == 1U ? code->g : code->b;
 
-                require_condition(fine_level_reachable(&ctx.hw, f),
-                                  "music asked for a level the chip lacks");
+                require_condition(f % (FINE_UNITS / (ctx.ring_scale + 1U)) == 0U,
+                                  "music asked for a level off the ring's current");
                 require_condition(f <= c * FINE_UNITS,
                                   "music smoothing must never boost");
-                require_condition(c == 0U || f > 0U,
-                                  "music smoothing must not blank a lit channel");
                 if (c > 0U)
                     lit++;
                 if (f % FINE_UNITS != 0U)
                     intermediate++;
+            }
+            for (i = 0U; i < RING_PIXELS; i++) {
+                const struct pixel *fine = &ctx.rendered_fine[i];
+                const struct pixel *code = &ctx.rendered_pixels[i];
+
+                require_condition((code->r | code->g | code->b) == 0U ||
+                                      (fine->r | fine->g | fine->b) != 0U,
+                                  "music smoothing must not blank a lit pixel");
             }
         }
         require_condition(lit > 0U, "the dim music frame must light the ring");
         require_condition(intermediate >= 6U,
                           "dim music must use intermediate fine levels");
 
-        /* A budget-limited music frame keeps whole codes. */
+        /* A budget-limited music frame keeps whole codes, at full current. */
         output_music_rgb(&ctx, loud, 100U);
         require_condition(ctx.output_diag.limited || ctx.output_diag.slew_limited,
                           "a full white music frame must hit the limits");
+        require_condition(ctx.ring_scale == 0U,
+                          "a bright frame must raise the current at once");
         for (i = 0U; i < RING_PIXELS; i++)
-            require_condition(ctx.rendered_fine[i].r ==
-                                  ctx.rendered_pixels[i].r * FINE_UNITS &&
-                              ctx.rendered_fine[i].g ==
-                                  ctx.rendered_pixels[i].g * FINE_UNITS &&
-                              ctx.rendered_fine[i].b ==
-                                  ctx.rendered_pixels[i].b * FINE_UNITS,
+            require_condition(ctx.rendered_fine[i].r % FINE_UNITS == 0U &&
+                              ctx.rendered_fine[i].g % FINE_UNITS == 0U &&
+                              ctx.rendered_fine[i].b % FINE_UNITS == 0U &&
+                              ctx.rendered_fine[i].r <=
+                                  ctx.rendered_pixels[i].r * FINE_UNITS,
                               "a limited music frame must keep whole codes");
         unlink(scaled_file);
     }
