@@ -74,7 +74,7 @@ class Listing(Household):
   self.assertEqual(found[ACTION][1][1],b'action_button_press')
   t,f,_=found[EQ_BASS];self.assertEqual((float_of(f[6]),float_of(f[7]),float_of(f[8])),(-6.0,6.0,.5))
   self.assertEqual(found[STYLE][2],[b'Glow',b'Bloom',b'Drift'])
-  self.assertEqual(found[MUSIC_STYLE][2],[b'Lively',b'Tide',b'Breathe',b'Drift'])
+  self.assertEqual(found[MUSIC_STYLE][2],[b'Lively',b'Tide',b'Breathe',b'Drift',b'Bands'])
   # The new entities come after the existing ones and before the services and ListEntitiesDone.
   types=[t for t,_ in msgs];self.assertEqual(types[-1],19);self.assertLess(max(i for i,(t,f) in enumerate(msgs) if t in (17,49,52)),types.index(41))
 
@@ -118,7 +118,10 @@ class Writes(Household):
   self.s.sendall(select_command(BOOST,'+6 dB'));self.assertEqual(self.wait_call('audio','set_boost'),{'boost_db':6})
   self.s.sendall(select_command(STYLE,'Drift'));self.assertEqual(self.wait_call('led','set_speech_style'),{'style':'drift'})
   self.s.sendall(select_command(MUSIC_STYLE,'Breathe'));self.assertEqual(self.wait_call('led','set_music_style'),{'style':'breathe'})
-  self.s.sendall(select_command(MUSIC_STYLE,'Bands'));self.assertEqual(self.wait_call('led','set_music_style'),{'style':'bands'})
+  before=len(self.calls('led','set_music_style'))
+  self.s.sendall(select_command(MUSIC_STYLE,'Bands'));end=time.monotonic()+3
+  while len(self.calls('led','set_music_style'))<=before and time.monotonic()<end:time.sleep(.02)
+  self.assertEqual(self.calls('led','set_music_style')[-1],{'style':'bands'},'second music style write reaches ledd')
   self.s.sendall(switch_command(VISUALIZER,True));self.assertEqual(self.wait_call('led','set_visualizer_enabled'),{'enabled':True})
   self.s.sendall(switch_command(AUTO_BRIGHTNESS,True));self.assertEqual(self.wait_call('led','set_auto_brightness'),{'enabled':True})
   self.s.sendall(select_command(IDLE_OFF,'Never'));self.assertEqual(self.wait_call('led','set_idle_mode'),{'mode':'always','auto_off_minutes':0})
