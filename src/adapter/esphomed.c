@@ -216,7 +216,7 @@
 #define ROOM_TEXT_MAX 48U
 /* Writable "Device name" text: Home Assistant (ha-libreecho) sends the name the
  * owner gave the device there; the Echo turns it into its hostname. */
-#define NAME_TEXT_KEY 250U
+#define NAME_TEXT_KEY 242U
 #define NAME_TEXT_MAX 63U
 #define TEXT_ENTITY_LIST_TYPE 97U
 #define TEXT_ENTITY_STATE_TYPE 98U
@@ -1027,7 +1027,7 @@ static void entities(struct client *c){unsigned char b[768],nested[80];struct ep
  /* ListEntitiesServicesResponse (#397): the user-defined actions, before ListEntitiesDone. */
  /* Household settings (keys 200-237), config category: esphomed_household.inc. */
  hs_list(c);
- /* Device name (key 250): ha-libreecho sends the name given in Home Assistant. */
+ /* Device name (key 242): ha-libreecho sends the name given in Home Assistant. */
  {unsigned char nb[160];struct ep_writer w={nb,sizeof nb,0,0};w.length=0;ep_string(&w,1,"device_name");ep_fixed32(&w,2,NAME_TEXT_KEY);ep_string(&w,3,"Device name");ep_string(&w,5,"mdi:rename");ep_uint(&w,7,1);ep_uint(&w,8,0);ep_uint(&w,9,NAME_TEXT_MAX);(void)send_writer(c,TEXT_ENTITY_LIST_TYPE,&w);}
  services_list(c);
  (void)send_msg(c,19,NULL,0);

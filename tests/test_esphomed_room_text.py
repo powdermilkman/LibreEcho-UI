@@ -54,9 +54,9 @@ class RoomText(Daemon):
   self.assertEqual(self.rooms(1,seconds=5),[(ROOM,'Office')])
 
 
-NAME=250
+NAME=242
 class DeviceName(RoomText):
- """The name given to the Echo in Home Assistant becomes its hostname and ESPHome name (key 250)."""
+ """The name given to the Echo in Home Assistant becomes its hostname and ESPHome name (key 242)."""
  watch_key=NAME
  def setUp(self):
   import tempfile,pathlib
