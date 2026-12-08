@@ -75,23 +75,39 @@ void le_music_render_at(const struct le_music_scene *scene,
  * A quiet alternative to the grammar renderer above: no beat punches, no
  * flashes or effects.  The ring is coloured from a small album palette
  * (Music Assistant's per-track colours, sent over Sendspin) and still follows
- * the music, only gently:
+ * the music without flashing.  Beats show as movement and colour rather
+ * than as whole-ring brightness:
  *   - brightness follows loudness relative to the song's own recent average,
- *     so quiet verses dim and choruses swell (about 0.35 s up, 1.4 s down);
- *   - kicks give a soft pulse that rises in ~0.1 s and fades over ~0.6 s,
- *     capped well below a flash;
+ *     so quiet verses dim and choruses swell (about 0.15 s up, 0.7 s down);
+ *   - a kick gives a small whole-ring lift (fast up, ~0.35 s down), sends a
+ *     ripple of light out both ways round the ring from a spot that moves
+ *     each beat, pushes the rotation forward in a surge that coasts down,
+ *     and nudges the colours along the palette;
  *   - motion speeds up with the music and slows in quiet passages.
  * It never goes below a resting floor while music plays.  A new palette
  * crossfades over LE_CALM_FADE_SECONDS.  Uses no libm.
  */
 #define LE_CALM_MAX_COLOURS 4
 #define LE_CALM_FADE_SECONDS 3.0
-#define LE_CALM_RISE_SECONDS 0.35
-#define LE_CALM_FALL_SECONDS 1.4
+#define LE_CALM_RISE_SECONDS 0.15
+#define LE_CALM_FALL_SECONDS 0.7
 #define LE_CALM_AVERAGE_SECONDS 6.0
-#define LE_CALM_PULSE_RISE_SECONDS 0.10
-#define LE_CALM_PULSE_FALL_SECONDS 0.6
-#define LE_CALM_PULSE_DEPTH 0.30
+#define LE_CALM_PULSE_RISE_SECONDS 0.08
+#define LE_CALM_PULSE_FALL_SECONDS 0.35
+#define LE_CALM_PULSE_DEPTH 0.22
+/* Beat ripples: speed round the ring (turns/s), life, peak share of light. */
+#define LE_CALM_RIPPLES 3
+#define LE_CALM_RIPPLE_SPEED 1.1
+#define LE_CALM_RIPPLE_LIFE 0.6
+#define LE_CALM_RIPPLE_GAIN 0.65
+/* Least time between beats that start a ripple. */
+#define LE_CALM_BEAT_GAP_SECONDS 0.18
+/* Rotation surge per beat (turns/s) and how fast it coasts down. */
+#define LE_CALM_SURGE 0.35
+#define LE_CALM_SURGE_SECONDS 0.5
+/* Palette nudge per beat (fraction of the palette) and its glide. */
+#define LE_CALM_NUDGE 0.10
+#define LE_CALM_NUDGE_SECONDS 0.25
 #define LE_CALM_FLOOR 0.25
 #define LE_CALM_FADE_IN_SECONDS 1.5
 
@@ -116,6 +132,14 @@ struct le_calm_state {
     double presence;                   /* fade-in of a new stream 0..1 */
     double phase;                      /* rotation in turns, 0..1 */
     double blob[3];                    /* drift light positions, turns */
+    double ripple_age[LE_CALM_RIPPLES];   /* seconds; < 0 when unused */
+    double ripple_at[LE_CALM_RIPPLES];    /* origin, turns */
+    double ripple_strength[LE_CALM_RIPPLES];
+    double ripple_next_at;             /* origin of the next ripple */
+    double last_beat;                  /* beat input on the previous frame */
+    double last_spawn;                 /* time of the last ripple */
+    double surge;                      /* extra rotation speed, turns/s */
+    double nudge, nudge_target;        /* palette offset from beats */
     double last;
     int have_last;
 };
