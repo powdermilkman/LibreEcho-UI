@@ -137,6 +137,9 @@ static void test_render(void)
             unsigned int a, b;
 
             memcpy(prev, px, sizeof(px));
+            /* Kick, snare and hats on their own bands (the Bands look). */
+            le_calm_set_bands(&s, beat_at(t), beat_at(t + 0.25),
+                              0.3 + 0.4 * beat_at(t + 0.125));
             le_calm_render(&s, (enum le_calm_look)look, 0.6, beat_at(t), t, px);
             a = frame_sum(prev);
             b = frame_sum(px);
@@ -187,6 +190,62 @@ static void test_render(void)
         le_calm_render(&s, LE_CALM_BREATHE, 0.5, 0.0, t, px);
     require_condition(px[0].r == 0 && px[0].b > px[0].g,
                       "after the fade the ring is the new colour");
+}
+
+/* Bands: one segment per colour, each pulsing with its own band. */
+static void test_bands(void)
+{
+    struct le_calm_state s;
+    struct led_rgb px[LE_LED_PIXELS];
+    struct led_rgb four[4] = {{255, 0, 0}, {0, 255, 0}, {0, 0, 255},
+                              {255, 255, 0}};
+    struct led_rgb pal[LE_CALM_MAX_COLOURS];
+    unsigned int n = le_calm_prepare_palette(four, 4, pal), i;
+    unsigned int red_quiet = 0, red_hit = 0, blue_quiet = 0, blue_hit = 0;
+    double t;
+
+    require_condition(n == 4, "four distinct colours kept");
+    le_calm_init(&s);
+    le_calm_set_palette(&s, pal, n, 0.0);
+    /* Steady music settles the averages; nothing hits. */
+    for (t = 0.0; t < 8.0; t += 0.033) {
+        le_calm_set_bands(&s, 0.3, 0.3, 0.3);
+        le_calm_render(&s, LE_CALM_BANDS, 0.5, 0.0, t, px);
+    }
+    for (i = 0; i < LE_LED_PIXELS; i++) {
+        unsigned int top = px[i].r > px[i].g ? px[i].r : px[i].g;
+
+        if (px[i].b > top)
+            top = px[i].b;
+        /* Austin: may flash up, but never off or too dark. */
+        require_condition(top >= 255U / 5U, "no segment rests too dark");
+        if (px[i].r > 0 && px[i].g < 60 && px[i].b < 60) red_quiet += px[i].r;
+        if (px[i].b > 0 && px[i].r < 60 && px[i].g < 60) blue_quiet += px[i].b;
+    }
+    /* A bass hit lights the lowest (first) colour's segment, not the
+       third. */
+    for (; t < 8.15; t += 0.033) {
+        le_calm_set_bands(&s, 0.9, 0.3, 0.3);
+        le_calm_render(&s, LE_CALM_BANDS, 0.5, 0.0, t, px);
+    }
+    require_condition(red_quiet > 0U, "the first colour shows at rest");
+    for (i = 0; i < LE_LED_PIXELS; i++) {
+        if (px[i].r > 0 && px[i].g < 60 && px[i].b < 60) red_hit += px[i].r;
+        if (px[i].b > 0 && px[i].r < 60 && px[i].g < 60) blue_hit += px[i].b;
+    }
+    require_condition(red_hit > red_quiet + red_quiet / 3U,
+                      "a bass hit brightens the first colour's segment");
+    require_condition(blue_hit < blue_quiet + blue_quiet / 10U + 8U,
+                      "a bass hit leaves the third colour's segment alone");
+    /* Then it decays slowly rather than snapping back. */
+    for (; t < 8.35; t += 0.033) {
+        le_calm_set_bands(&s, 0.3, 0.3, 0.3);
+        le_calm_render(&s, LE_CALM_BANDS, 0.5, 0.0, t, px);
+    }
+    red_quiet = 0;
+    for (i = 0; i < LE_LED_PIXELS; i++)
+        if (px[i].r > 0 && px[i].g < 60 && px[i].b < 60) red_quiet += px[i].r;
+    require_condition(red_quiet > red_hit / 2U, "the segment decays slowly");
 }
 
 static void test_daemon(void)
@@ -274,6 +333,7 @@ int main(void)
     (void)unlink(STATE_PATH);
     test_palette();
     test_render();
+    test_bands();
     test_daemon();
     (void)unlink(STATE_PATH);
     printf("LED calm music: palette, gentle reaction, style and palette commands: ok\n");

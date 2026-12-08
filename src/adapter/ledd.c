@@ -162,6 +162,7 @@ enum music_style {
     MUSIC_STYLE_TIDE,
     MUSIC_STYLE_BREATHE,
     MUSIC_STYLE_DRIFT,
+    MUSIC_STYLE_BANDS,
     MUSIC_STYLE_COUNT
 };
 #define SPEECH_DRIFT_TURN_S 5.0
@@ -318,7 +319,7 @@ static const char *const speech_style_names[SPEECH_STYLE_COUNT] = {
 };
 
 static const char *const music_style_names[MUSIC_STYLE_COUNT] = {
-    "lively", "tide", "breathe", "drift"
+    "lively", "tide", "breathe", "drift", "bands"
 };
 
 
@@ -2773,6 +2774,8 @@ static void apply_music_calm(struct daemon_context *ctx, double now)
 
         loudness = f->loudness_fast / 255.0;
         beat = f->onset_low / 255.0;
+        le_calm_set_bands(&ctx->calm, f->onset_low / 255.0,
+                          f->onset_mid / 255.0, f->onset_high / 255.0);
         if ((f->events & LE_MUSIC_EVENT_KICK) &&
             f->beat_strength / 255.0 > beat)
             beat = f->beat_strength / 255.0;
@@ -2785,6 +2788,16 @@ static void apply_music_calm(struct daemon_context *ctx, double now)
             sum += ctx->visualizer_smoothed[i];
         loudness = sum / (255.0 * RING_PIXELS);
         beat = ctx->visualizer_beat / 120.0;
+        {
+            /* A v1 spectrum: its twelve bands in thirds. */
+            double third[3] = {0.0, 0.0, 0.0};
+
+            for (i = 0; i < RING_PIXELS; i++)
+                third[i * 3U / RING_PIXELS] += ctx->visualizer_smoothed[i];
+            le_calm_set_bands(&ctx->calm, third[0] / (255.0 * 4.0),
+                              third[1] / (255.0 * 4.0),
+                              third[2] / (255.0 * 4.0));
+        }
     }
     le_calm_render(&ctx->calm,
                    (enum le_calm_look)(ctx->state.music_style - 1),

@@ -115,6 +115,7 @@ enum le_calm_look {
     LE_CALM_TIDE = 0,   /* soft bands of the palette turn slowly round */
     LE_CALM_BREATHE,    /* whole ring one colour, drifting through it */
     LE_CALM_DRIFT,      /* two or three soft lights wander */
+    LE_CALM_BANDS,      /* a segment per album colour, each on its own band */
     LE_CALM_LOOK_COUNT
 };
 
@@ -140,6 +141,9 @@ struct le_calm_state {
     double last_spawn;                 /* time of the last ripple */
     double surge;                      /* extra rotation speed, turns/s */
     double nudge, nudge_target;        /* palette offset from beats */
+    double band_in[3];                 /* low, mid, high input 0..1 */
+    double band_avg[3];                /* each band's recent average */
+    double seg[LE_CALM_MAX_COLOURS];   /* Bands look: segment envelopes */
     double last;
     int have_last;
 };
@@ -165,6 +169,22 @@ unsigned int le_calm_prepare_palette(const struct led_rgb *in,
 void le_calm_set_palette(struct le_calm_state *state,
                          const struct led_rgb *colours, unsigned int count,
                          double now);
+
+/*
+ * Bands look: the ring is split into one segment per palette colour, low
+ * frequencies on the first colour up to high on the last.  Each segment
+ * pulses with its own band (attack LE_CALM_SEG_ATTACK_SECONDS, decay
+ * LE_CALM_SEG_DECAY_SECONDS) over a resting glow, and the whole pattern
+ * turns slowly.  Bands are relative to their own recent level, so a
+ * bass-heavy song still moves its high segments.  Set the bands (0..1)
+ * before each le_calm_render(); the other looks ignore them.
+ */
+#define LE_CALM_SEG_ATTACK_SECONDS 0.03
+#define LE_CALM_SEG_DECAY_SECONDS 0.55
+#define LE_CALM_SEG_FLOOR 0.45
+#define LE_CALM_SEG_TURN_SECONDS 45.0
+void le_calm_set_bands(struct le_calm_state *state, double low, double mid,
+                       double high);
 
 /* loudness and beat are 0..1; a negative loudness means "no music" and
    the ring fades to dark. */
