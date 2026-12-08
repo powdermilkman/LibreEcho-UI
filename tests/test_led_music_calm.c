@@ -100,6 +100,18 @@ static void test_palette(void)
     n = le_calm_prepare_palette(greys, 2, out);
     require_condition(n == 1 && out[0].r == 255 && out[0].g > out[0].b,
                       "an all-grey cover becomes a warm white");
+    {
+        /* The cover can add colours beyond Music Assistant's two: up to six
+           distinct hues are kept. */
+        struct led_rgb many[8] = {
+            {255, 0, 0}, {255, 140, 0}, {230, 230, 0}, {0, 200, 0},
+            {0, 200, 200}, {0, 0, 255}, {150, 0, 255}, {255, 0, 160}
+        };
+        struct led_rgb six[LE_CALM_MAX_COLOURS];
+
+        require_condition(le_calm_prepare_palette(many, 8, six) == 6,
+                          "up to six album colours are kept");
+    }
     require_condition(le_calm_prepare_palette(in, 0, out) == 0,
                       "no colours gives none");
 }

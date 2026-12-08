@@ -87,7 +87,7 @@ void le_music_render_at(const struct le_music_scene *scene,
  * It never goes below a resting floor while music plays.  A new palette
  * crossfades over LE_CALM_FADE_SECONDS.  Uses no libm.
  */
-#define LE_CALM_MAX_COLOURS 4
+#define LE_CALM_MAX_COLOURS 6
 #define LE_CALM_FADE_SECONDS 3.0
 #define LE_CALM_RISE_SECONDS 0.15
 #define LE_CALM_FALL_SECONDS 0.7
