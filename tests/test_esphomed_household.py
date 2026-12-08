@@ -118,7 +118,10 @@ class Writes(Household):
   self.s.sendall(select_command(BOOST,'+6 dB'));self.assertEqual(self.wait_call('audio','set_boost'),{'boost_db':6})
   self.s.sendall(select_command(STYLE,'Drift'));self.assertEqual(self.wait_call('led','set_speech_style'),{'style':'drift'})
   self.s.sendall(select_command(MUSIC_STYLE,'Breathe'));self.assertEqual(self.wait_call('led','set_music_style'),{'style':'breathe'})
-  self.s.sendall(select_command(MUSIC_STYLE,'Bands'));self.assertEqual(self.wait_call('led','set_music_style'),{'style':'bands'})
+  before=len(self.calls('led','set_music_style'))
+  self.s.sendall(select_command(MUSIC_STYLE,'Bands'));end=time.monotonic()+3
+  while len(self.calls('led','set_music_style'))<=before and time.monotonic()<end:time.sleep(.02)
+  self.assertEqual(self.calls('led','set_music_style')[-1],{'style':'bands'},'second music style write reaches ledd')
   self.s.sendall(switch_command(VISUALIZER,True));self.assertEqual(self.wait_call('led','set_visualizer_enabled'),{'enabled':True})
   self.s.sendall(switch_command(AUTO_BRIGHTNESS,True));self.assertEqual(self.wait_call('led','set_auto_brightness'),{'enabled':True})
   self.s.sendall(select_command(IDLE_OFF,'Never'));self.assertEqual(self.wait_call('led','set_idle_mode'),{'mode':'always','auto_off_minutes':0})
