@@ -635,6 +635,9 @@ void le_calm_init(struct le_calm_state *state)
     state->from_count = 2;
     state->blob[1] = 0.4;
     state->blob[2] = 0.7;
+    state->ripple_age[0] = state->ripple_age[1] = state->ripple_age[2] = -1.0;
+    state->ripple_next_at = 0.875;     /* front of the ring first */
+    state->last_spawn = -1.0;
 }
 
 void le_calm_reset_level(struct le_calm_state *state)
@@ -644,6 +647,8 @@ void le_calm_reset_level(struct le_calm_state *state)
     state->have_average = 0;
     state->presence = 0.0;
     state->have_last = 0;
+    state->surge = 0.0;
+    state->last_beat = 0.0;
 }
 
 static double calm_wrap(double x)
@@ -857,6 +862,108 @@ static double calm_follow(double value, double target, double tau, double dt)
     return value + (target - value) * (dt / (tau + dt));
 }
 
+void le_calm_set_bands(struct le_calm_state *state, double low, double mid,
+                       double high)
+{
+    double v[3] = {low, mid, high};
+    int k;
+
+    for (k = 0; k < 3; k++)
+        state->band_in[k] = v[k] < 0.0 ? 0.0 : v[k] > 1.0 ? 1.0 : v[k];
+}
+
+/* The band input at position p (0 = lowest, 1 = highest), between the
+   three bands, relative to its recent average so every segment moves. */
+static double calm_band_at(const struct le_calm_state *state, double p)
+{
+    double in, avg, lift;
+    int lo;
+    double t;
+
+    if (p <= 0.0)
+        p = 0.0;
+    if (p >= 1.0)
+        p = 1.0;
+    lo = p < 0.5 ? 0 : 1;
+    t = (p - 0.5 * lo) * 2.0;
+    in = state->band_in[lo] + (state->band_in[lo + 1] - state->band_in[lo]) * t;
+    avg = state->band_avg[lo] + (state->band_avg[lo + 1] - state->band_avg[lo]) * t;
+    /* Above the band's own average is a hit; well above it, a full one. */
+    lift = (in - avg * 0.8) / (avg * 1.2 + 0.08);
+    return lift < 0.0 ? 0.0 : lift > 1.0 ? 1.0 : lift;
+}
+
+/* Bands look for one pixel at ring position x (turns). */
+static void calm_bands_pixel(const struct le_calm_state *state, double fade,
+                             double x, double rgb[3])
+{
+    unsigned int n = state->to_count ? state->to_count : 2U, s, s2;
+    double pos = calm_wrap(x + state->phase) * n, frac, w2, lvl, c[3], c2[3];
+    int k;
+
+    if (n > LE_CALM_MAX_COLOURS)
+        n = LE_CALM_MAX_COLOURS;
+    s = (unsigned int)pos;
+    if (s >= n)
+        s = n - 1U;
+    frac = pos - (double)s;
+    /* Soft edges: the last fifth of a segment blends into the next. */
+    s2 = (s + 1U) % n;
+    w2 = frac > 0.8 ? (frac - 0.8) / 0.2 : 0.0;
+    w2 = w2 * w2 * (3.0 - 2.0 * w2);
+    calm_colour(state, fade, (double)s / n, c);    /* the palette's own stops */
+    calm_colour(state, fade, (double)s2 / n, c2);
+    lvl = state->seg[s] * (1.0 - w2) + state->seg[s2] * w2;
+    for (k = 0; k < 3; k++)
+        rgb[k] = (c[k] * (1.0 - w2) + c2[k] * w2) *
+                 (LE_CALM_SEG_FLOOR + (1.0 - LE_CALM_SEG_FLOOR) * lvl);
+}
+
+/* Add the beat ripples at ring position x to rgb.  Each ripple is two
+   fronts running both ways from its origin, a palette colour from the far
+   side of the current one, eased in over 80 ms and faded over its life.
+   The light is scaled against the ring's level a, so a ripple stays a
+   travelling highlight rather than a flash. */
+static void calm_ripples(const struct le_calm_state *state, double fade,
+                         double x, double a, double rgb[3])
+{
+    unsigned int k;
+
+    for (k = 0; k < LE_CALM_RIPPLES; k++) {
+        double age = state->ripple_age[k], d, front, q, w, life, c[3];
+        int side, j;
+
+        if (age < 0.0 || state->ripple_strength[k] <= 0.0)
+            continue;
+        life = 1.0 - age / LE_CALM_RIPPLE_LIFE;
+        if (life <= 0.0)
+            continue;
+        w = life * life * state->ripple_strength[k] * LE_CALM_RIPPLE_GAIN;
+        if (age < 0.08)
+            w *= age / 0.08;
+        front = age * LE_CALM_RIPPLE_SPEED;
+        if (front > 0.5)
+            continue;
+        calm_colour(state, fade, state->ripple_at[k] + 0.5 + state->nudge, c);
+        for (side = -1; side <= 1; side += 2) {
+            double at = calm_wrap(state->ripple_at[k] + side * front);
+
+            d = x - at;
+            if (d < 0.0)
+                d = -d;
+            if (d > 0.5)
+                d = 1.0 - d;
+            q = d * LE_LED_PIXELS / 1.1;       /* about a pixel wide */
+            q = 1.0 / (1.0 + q * q);
+            /* Fronts meeting on the far side do not add up to a flash. */
+            q *= front < 0.02 ? 0.5 : 1.0;
+            if (a > 0.0)
+                for (j = 0; j < 3; j++)
+                    rgb[j] += c[j] * w * q / (a < 0.4 ? 0.4 : a) * 0.6;
+        }
+    }
+}
+
 void le_calm_render(struct le_calm_state *state, enum le_calm_look look,
                     double loudness, double beat, double now,
                     struct led_rgb out[LE_LED_PIXELS])
@@ -906,19 +1013,81 @@ void le_calm_render(struct le_calm_state *state, enum le_calm_look look,
                                beat > state->pulse ? LE_CALM_PULSE_RISE_SECONDS
                                                    : LE_CALM_PULSE_FALL_SECONDS,
                                dt);
-    speed = 1.0 / 50.0 + state->level / 30.0 + state->pulse / 40.0;
+    /* A beat's onset (a clear rise in the beat input) starts a ripple,
+       surges the rotation and nudges the colours.  A zeroed state has no
+       ripples in use: age 0 with strength 0 shows nothing. */
+    if (loudness >= 0.0 && beat > 0.35 && beat > state->last_beat + 0.2 &&
+        (state->last_spawn < 0.0 ||
+         now - state->last_spawn >= LE_CALM_BEAT_GAP_SECONDS)) {
+        unsigned int slot = 0, j;
+
+        for (j = 1; j < LE_CALM_RIPPLES; j++)
+            if (state->ripple_age[j] < 0.0 ||
+                state->ripple_age[j] > state->ripple_age[slot])
+                slot = j;
+        state->ripple_age[slot] = 0.0;
+        state->ripple_at[slot] = state->ripple_next_at;
+        state->ripple_strength[slot] = beat;
+        /* The next one starts a golden-ratio step round the ring. */
+        state->ripple_next_at = calm_wrap(state->ripple_next_at + 0.618);
+        state->surge += LE_CALM_SURGE * beat;
+        state->nudge_target += LE_CALM_NUDGE * beat;
+        state->last_spawn = now;
+    }
+    state->last_beat = beat;
+    for (k = 0; k < LE_CALM_RIPPLES; k++)
+        if (state->ripple_age[k] >= 0.0) {
+            state->ripple_age[k] += dt;
+            if (state->ripple_age[k] > LE_CALM_RIPPLE_LIFE)
+                state->ripple_age[k] = -1.0;
+        }
+    state->surge = calm_follow(state->surge, 0.0, LE_CALM_SURGE_SECONDS, dt);
+    state->nudge = calm_follow(state->nudge, state->nudge_target,
+                               LE_CALM_NUDGE_SECONDS, dt);
+    if (state->nudge_target > 1.0 && state->nudge > 1.0) {
+        state->nudge_target -= 1.0;
+        state->nudge -= 1.0;
+    }
+    speed = 1.0 / 20.0 + state->level / 8.0 + state->pulse / 6.0 +
+            state->surge;
+    if (look == LE_CALM_BANDS) {
+        unsigned int n = state->to_count ? state->to_count : 2U, j;
+
+        if (n > LE_CALM_MAX_COLOURS)
+            n = LE_CALM_MAX_COLOURS;
+        for (k = 0; k < 3; k++)
+            state->band_avg[k] = calm_follow(state->band_avg[k],
+                                             state->band_in[k],
+                                             LE_CALM_AVERAGE_SECONDS / 3.0, dt);
+        for (j = 0; j < n; j++) {
+            double hit = loudness < 0.0 ? 0.0
+                : calm_band_at(state, n > 1U ? (double)j / (n - 1U) : 0.5);
+
+            state->seg[j] = calm_follow(state->seg[j], hit,
+                                        hit > state->seg[j]
+                                            ? LE_CALM_SEG_ATTACK_SECONDS
+                                            : LE_CALM_SEG_DECAY_SECONDS, dt);
+        }
+        /* The pattern turns slowly, a little quicker when the song is
+           loud; beats do not jolt it. */
+        speed = (1.0 + state->level) / LE_CALM_SEG_TURN_SECONDS;
+    }
     state->phase = calm_wrap(state->phase + dt * speed);
     for (k = 0; k < 3; k++)
         state->blob[k] = calm_wrap(state->blob[k] + blob_speed[k] * dt *
-                                   (0.6 + 1.6 * state->level +
-                                    state->pulse));
+                                   (1.5 + 4.0 * state->level +
+                                    3.0 * state->pulse + 12.0 * state->surge));
     fade = calm_fade(state, now);
     if (fade >= 1.0)
         state->fading = 0;
     state->presence += dt / LE_CALM_FADE_IN_SECONDS;
     if (state->presence > 1.0)
         state->presence = 1.0;
-    glow = state->level * (1.0 - LE_CALM_PULSE_DEPTH * 0.5) +
+    /* In Bands the segments carry the beats; the whole ring only follows
+       loudness. */
+    glow = look == LE_CALM_BANDS
+         ? 0.65 + 0.35 * state->level
+         : state->level * (1.0 - LE_CALM_PULSE_DEPTH * 0.5) +
            state->pulse * LE_CALM_PULSE_DEPTH;
     if (glow > 1.0)
         glow = 1.0;
@@ -929,8 +1098,12 @@ void le_calm_render(struct le_calm_state *state, enum le_calm_look look,
     for (i = 0; i < LE_LED_PIXELS; i++) {
         double x = (double)i / LE_LED_PIXELS, rgb[3];
 
-        if (look == LE_CALM_BREATHE) {
-            calm_colour(state, fade, state->phase * 0.6, rgb);
+        if (look == LE_CALM_BANDS) {
+            calm_bands_pixel(state, fade, x, rgb);
+            calm_put(&out[i], rgb, a);
+        } else if (look == LE_CALM_BREATHE) {
+            calm_colour(state, fade, state->phase * 0.6 + state->nudge, rgb);
+            calm_ripples(state, fade, x, a, rgb);
             calm_put(&out[i], rgb, a);
         } else if (look == LE_CALM_DRIFT) {
             double w = 1.0 + 1.2 * state->level + 0.8 * state->pulse, acc[3];
@@ -949,10 +1122,11 @@ void le_calm_render(struct le_calm_state *state, enum le_calm_look look,
                 q = d * LE_LED_PIXELS / w;
                 wt = 1.0 / (1.0 + q * q);
                 wt *= wt;
-                calm_colour(state, fade, (double)k / 3.0, rgb);
+                calm_colour(state, fade, (double)k / 3.0 + state->nudge, rgb);
                 for (j = 0; j < 3; j++)
                     acc[j] += rgb[j] * wt;
             }
+            calm_ripples(state, fade, x, a, acc);
             calm_put(&out[i], acc, a);
         } else {
             /* A gentle swell runs round with the colours, so a one-colour
@@ -960,9 +1134,12 @@ void le_calm_render(struct le_calm_state *state, enum le_calm_look look,
             double s = calm_wrap(x - state->phase * 2.0), wave;
 
             s = s < 0.5 ? s * 2.0 : (1.0 - s) * 2.0;
-            wave = 0.80 + 0.20 * calm_smooth(s);
-            calm_colour(state, fade, x + state->phase, rgb);
-            calm_put(&out[i], rgb, a * wave);
+            wave = 0.60 + 0.40 * calm_smooth(s);
+            calm_colour(state, fade, x + state->phase + state->nudge, rgb);
+            for (k = 0; k < 3; k++)
+                rgb[k] *= wave;
+            calm_ripples(state, fade, x, a, rgb);
+            calm_put(&out[i], rgb, a);
         }
     }
 }

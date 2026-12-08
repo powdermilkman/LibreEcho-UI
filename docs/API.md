@@ -1364,13 +1364,18 @@ a diffuse room leaves the ring evenly lit. When false the ring looks as it
 did before. `ledd` stores all three in its own state file.
 
 `music_style` is the music visualizer's look, also kept by `ledd`. `lively`
-(the default) is the beat-driven visualizer. `tide`, `breathe` and `drift` are
-calm looks coloured by the album: Music Assistant sends each track's primary
+(the default) is the beat-driven visualizer. `tide`, `breathe`, `drift` and `bands` are
+album-coloured looks: Music Assistant sends each track's primary
 and accent colours over Sendspin and `sendspind` passes them to the ring
 (other sources use a soft warm palette). They swell and dim with the song's
 loudness against its own recent level and give beats a soft pulse rather than
 a flash; `tide` turns bands of the colours round the ring, `breathe` fades the
-whole ring between them and `drift` lets a few soft lights wander.
+whole ring between them and `drift` lets a few soft lights wander. `bands`
+splits the ring into one segment per album colour, low frequencies on the
+first colour up to high on the last; each segment pulses with its own band
+(quick rise, slow fall) over a resting glow, and the pattern turns slowly.
+On the Echo `sendspind` also reads up to six colours from the album cover and
+passes them after Music Assistant's two.
 
 `auto_brightness` (off by default) makes the ring follow the room light from
 the TSL2540 sensor: everything the ring draws is scaled from a quarter of its
@@ -1406,7 +1411,7 @@ Update LED settings.
 
 Every field is optional. `visualizer_enabled`, `speech_reactive`,
 `ring_aim` and `auto_brightness` must be booleans, `speech_style` one of `glow`, `bloom` or `drift`
-and `music_style` one of `lively`, `tide`, `breathe` or `drift`; anything else
+and `music_style` one of `lively`, `tide`, `breathe`, `drift` or `bands`; anything else
 is `400` and nothing is applied.
 
 #### PUT /api/v1/led/profile

@@ -30,7 +30,7 @@ struct hs_def {unsigned key;const char *id,*label,*icon;unsigned char type,src;c
 static const char *const hs_idle_opts[]={"off","indicator","always"},*const hs_idle_labels[]={"Off","Indicator","Always on"};
 static const char *const hs_off_opts[]={"0","5","10","30","60"},*const hs_off_labels[]={"Never","5 minutes","10 minutes","30 minutes","1 hour"};
 static const char *const hs_style_opts[]={"glow","bloom","drift"},*const hs_style_labels[]={"Glow","Bloom","Drift"};
-static const char *const hs_music_opts[]={"lively","tide","breathe","drift"},*const hs_music_labels[]={"Lively","Tide","Breathe","Drift"};
+static const char *const hs_music_opts[]={"lively","tide","breathe","drift","bands"},*const hs_music_labels[]={"Lively","Tide","Breathe","Drift","Bands"};
 static const char *const hs_action_opts[]={"sound","listen","playpause","next","previous","disabled","same"};
 static const char *const hs_action_labels[]={"Play a sound","Start listening","Play or pause","Next track","Previous track","Do nothing","Same as a press"};
 static const char *const hs_eq_opts[]={"flat","bass_boost","treble_boost","vocal","loudness","late_night","warm","custom"};

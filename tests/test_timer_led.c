@@ -122,8 +122,13 @@ int main(void)
     apply_timer(&ctx, now + 100.0);
     /* Dimmed to a few PWM steps the arc still reads: its nine pixels stay
        brighter than the three of track. */
+    /* Arc pixels share a level, give or take one dither step at the
+       ring's current. */
     require_condition(ctx.rendered_fine[8].r > ctx.rendered_fine[9].r &&
-                      ctx.rendered_fine[0].r == ctx.rendered_fine[8].r,
+                      (ctx.rendered_fine[0].r > ctx.rendered_fine[8].r
+                           ? ctx.rendered_fine[0].r - ctx.rendered_fine[8].r
+                           : ctx.rendered_fine[8].r - ctx.rendered_fine[0].r) <=
+                          FINE_UNITS / (ctx.ring_scale + 1U),
                       "a countdown still draws its arc in do not disturb");
     require_condition(peak_red(&ctx) > 0 && peak_red(&ctx) < bright,
                       "do not disturb dims the countdown to the quiet brightness");

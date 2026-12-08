@@ -191,7 +191,7 @@ static int radio_playing_mock(struct le_backend*b,struct le_radio_status*o){(voi
  o->opus=mock_radio_opus_flag;
  return LE_OK;}
 static int led_speech_reactive_mock(struct le_backend*b,int v){if(v!=0&&v!=1)return LE_INVALID;M(b)->led.speech_reactive=v;return LE_OK;}
-static int led_music_style_mock(struct le_backend*b,const char*s){if(!s||(strcmp(s,"lively")&&strcmp(s,"tide")&&strcmp(s,"breathe")&&strcmp(s,"drift")))return LE_INVALID;strcpy(M(b)->led.music_style,s);return LE_OK;}
+static int led_music_style_mock(struct le_backend*b,const char*s){if(!s||(strcmp(s,"lively")&&strcmp(s,"tide")&&strcmp(s,"breathe")&&strcmp(s,"drift")&&strcmp(s,"bands")))return LE_INVALID;strcpy(M(b)->led.music_style,s);return LE_OK;}
 static int led_auto_brightness_mock(struct le_backend*b,int v){if(v!=0&&v!=1)return LE_INVALID;M(b)->led.auto_brightness=v;M(b)->led.room_scale_percent=v?60:100;return LE_OK;}
 static int led_ring_aim_mock(struct le_backend*b,int v){if(v!=0&&v!=1)return LE_INVALID;M(b)->led.ring_aim=v;return LE_OK;}
 static int led_speech_style_mock(struct le_backend*b,const char*s){if(!s||(strcmp(s,"glow")&&strcmp(s,"bloom")&&strcmp(s,"drift")))return LE_INVALID;strcpy(M(b)->led.speech_style,s);return LE_OK;}

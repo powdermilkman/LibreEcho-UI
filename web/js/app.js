@@ -1762,7 +1762,7 @@ function musicDiagHtml(m){
 /* Ring look while a reply plays: speech_reactive off, or one speech_style. */
 const SPEECH_LOOKS=[['glow','Glow'],['bloom','Bloom'],['drift','Drift'],['off','Thinking pulse']];
 /* Music visualizer look: the lively default, or a calm look coloured by the album art. */
-const MUSIC_LOOKS=[['lively','Lively'],['tide','Tide'],['breathe','Breathe'],['drift','Drift']];
+const MUSIC_LOOKS=[['lively','Lively'],['tide','Tide'],['breathe','Breathe'],['drift','Drift'],['bands','Bands']];
 /* Idle auto-off (#323): minutes of inactivity before the idle light goes dark; 0 keeps it on. */
 const IDLE_AUTO_OFF=[[0,'Never'],[5,'5 minutes'],[10,'10 minutes'],[30,'30 minutes'],[60,'1 hour']];
 function ledBasePanels(l){
